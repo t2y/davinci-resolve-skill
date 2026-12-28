@@ -19,6 +19,8 @@ RULES = {
 }
 MEDIA = {".mp4", ".mov", ".mkv", ".wav", ".m4a", ".mp3", ".jpg", ".jpeg", ".png", ".onnx", ".pt", ".drp", ".db", ".npz", ".lic"}
 ALLOWED_MAIL = {"noreply@anthropic.com"}
+DIAGRAMS = "docs/diagrams/"
+TOOL_MAIL = r"mailto:([^?\"]+)\?subject=Archify"  # archify が HTML のメニューに入れる、archify の作者の連絡先
 
 
 def git(*args) -> str:
@@ -36,7 +38,8 @@ def private_words() -> list:
 def check(name: str, text: str, words: list) -> list:
     found = []
     for label, pattern in RULES.items():
-        found += [f"{name}: {label}: {m.group(0)}" for m in re.finditer(pattern, text) if m.group(0) not in ALLOWED_MAIL]
+        allowed = ALLOWED_MAIL | set(re.findall(TOOL_MAIL, text) if name.startswith(DIAGRAMS) and name.endswith(".html") else [])
+        found += [f"{name}: {label}: {m.group(0)}" for m in re.finditer(pattern, text) if m.group(0) not in allowed]
     # 見つけた語をそのまま表示すると、記録に残って漏れるので、場所だけを示す
     found += [f"{name}: 固有の語 ({i} 行目の語)" for i, w in enumerate(words, 1) if w.lower() in text.lower()]
     return found
@@ -46,6 +49,10 @@ def main() -> int:
     words, problems = private_words(), []
     for name in git("ls-files", "-co", "--exclude-standard").splitlines():
         path = ROOT / name
+        # 画像は、元データのある構成図だけを認める
+        diagram = name.startswith(DIAGRAMS) and path.suffix == ".png" and path.with_suffix(".archify.json").is_file()
+        if diagram:
+            continue
         if path.suffix.lower() in MEDIA:
             problems.append(f"{name}: 動画、画像、モデルなどは置けません")
         elif path.is_file():

@@ -28,6 +28,27 @@ Blackmagic Design が提供するものではありません。
 エージェントが動画を解析して要望を尋ね、構成案、軽い下見、短い見本の順に見せます。
 あなたが同意した内容だけで、本番を作ります。
 
+## 構成図
+
+構成図は [archify](https://github.com/tt-a1i/archify) で作り、`docs/diagrams/` に置いています。
+補足の説明は HTML 版にあります。clone してブラウザーで開いてください（GitHub の上では、HTML がソースとして表示されます）。
+
+### アーキテクチャ
+
+エージェントが実行するコマンドと、同意の確認、場面ごとの処理、隔離した DaVinci Resolve の関係です。
+
+![davinci-resolve-skill のアーキテクチャ](docs/diagrams/architecture.png)
+
+HTML 版：[docs/diagrams/architecture.html](docs/diagrams/architecture.html)
+
+### 段階を踏む編集の流れ
+
+解析から完成までの順番と、同意が無いときに止まる所です。
+
+![段階を踏む編集の流れ](docs/diagrams/editing-workflow.png)
+
+HTML 版：[docs/diagrams/editing-workflow.html](docs/diagrams/editing-workflow.html)
+
 ## 安全のための作り
 
 - 元の動画は読むだけです。

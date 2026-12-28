@@ -36,6 +36,23 @@ mise run check-public
 Resolve の中の処理（`inside_resolve.py`、`session.py`）か、書き出しの流れを変えたら、`mise run e2e` も通す。
 実行する前に、Resolve が動いていないことを確かめる。動いていれば、人が使っているものとみなして触らない。
 
+## 構成図
+
+`docs/diagrams/` の図は、役割と流れを示す。
+コードの行番号とコミットは書かない。コードを直すたびに、図も直すことになるためである。
+役割、段階、ファイルの分け方が変わったら、`*.archify.json` を直し、次の手順で作り直す。
+
+1. archify skill の `finalize` で HTML を作る。
+
+   ```bash
+   node <archify skill のディレクトリ>/bin/archify.mjs finalize architecture docs/diagrams/architecture.archify.json docs/diagrams/architecture.html --quality showcase --out-dir <一時ディレクトリ>
+   node <archify skill のディレクトリ>/bin/archify.mjs finalize workflow docs/diagrams/editing-workflow.archify.json docs/diagrams/editing-workflow.html --quality showcase --out-dir <一時ディレクトリ>
+   ```
+
+2. `node <archify skill のディレクトリ>/bin/export-svg.mjs <HTML> <一時ファイル>.svg light` で図だけを書き出し、ブラウザーで 2 倍の大きさの画像にして、`*.png` を差し替える。
+
+`*.delivery.json` は手元の絶対パスを含むので、コミットしない（`.gitignore` で除いている）。
+
 ## 守ること
 
 - 機能のコードで、動画の種別やプロファイルの名前によって分岐しない。足し方は `references/adding-operations.md` に従う。
