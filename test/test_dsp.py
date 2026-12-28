@@ -1,4 +1,4 @@
-"""音声の処理。声の判定の代わりに、合成した声の位置を直接渡す。"""
+"""モデルが無くても確かめられるように、声の位置を直接渡す。"""
 
 import wave
 
@@ -18,7 +18,6 @@ class DspTest(TempCase):
     seconds = 30
 
     def make(self, left_db=-30, right_db=-20, noise_db=-34, separate=True):
-        """左の声は 2-8 秒、右の声は 10-16 秒、息に見立てた雑音は 18-22 秒 (左だけ)。残りは小さな環境音。"""
         t, rng = np.arange(self.seconds * dsp.RATE) / dsp.RATE, np.random.default_rng(1)
         tone = lambda f, d: np.sin(2 * np.pi * f * t) * 2 ** 0.5 * 10 ** (d / 20)
         inside = lambda a, b: (t >= a) & (t < b)
@@ -118,7 +117,7 @@ class DspTest(TempCase):
         n = int(60 / dsp.BLOCK)
         at = np.arange(n) * dsp.BLOCK
         level = np.where(at < 40, -46 + 8 * np.sin(2 * np.pi * at / 1.5), -50.0)
-        level[at >= 55] = -99  # マイクの途切れ
+        level[at >= 55] = -99
         prob = np.zeros((2, n))
         prob[:, (at >= 45) & (at < 47)] = 1.0
         places = dsp.calm_places(prob, np.stack([level, level]))

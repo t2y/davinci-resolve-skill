@@ -1,5 +1,3 @@
-"""曲をつないで流す処理。"""
-
 import wave
 from unittest import mock
 
@@ -15,7 +13,7 @@ RATE = dsp.RATE
 
 class MusicTest(TempCase):
     def songs(self, counts, lap):
-        """曲ごとに違う一定の値を入れた WAV。どの曲が鳴っているかを、値で見分ける。"""
+        """どの曲が鳴っているかを、値で見分けられるようにする。"""
         files, starts, at = [], [], 0
         for i, n in enumerate(counts):
             path = self.tmp / f"{i}.wav"
@@ -77,7 +75,7 @@ class MusicTest(TempCase):
         self.assertGreater(more["loop"], songs["loop"])
 
     def test_会話との音量の差が_指定どおりになる(self):
-        """会話に見立てた音と曲を、別の高さの音にして、混ぜたあとで分けて測る。"""
+        """混ぜたあとで分けて測れるように、会話と曲を別の高さの音にする。"""
         from drs import sound
 
         folder = self.tmp / "bgm"

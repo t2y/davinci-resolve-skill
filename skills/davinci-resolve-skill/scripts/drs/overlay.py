@@ -9,7 +9,7 @@ from .project import Project
 from .track import MAPS, SOURCE, Track, View, clock_at, frame, pixel, tiles
 from .util import read_json, run, write_json
 
-START = 0.3  # 秒。場面のつなぎの重ね合わせと重ならないようにする
+START = 0.3  # 秒
 EDGE = 0.02  # 画面の幅に対する割合
 LOOKS = 5
 
@@ -34,7 +34,7 @@ def positions(card: dict, size: dict) -> dict:
     return {f"{v}-{h}": (xs[h], ys[v]) for v in ys for h in xs}
 
 
-def _place(project: Project, scene: dict, seconds: float, proxy: str, card: dict, size: dict) -> str:
+def _place(project: Project, scene: dict, at: float, seconds: float, proxy: str, card: dict, size: dict) -> str:
     """下見と本番で同じ隅になるように、どちらも軽い写しで調べる。"""
     wanted = scene["params"]["map"]["place"]
     if wanted != "auto":
@@ -43,7 +43,7 @@ def _place(project: Project, scene: dict, seconds: float, proxy: str, card: dict
     boxes = {k: [round(x / size["width"], 3), round(y / size["height"], 3), round(card["width"] / size["width"], 3), round(card["height"] / size["height"], 3)]
              for k, (x, y) in positions(card, size).items()}
     begin = source_time(scene, scene["first"])
-    times = [round(begin + (START + seconds * (i + 0.5) / LOOKS) * scene["speed"], 3) for i in range(LOOKS)]
+    times = [round(begin + (at + seconds * (i + 0.5) / LOOKS) * scene["speed"], 3) for i in range(LOOKS)]
 
     def make(out):
         with tempfile.TemporaryDirectory(prefix="drs-") as tmp:
@@ -63,14 +63,16 @@ def card(project: Project, scene: dict, track: Track, seconds: float, size: dict
     spot = lambda lat, lon: [v - o for v, o in zip(pixel(lat, lon, area["zoom"], spec["tile"]), (area["x"], area["y"]))]
     heights = [q[3] for q in points] if all(q[3] is not None for q in points) else None
     made = shape(area, p["width"], size, bool(heights))
-    at = min(START, max(0.0, scene["seconds"] - seconds))
+    # 前の場面と重なっている間は見づらい。ただし、短い場面では、読める長さを優先する
+    clear = max(START, scene["params"]["condense"]["dissolve_seconds"] / 2)
+    at = min(clear, max(0.0, scene["seconds"] - seconds))
     seconds = min(seconds, scene["seconds"] - at)
     places = []
     for i in range(max(1, int(seconds * fps))):
         here = view.find(track.at(clock_at(scene, at + i / fps)))
         x, y = spot(here["lat"], here["lon"]) if here else (0, 0)
         places.append({"x": round(x, 2), "y": round(y, 2), "metres": round(here["metres"], 1), "ele": here["ele"], "index": here["index"]} if here else None)
-    corner = _place(project, scene, seconds, proxy, made, size)
+    corner = _place(project, scene, at, seconds, proxy, made, size)
     words, face = (spec["shown"], f"fontfile='{font()}':") if font() else (spec["plain"], "")
     job = {"width": area["width"], "height": area["height"], "route": [[round(v, 2) for v in spot(q[1], q[2])] for q in points],
            "breaks": view.breaks, "metres": [round(m, 1) for m in view.metres], "heights": heights, "card": made, "places": places, "fps": fps}

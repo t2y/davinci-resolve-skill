@@ -71,7 +71,6 @@ class SessionTest(TempCase):
                 self.assertIsNone(other.poll())
 
     def leftover(self, token):
-        """本体が先に終わり、同じセッションの子だけが残った状態を作る。"""
         code = ("import os,subprocess,sys; p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)']); print(p.pid)")
         leader = subprocess.Popen([sys.executable, "-c", code], start_new_session=True, stdout=subprocess.PIPE, text=True,
                                   env={**os.environ, "DRS_LAUNCH": token})

@@ -1,4 +1,4 @@
-"""偽の ResolvePython。呼び出しの内容に、決まった答えを返す。"""
+"""Resolve が無い PC でも、呼び出しの流れを確かめられるようにする。"""
 
 import json
 import os

@@ -1,4 +1,4 @@
-"""GPX の照合と地図。地図の画像は取らず、その場で作ったものを使う。"""
+"""地図のサーバーに負担をかけないように、画像はその場で作る。"""
 
 import io
 import json
@@ -24,7 +24,6 @@ BEGIN = datetime(2026, 5, 3, 1, 0, 0, tzinfo=UTC)
 
 
 def write_gpx(path, minutes=60, step=20, ele=True, time=True, north=0.00018):
-    """北へ、20 秒で約 20 m 進む軌跡。"""
     rows = []
     for i in range(minutes * 60 // step + 1):
         tall = f"<ele>{100 + i}</ele>" if ele else ""
@@ -54,7 +53,7 @@ class TrackTest(Scenes, TempCase):
 
     def test_端は_歩いた距離ではなく_直線の距離で隠す(self):
         rng = np.random.default_rng(0)
-        out = np.c_[np.zeros(300), np.arange(300) * 6.0]  # 5 秒ごとに 6 m ずつ、北へ 1.8 km
+        out = np.c_[np.zeros(300), np.arange(300) * 6.0]
         side = np.arange(0, 125, 5.0)
         block = np.vstack([np.c_[side, side * 0], np.c_[side * 0 + 125, side], np.c_[125 - side, side * 0 + 125], np.c_[side * 0, 125 - side]])
         trips = {"すぐに出発": out, "ぶれ 1 m で 30 分": np.vstack([rng.normal(0, 1, (360, 2)), out]), "ぶれ 2 m で 20 分": np.vstack([rng.normal(0, 2, (240, 2)), out]),
@@ -84,7 +83,6 @@ class TrackTest(Scenes, TempCase):
         self.assertEqual(len(track.View(track.Track(str(self.walk(trips["途中で戻る"]))), 500).breaks), 2, "終点の近くと、途中で戻った所で切れる")
 
     def walk(self, metres):
-        """(東, 北) の並び (m) を、5 秒ごとの点の軌跡にする。"""
         rows = "".join(f'<trkpt lat="{35 + y / 111195:.8f}" lon="{135 + x / 91086:.8f}"><time>{(BEGIN + timedelta(seconds=i * 5)).isoformat()}</time></trkpt>'
                        for i, (x, y) in enumerate(metres))
         path = self.tmp / "walk.gpx"
@@ -189,7 +187,6 @@ class CardTest(Scenes, TempCase):
         return project, {**scene, "fps": "30/1", "params": params}, str(path)
 
     def light(self, path, x, y, w, h):
-        """1 秒ごとの、指定した所の明るさ。"""
         raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", f"crop={w}:{h}:{x}:{y},fps=2,scale=1:1:flags=area", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
                              capture_output=True, check=True).stdout
         return list(raw)
@@ -214,6 +211,15 @@ class CardTest(Scenes, TempCase):
         self.assertGreater(count, 0)
         overlay.card(project, scene, route, shown[1], {"width": 640, "height": 360}, path)
         self.assertEqual(len(self.fetched), count, "一度取った地図の画像は、取り直さない")
+
+    def test_つなぎが長ければ_重ね合わせが終わってから出す(self):
+        project, scene, path = self.scene()
+        for dissolve, seconds, want in ((0.25, 4, 0.3), (2, 4, 1.0), (2, 9.5, 0.5)):
+            with self.subTest(dissolve, seconds=seconds):
+                scene["params"]["condense"]["dissolve_seconds"] = dissolve
+                route, _ = track.choose([scene])
+                made = overlay.card(project, scene, route, seconds, {"width": 640, "height": 360}, path)
+                self.assertEqual((made["at"], made["seconds"]), (want, seconds))
 
     def test_1本の動画だけに出せる(self):
         _, scene, path = self.scene()

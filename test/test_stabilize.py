@@ -1,5 +1,3 @@
-"""揺れの補正。揺れる動画を合成し、測った動きと、補正したあとの動画を確かめる。"""
-
 import json
 import os
 import subprocess
@@ -21,7 +19,6 @@ ASPECT = 16 / 9
 
 
 def swing(seconds=8, fps=30, degrees=4.0, period=1.0, pan=0.0):
-    """period 秒の周期で回転し、pan (画面の幅/秒) でゆっくり右へ振る動き。"""
     t = np.arange(int(seconds * fps)) / fps
     path = np.stack([pan * t, 0 * t, np.radians(degrees) * np.sin(2 * np.pi * t / period)], 1)
     return np.diff(path, axis=0)
@@ -73,7 +70,7 @@ class PlanFixTest(TempCase):
 
 
 class StraightenTest(TempCase):
-    """隣のコマどうしの動きは、積み重ねると少しずつずれる。離れたコマの照合で、そのずれを消す。"""
+    """隣のコマどうしの動きは、積み重ねると少しずつずれる。"""
 
     def drifting(self, count=901, wrong=0):
         rng = np.random.default_rng(0)
@@ -163,7 +160,6 @@ class StabilizeTest(TempCase):
             self.addCleanup(patch.stop)
 
     def shaky(self, degrees=3, seconds=4, name="shaky.mp4"):
-        """模様のある静止画を、1 秒周期で回して揺れた動画を作る。"""
         still, out = self.tmp / "still.png", self.tmp / name
         ffmpeg("-f", "lavfi", "-i", "nullsrc=s=1200x800,geq=lum='random(1)*255':cb=128:cr=128,avgblur=5,normalize", "-frames:v", "1", still)
         ffmpeg("-loop", "1", "-framerate", "30", "-t", seconds, "-i", still, "-f", "lavfi", "-i", f"sine=d={seconds}", "-vf",
@@ -172,7 +168,7 @@ class StabilizeTest(TempCase):
         return out
 
     def still(self, **extra):
-        """測定を省き、動かさない補正を返す。音声や形式だけを確かめるテストで使う。測定そのものは、ほかのテストで確かめている。"""
+        """時間のかかる測定は、ほかのテストで確かめている。"""
         def fix(project, scene, _video):
             file = self.tmp / f"still-{scene['end_frame']}.npz"
             np.savez(file, fix=np.zeros((scene["end_frame"] - scene["first"], 3)), zoom=1.0, steps=np.zeros((scene["end_frame"] - scene["first"] - 1, 3)))
@@ -184,7 +180,6 @@ class StabilizeTest(TempCase):
             self.addCleanup(patch.stop)
 
     def plain(self, seconds=4):
-        """中身を問わないテストで使う、小さい動画。"""
         return make_video(self.tmp / f"plain{seconds}.mp4", seconds)
 
     def turning(self, path):
@@ -275,7 +270,7 @@ class StabilizeTest(TempCase):
         self.unusual("tiny")
 
     def unusual(self, name):
-        """GPU の無い PC では、CPU の処理だけを確かめる。"""
+        """GPU の無い PC でも、CPU の処理は確かめられるようにする。"""
         from drs.project import Project
 
         kinds = {"prores": ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"],
@@ -333,7 +328,6 @@ class StabilizeTest(TempCase):
         params = {"stabilize": {"method": "auto", "from_shake": 0, "max_zoom": 1.3, "smooth_seconds": 0.5, "fast_max_zoom": 1.3, "fast_smooth_seconds": 0.5}}
 
         def light(path):
-            """範囲の印に従って 0-255 に直した、中央の明るさ。"""
             raw = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vf", "crop=40:40,scale=out_range=pc,format=gray", "-frames:v", "20", "-f", "rawvideo", "-"],
                                  capture_output=True, check=True).stdout
             return np.frombuffer(raw, np.uint8).mean()

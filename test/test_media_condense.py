@@ -68,7 +68,6 @@ class MediaTest(TempCase):
         for sound in ("aac", "ac3", "pcm_bluray"):
             with self.subTest(sound):
                 source = self.tmp / f"my clip {sound}.m2ts"
-                # 音声は 1 秒遅れて始まり、映像の 5 秒の所で大きな音が鳴る
                 ffmpeg("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=8", "-itsoffset", "1", "-f", "lavfi", "-i",
                        "sine=f=800:d=7,volume='if(between(t,4,4.3),1,0.0005)':eval=frame", "-c:v", "libx264", "-bf", "2", "-c:a", sound, source)
                 with self.assertRaisesRegex(SkillError, "入れ替えてください") as caught:

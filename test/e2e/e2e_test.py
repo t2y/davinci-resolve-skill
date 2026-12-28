@@ -22,7 +22,6 @@ USER_DATA = Path.home() / ".local/share/DaVinciResolve"
 
 
 def snapshot():
-    """利用者のプロジェクトと設定のハッシュ、書き込まれやすいフォルダーの中身。"""
     state = {}
     for folder in (USER_DATA / "Resolve Project Library", USER_DATA / "configs"):
         for f in sorted(folder.rglob("*")):
@@ -42,7 +41,6 @@ class E2ETest(unittest.TestCase):
         cls.holder = tempfile.TemporaryDirectory(prefix="drs-e2e-", dir=Path.home() / ".cache")
         cls.tmp = Path(cls.holder.name)
         cls.before = snapshot()
-        # 揺れて回転する 4K、10bit HEVC、左右で違う音
         ffmpeg("-f", "lavfi", "-i", "testsrc2=s=3840x2160:r=30000/1001:d=24", "-f", "lavfi", "-i", "sine=f=300:d=24", "-f", "lavfi", "-i",
                "sine=f=420:d=24", "-filter_complex", "[0]rotate=0.03*sin(6*t):bilinear=0[v];[1][2]join=inputs=2:channel_layout=stereo[a]",
                "-map", "[v]", "-map", "[a]", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none", "-pix_fmt", "yuv420p10le",
@@ -116,7 +114,6 @@ class E2ETest(unittest.TestCase):
         self.assertTrue(Path(self.command("finish", "-w", work)["file"]).is_file())
 
     def detail(self, path, at):
-        """はっきりした輪郭の画素の数。"""
         raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(at), "-i", str(path), "-frames:v", "1", "-vf", "crop=3000:1200", "-f", "rawvideo",
                               "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
         return sum(abs(a - b) > 40 for a, b in zip(raw, raw[1:]))

@@ -1,5 +1,3 @@
-"""テストから skill の処理を読み込めるようにする。"""
-
 import sys
 from pathlib import Path
 

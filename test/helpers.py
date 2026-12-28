@@ -1,4 +1,4 @@
-"""テストの共通部品。利用者の環境に触れないよう、置き場所をすべて一時フォルダーに向ける。"""
+"""利用者の環境に触れないように、置き場所をすべて一時フォルダーに向ける。"""
 
 import os
 import shutil
@@ -14,7 +14,6 @@ SCRIPTS = SKILL / "scripts"
 
 
 def tool_python():
-    """OpenCV を使える Python。テスト用の Python に無ければ、setup が入れたものを使う。"""
     from drs.environment import venv_python
 
     for python in (os.environ.get("DRS_TEST_PYTHON"), sys.executable, venv_python()):

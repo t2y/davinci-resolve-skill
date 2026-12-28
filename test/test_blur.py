@@ -1,4 +1,4 @@
-"""ぼかし。モデルの代わりに、動く四角の位置を検出の結果として渡し、画素が隠れることを確かめる。"""
+"""モデルが無くても確かめられるように、検出の結果を直接渡す。"""
 
 import io
 import json
@@ -26,7 +26,6 @@ STILL = np.zeros((400, 3))
 
 
 def person(x, y=0.2, h=0.3, score=0.9, head=True):
-    """中心が x の、立っている人の検出。"""
     w = h / 3
     return [x - w / 2, y, w, h, score, [x, y + h * 0.08, h * 0.08] if head else None]
 
@@ -164,7 +163,7 @@ class PixelTest(TempCase):
 
 @unittest.skipUnless(TOOL_PYTHON, "OpenCV がありません")
 class RenderTest(TempCase):
-    """速く動く、細かい市松模様の四角を人とみなす。検出、動き、書き出しのコマが 1 つでもずれると、四角がはみ出して残る。"""
+    """検出、動き、書き出しのコマが 1 つでもずれると、四角がはみ出して残る。"""
 
     SIZE = 60
 
@@ -210,7 +209,6 @@ class RenderTest(TempCase):
         return project, {**scene, "fps": out_fps or src["fps"], "params": params}
 
     def detail(self, path):
-        """コマごとの、隣の画素との差の最大。模様が見えていれば大きい。"""
         info = probe(path)
         raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True).stdout
         frames = np.frombuffer(raw, np.uint8).reshape(-1, info["height"], info["width"]).astype(np.int16)

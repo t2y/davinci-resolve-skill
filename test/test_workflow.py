@@ -1,4 +1,4 @@
-"""段階ごとの同意、使い回し、書き出し。Resolve の代わりに、並べ方の指示どおりの動画を作る。"""
+"""Resolve が無い PC でも、段階の流れを確かめられるようにする。"""
 
 import io
 import json
@@ -49,7 +49,7 @@ class WorkflowTest(TempCase):
         self.set_plan(8)
 
     def fake_analysis(self):
-        """声の判定のモデルを使わずに、全体に声があることにする。"""
+        """声の判定のモデルが無くても動くようにする。"""
         s = self.project.sources()[0]
         n = int(s["duration"] / 0.032)
         voice = self.tmp / "voice.npz"
@@ -61,7 +61,7 @@ class WorkflowTest(TempCase):
         write_json(self.project.cache / "signals.json", {"format": PIPELINE, "sources": [[s["path"], s["size"], s["mtime_ns"]]], "signals": [signal]})
 
     def still_motion(self):
-        """カメラの動きの測定を省き、動かないものとみなす。測定そのものは test_stabilize で確かめている。"""
+        """時間のかかる測定は、ほかのテストで確かめている。"""
         def file(project, scene, _video):
             out = self.tmp / f"motion-{scene['first']}-{scene['end_frame']}.npz"
             np.savez(out, steps=np.zeros((max(0, scene["end_frame"] - scene["first"] - 1), 3)))
@@ -80,7 +80,6 @@ class WorkflowTest(TempCase):
             {"id": 1, "source": "s01", "start": 0, "end": 5, "kind": "normal"}, {"id": 2, "source": "s01", "start": 5, "end": 11, "kind": "fast"}]})
 
     def fake_resolve(self, action, payload=None, timeout=0):
-        """並べ方の指示に従って、場面ごとに切り出してつなぐ。"""
         self.assertEqual(action, "build")
         self.job, parts = payload, []
         for i, s in enumerate(payload["scenes"]):
@@ -217,7 +216,7 @@ class WorkflowTest(TempCase):
         self.assertAlmostEqual(verify(self.tmp / "audio.mp4")["seconds"], 12, delta=0.05)
 
     def test_見本でも_曲と会話のつり合いが下見と同じになる(self):
-        """山の鋭い音を会話に見立て、高さの違う曲だけを測る。"""
+        """山の鋭い会話は仕上げで小さくなるので、曲とのつり合いが崩れやすい。"""
         folder, talk = self.tmp / "bgm", self.tmp / "talk.mp4"
         folder.mkdir()
         ffmpeg("-f", "lavfi", "-i", "sine=f=3000:d=20", folder / "a.wav")
