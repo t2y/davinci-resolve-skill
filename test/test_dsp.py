@@ -67,17 +67,22 @@ class DspTest(TempCase):
         shut, _, _ = self.render(path, gate_db=20, level_voices=False)
         self.assertAlmostEqual(open_(19, 21) - shut(19, 21), 20, delta=1)
 
-    def isolated(self, stereo, **params):
+    def isolated(self, stereo, extra=None, **params):
         """左の声だけが 6 dB 下がり、雑音が消えた結果を使う。"""
         t = np.arange(len(stereo)) / dsp.RATE
         done = stereo * [0.5, 1] * ((t < 17) | (t > 23))[:, None]
         dsp.write_wav(self.tmp / "clean.wav", np.pad(done, ((dsp.RATE, 0), (0, 0))))
-        return self.render(self.tmp / "in.wav", extra={"isolated": str(self.tmp / "clean.wav"), "offset": dsp.RATE}, **params)
+        return self.render(self.tmp / "in.wav", extra={"isolated": str(self.tmp / "clean.wav"), "offset": dsp.RATE, **(extra or {})}, **params)
 
     def test_声の分離で片方の声だけが小さくなっても_同じ大きさにそろう(self):
         at, _, _ = self.isolated(self.make()[1])
         self.assertLess(abs(at(3, 7) - at(11, 15)), 2)
         self.assertLess(at(19, 21), -70)
+
+    def test_発話の短い場面でも_分離のあとの声が同じ大きさにそろう(self):
+        begin, seconds = 7.2, 3.6  # 左が 0.8 秒、右が 0.8 秒だけ話す
+        at, _, _ = self.isolated(self.make()[1], extra={"start": begin, "seconds": seconds, "samples": int(seconds * dsp.RATE), "offset": int((1 + begin) * dsp.RATE)})
+        self.assertLess(abs(at(0.1, 0.7) - at(2.9, 3.5)), 2)
 
     def test_残すと指定した時間には_分離する前の音が残る(self):
         _, stereo = self.make()

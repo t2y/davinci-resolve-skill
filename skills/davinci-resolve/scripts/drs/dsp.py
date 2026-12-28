@@ -253,7 +253,9 @@ def render(job):
             if mode == "separate":
                 diff = (level[0] - level[1]) * (1 if c == 0 else -1)
                 open_ = widen(edge & (diff > -3), 6, 9)
-                gain = voice_gain(own[c], heard[c], data["level"][c][wide_own[c]]) * np.ones(n)
+                # 発話の短い場面では素材の全体の大きさを使うので、分離で下がった分を合わせる
+                drop = np.median((heard - level)[c][own[c]]) if own[c].any() else 0.0
+                gain = voice_gain(own[c], heard[c], data["level"][c][wide_own[c]] + drop) * np.ones(n)
             else:
                 open_, gain = widen(edge, 6, 9), segment_gain(prob[c] > SPEECH, heard[c])
             if not p["level_voices"]:
