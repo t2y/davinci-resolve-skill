@@ -10,13 +10,12 @@ from pathlib import Path
 
 from .environment import require_model, require_python
 from .media import fingerprint
-from .project import Project, need_space
+from .project import PIPELINE, Project, need_space
 from .util import SkillError, hms, info, private_dir, read_json, run, write_json
 
 PROXY_WIDTH = 960
 STILL_EVERY = 10  # 秒
 SIGNAL = {"width": 160, "height": 90, "fps": 2}
-VOICE_FORMAT = 3  # 声の判定の結果の形。変えたら数を増やし、前の結果を使わないようにする
 
 
 @cache
@@ -26,6 +25,18 @@ def gpu() -> bool:
     probe = run(["ffmpeg", "-v", "error", "-init_hw_device", "cuda=gpu", "-filter_hw_device", "gpu", "-f", "lavfi", "-i", "color=s=640x360:d=0.1",
                  "-vf", "format=yuv420p,hwupload_cuda,scale_cuda=320:180", "-c:v", "h264_nvenc", "-f", "null", "-"], check=False, timeout=30)
     return probe.returncode == 0
+
+
+def gpu_reads(source: dict) -> bool:
+    """この素材を GPU で読めるか。ProRes や 4:2:2 のように、GPU では復号できない形式がある。"""
+    return gpu() and _decodes(*fingerprint(source))
+
+
+@cache
+def _decodes(path: str, _size: int, _mtime: int) -> bool:
+    # 復号できない形式では、ffmpeg は黙って CPU に切り替え、GPU 用のフィルターで初めて失敗する
+    return run(["ffmpeg", "-v", "error", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda", "-i", path, "-map", "0:v:0", "-frames:v", "1",
+                "-vf", "scale_cuda=320:180:format=p010le", "-f", "null", "-"], check=False, timeout=60).returncode == 0
 
 
 @cache
@@ -59,19 +70,18 @@ def _decode(project: Project, source: dict) -> dict:
     """軽い写し、代表の画像、白黒の小さい画像を、1 回の読み込みで同時に作る。"""
     folder = private_dir(project.cache / "analysis" / source["id"])
     stamp, h = folder / "decode.json", proxy_height(source)
-    if stamp.is_file() and read_json(stamp)["source"] == fingerprint(source):
-        return read_json(stamp)
+    if stamp.is_file() and (old := read_json(stamp))["source"] == fingerprint(source) and old.get("format") == PIPELINE:
+        return old
     stills = private_dir(folder / "stills")
     for old in stills.glob("*.jpg"):
         old.unlink()
     g = SIGNAL
-    if gpu():
+    if gpu_reads(source):
         head = ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
         first, down = f"scale_cuda={PROXY_WIDTH}:{h}:format=yuv420p", "hwdownload,format=yuv420p,"
-        encode = ["-c:v", "h264_nvenc", "-preset", "p2", "-b:v", "2M"]
     else:
-        head, down = [], ""
-        first, encode = f"scale={PROXY_WIDTH}:{h},format=yuv420p", ["-c:v", "libx264", "-preset", "veryfast", "-b:v", "2M"]
+        head, first, down = [], f"scale={PROXY_WIDTH}:{h},format=yuv420p", ""
+    encode = ["-c:v", "h264_nvenc", "-preset", "p2", "-b:v", "2M"] if gpu() else ["-c:v", "libx264", "-preset", "veryfast", "-b:v", "2M"]
     graph = (f"[0:v:0]{first},split=3[p][a][b];[a]fps={g['fps']},{down}scale={g['width']}:{g['height']},format=gray[g];"
              f"[b]fps=1/{STILL_EVERY}:start_time=0:round=up,{down}scale=480:-2[s]")
     audio = ["-map", "0:a:0", "-c:a", "aac", "-b:a", "128k"] if source["audio"] else []
@@ -82,7 +92,7 @@ def _decode(project: Project, source: dict) -> dict:
         timeout=max(600, source["duration"] * 3), nice=True)
     signal = dsp("frames", {"raw": str(folder / "gray.raw"), **g}, timeout=600)
     (folder / "gray.raw").unlink()
-    record = {"source": fingerprint(source), "proxy": str(folder / "proxy.mp4"), "stills": str(stills), "signal": signal}
+    record = {"source": fingerprint(source), "format": PIPELINE, "proxy": str(folder / "proxy.mp4"), "stills": str(stills), "signal": signal}
     write_json(stamp, record)
     return record
 
@@ -90,14 +100,14 @@ def _decode(project: Project, source: dict) -> dict:
 def _voice(project: Project, source: dict) -> dict:
     folder = private_dir(project.cache / "analysis" / source["id"])
     stamp, out = folder / "voice.json", folder / "voice.npz"
-    if stamp.is_file() and (old := read_json(stamp))["source"] == fingerprint(source) and old.get("format") == VOICE_FORMAT:
+    if stamp.is_file() and (old := read_json(stamp))["source"] == fingerprint(source) and old.get("format") == PIPELINE:
         return old
     if not source["audio"]:
         record = {"mode": "none", "correlation": None, "voice": []}
     else:
         record = dsp("voice", {"source": source["path"], "model": str(require_model("vad")), "out": str(out)},
                      timeout=max(300, source["duration"]))
-    record |= {"source": fingerprint(source), "format": VOICE_FORMAT, "file": str(out)}
+    record |= {"source": fingerprint(source), "format": PIPELINE, "file": str(out)}
     write_json(stamp, record)
     return record
 

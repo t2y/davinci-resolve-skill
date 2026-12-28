@@ -207,7 +207,10 @@ def fix_scene(job):
 
 def main():
     command, job = sys.argv[1], json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
-    result = {"fix": fix_scene, "render": render}[command](job)
+    try:
+        result = {"fix": fix_scene, "render": render}[command](job)
+    except RuntimeError as e:
+        raise SystemExit(str(e)) from None
     Path(job["result"]).write_text(json.dumps(result), encoding="utf-8")
 
 

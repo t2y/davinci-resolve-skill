@@ -5,7 +5,7 @@ import os
 from fractions import Fraction
 from pathlib import Path
 
-from .analyze import gpu, worker
+from .analyze import gpu, gpu_reads, worker
 from .media import fingerprint, frame_step, last_frame, probe
 from .project import Project
 from .util import read_json, run, write_json
@@ -32,12 +32,12 @@ def fitted(source: dict, width: int, height: int) -> tuple:
     return int(source["width"] * scale) // 2 * 2, int(source["height"] * scale) // 2 * 2
 
 
-def _reader(path, first: int, fps: str, indexes: list, step: Fraction, width: int, height: int, level: str = "") -> list:
+def _reader(path, first: int, fps: str, indexes: list, step: Fraction, width: int, height: int, level: str, onboard: bool) -> list:
     """必要なコマだけを、指定の大きさで読む ffmpeg の引数。"""
     start = max(0.0, (first - 0.5) / float(Fraction(fps)))
     # 間引くコマを先に捨て、4K の画像を GPU から取り出す量を減らす
     pick = f"select='gte(n,round(selected_n*{step.numerator}/{step.denominator}))'" if step > 1 else "null"
-    if gpu():
+    if onboard:
         head = ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
         graph = f"{pick},scale_cuda={width}:{height}:format=p010le,hwdownload,format=p010le,{level}format=p010le,setsar=1"
     else:
@@ -46,9 +46,10 @@ def _reader(path, first: int, fps: str, indexes: list, step: Fraction, width: in
             "-fps_mode", "passthrough", "-frames:v", str(len(set(indexes)))]
 
 
-def encoder(mbps: float = INTERMEDIATE_MBPS, share: bool = False) -> list:
+def encoder(mbps: float, share: bool, width: int, height: int) -> list:
     """share は、中間ファイルではなく、利用者がそのまま見る動画に使う。"""
-    if gpu():
+    # NVENC の HEVC が受け付ける大きさには限りがある
+    if gpu() and 160 <= width <= 8192 and 64 <= height <= 8192:
         return ["-pix_fmt", "p010le", "-c:v", "hevc_nvenc", "-preset", "p4", "-profile:v", "main10", "-b:v", f"{mbps:g}M", "-tag:v", "hvc1"]
     if share:
         return ["-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
@@ -65,6 +66,9 @@ def color_filters(source: dict) -> tuple:
     生の画像で受け渡すと、色の印が落ちる。ProRes は範囲の印も残せない。
     そこで、明るさの範囲は狭い方 (tv) にそろえ、色空間の印は元の動画のものを付け直す。
     """
+    if source.get("matrix") == "gbr":
+        # RGB は YUV に直して扱うので、YUV に無い gbr の印は付けない
+        return "scale=out_color_matrix=bt709:out_range=tv,", color_filters({**source, "matrix": "bt709", "full_range": False})[1]
     known = {"colorspace": source.get("matrix"), "color_primaries": source.get("primaries"), "color_trc": source.get("transfer")}
     marks = "".join(f":{k}={v}" for k, v in known.items() if v and v not in ("unknown", "reserved"))
     return ("scale=in_range=pc:out_range=tv," if source.get("full_range") else ""), f"setparams=range=tv{marks}"
@@ -128,23 +132,24 @@ def render_scene(project: Project, scene: dict, output: dict, fix: dict | None, 
     level, marks = color_filters(source)
     pad = f"{marks},pad={size['width']}:{size['height']}:-1:-1,setsar=1"
     warp = fix if fix and fix["method"] == "auto" else None
-    key = [fingerprint(source), scene["first"], scene["end"], scene["speed"], count, scene["fps"], size, mbps, share, gpu(),
+    onboard = gpu_reads(source)
+    key = [fingerprint(source), scene["first"], scene["end"], scene["speed"], count, scene["fps"], size, mbps, share, gpu(), onboard,
            [Path(warp["file"]).name, offset] if warp else None]
     indexes = frame_indexes(count, scene["speed"], source["fps"], scene["fps"])
     step = step_of(scene)
-    read = _reader(source["path"], scene["first"], source["fps"], indexes, step, width, height, level)
+    read = _reader(source["path"], scene["first"], source["fps"], indexes, step, width, height, level, onboard)
     limit = max(900, count)
 
     def make(out):
         if warp:
             write = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "p010le", "-s", f"{width}x{height}", "-r", scene["fps"],
-                     "-i", "-", "-vf", pad, *encoder(mbps, share), "-map_metadata", "-1", str(out)]
+                     "-i", "-", "-vf", pad, *encoder(mbps, share, **size), "-map_metadata", "-1", str(out)]
             worker("motion.py", "render", {"fix": warp["file"], "offset": offset, "indexes": indexes, "width": width, "height": height,
                                            "read": [*read, "-f", "rawvideo", "-"], "write": write, "threads": threads()}, timeout=limit)
             return
         graph = read[read.index("-vf") + 1]
         even = f"setpts=N/({scene['fps']})/TB" if step >= 1 else f"setpts=PTS-STARTPTS,fps={scene['fps']}"
         plain = [*read[:read.index("-vf")], "-vf", f"{graph},{pad},{even},tpad=stop_mode=clone:stop_duration=1", "-r", scene["fps"]]
-        run([*plain, *encoder(mbps, share), "-frames:v", count, "-map_metadata", "-1", "-y", out], timeout=limit, nice=True)
+        run([*plain, *encoder(mbps, share, **size), "-frames:v", count, "-map_metadata", "-1", "-y", out], timeout=limit, nice=True)
 
     return project.cached("scene", key, ".mov", make)

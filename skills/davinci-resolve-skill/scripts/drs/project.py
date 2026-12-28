@@ -19,6 +19,8 @@ STAGES = {
 }
 
 _guard, _locks = threading.Lock(), {}
+# 中間ファイルの作り方の版。中身や処理を変えたら数を増やし、前の版のものを使わないようにする
+PIPELINE = 2
 RECORDS = {"preview": "preview.json", "sample": "samples.json", "draft": "draft.json"}
 
 
@@ -123,7 +125,7 @@ class Project:
     def cached(self, group: str, key, suffix: str, make) -> Path:
         """同じ入力と設定なら前の結果を使う。途中で止まった結果が残らないよう、出来てから名前を付ける。"""
         folder = private_dir(self.cache / group)
-        path = folder / f"{digest([__version__, group, key])[:24]}{suffix}"
+        path = folder / f"{digest([__version__, PIPELINE, group, key])[:24]}{suffix}"
         # 同じ範囲を 2 度使う構成案では、並べて進める仕事のキーが重なる。先の 1 つを待って、その結果を使う
         with _guard:
             lock = _locks.setdefault(str(path), threading.Lock())

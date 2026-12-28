@@ -261,7 +261,8 @@ def cmd_stabilize(a):
         sound = ["-i", source["path"], "-map", "0:v:0", "-map", "1:a:0"] if source["audio"] else ["-map", "0:v:0"]
         run(["ffmpeg", "-v", "error", "-y", "-i", picture, *sound, "-c", "copy", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
              "-write_tmcd", "0", "-movflags", "+faststart", ready], timeout=1800)
-        checked = verify(ready, float(n / Fraction(source["fps"])), tuple(size.values()), clean=True, sound=False, track=bool(source["audio"]))
+        checked = verify(ready, float(n / Fraction(source["fps"])), tuple(size.values()), clean=True, sound=False, track=bool(source["audio"]),
+                         audio_seconds=(source["audio"] or {}).get("duration"))
         place(ready, out)
         [stable] = build.stable_table([scene], [fix])
         write_json(settings, {"params": {"stabilize": params["stabilize"]}, "result": checked, "stabilized": stable})

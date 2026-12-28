@@ -17,10 +17,11 @@ def volumes(path: Path) -> tuple:
 
 
 def verify(path: Path, seconds: float | None = None, size=None, sound: bool = True, clean: bool = False,
-           track: bool | None = None) -> dict:
+           track: bool | None = None, audio_seconds: float | None = None) -> dict:
     """おかしな点があれば、すべて挙げて止まる。
 
     sound は音が鳴っていること、track は音声の流れがあることを求める (省くと sound と同じ)。
+    audio_seconds は音声の長さの期待で、省くと映像と同じ長さを求める。元の音声をそのまま写すときに使う。
     clean は、映像と音声以外の流れを許さない。
     """
     info = probe(path)
@@ -37,10 +38,9 @@ def verify(path: Path, seconds: float | None = None, size=None, sound: bool = Tr
             volume, loudest = volumes(path)
             if sound and loudest < SILENT_DB:
                 problems.append(f"音声が無音です ({loudest:.0f} dB)")
-            length = run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0", path],
-                         capture=True, timeout=60).stdout.strip()
-            if length and length != "N/A" and abs(float(length) - info["duration"]) > 0.2:
-                problems.append(f"映像と音声の長さが違います: {info['duration']:.2f} 秒と {float(length):.2f} 秒")
+            length, want = info["audio"]["duration"], audio_seconds or info["duration"]
+            if length and abs(length - want) > 0.2:
+                problems.append(f"音声の長さが違います: {length:.2f} 秒 (期待は {want:.2f} 秒)")
     if clean and set(info["streams"]) - {"video", "audio"}:
         problems.append(f"映像と音声以外の流れが残っています: {info['streams']}")
     if problems:

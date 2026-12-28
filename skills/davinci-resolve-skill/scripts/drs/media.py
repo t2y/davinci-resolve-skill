@@ -33,7 +33,8 @@ def probe(path: Path) -> dict:
         "width": v["width"], "height": v["height"], "fps": v["r_frame_rate"], "avg_fps": v.get("avg_frame_rate"),
         "codec": v["codec_name"], "pix_fmt": v.get("pix_fmt"), "transfer": v.get("color_transfer"), "primaries": v.get("color_primaries"),
         "matrix": v.get("color_space"), "full_range": v.get("color_range") == "pc" or (v.get("pix_fmt") or "").startswith("yuvj"),
-        "audio": {"codec": audios[0]["codec_name"], "channels": audios[0]["channels"], "rate": int(audios[0]["sample_rate"])} if audios else None,
+        "audio": {"codec": audios[0]["codec_name"], "channels": audios[0]["channels"], "rate": int(audios[0]["sample_rate"]),
+                  "duration": float(audios[0].get("duration") or 0) or None} if audios else None,
         "created": (v.get("tags", {}).get("creation_time") or data["format"].get("tags", {}).get("creation_time")),
         "streams": [s["codec_type"] for s in data["streams"]],
     }

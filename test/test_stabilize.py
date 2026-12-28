@@ -88,7 +88,7 @@ class FrameTest(TempCase):
                 with self.subTest(speed=speed, source=source_fps, out=out_fps, first=first), mock.patch.object(video, "gpu", lambda: False):
                     scene = {"speed": speed, "file": {"fps": source_fps}, "fps": out_fps}
                     indexes = video.frame_indexes(24, speed, source_fps, out_fps)
-                    read = video._reader(self.numbered(source_fps), first, source_fps, indexes, video.step_of(scene), 64, 36)
+                    read = video._reader(self.numbered(source_fps), first, source_fps, indexes, video.step_of(scene), 64, 36, "", False)
                     read[read.index("-vf") + 1] = read[read.index("-vf") + 1].replace("format=p010le", "format=gray")
                     raw = subprocess.run([*read, "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
                     got = [raw[i * 64 * 36 + 64 * 18 + 32] for i in range(len(raw) // (64 * 36))]
@@ -161,6 +161,45 @@ class StabilizeTest(TempCase):
         out = video.render_scene(project, scene, {"width": 960, "height": 540}, fix)
         self.assertEqual(probe(out)["duration"], 2.0)
         self.assertLess(fix["after"], fix["before"] * 0.5)
+
+    def test_音声の長さが映像と違う動画も_そのまま補正できる(self):
+        shaky = self.shaky()
+        for seconds in (3.0, 5.0):
+            with self.subTest(seconds):
+                source, out = self.tmp / f"a{seconds}.mp4", self.tmp / f"b{seconds}.mp4"
+                ffmpeg("-i", shaky, "-f", "lavfi", "-i", f"sine=d={seconds}", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", source)
+                with redirect_stdout(StringIO()):
+                    self.assertEqual(cli.main(["stabilize", str(source), "-o", str(out)]), 0)
+                self.assertAlmostEqual(probe(out)["audio"]["duration"], probe(source)["audio"]["duration"], delta=0.05)
+
+    def test_GPUで読めない形式でも_同じように扱える(self):
+        """GPU の無い PC では、CPU の処理だけを確かめる。"""
+        from drs.project import Project
+
+        kinds = {"prores": ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"],
+                 "hevc422": ["-c:v", "libx265", "-x265-params", "log-level=none", "-pix_fmt", "yuv422p10le"],
+                 "rgb": ["-c:v", "libx264rgb", "-pix_fmt", "rgb24"], "tiny": ["-vf", "scale=128:72", "-c:v", "libx264", "-pix_fmt", "yuv420p"]}
+        base, real_gpu = self.shaky(seconds=2), analyze.gpu()
+        params = {"stabilize": {"method": "auto", "from_shake": 0, "max_zoom": 1.3, "smooth_seconds": 0.5}}
+        for name, encode in kinds.items():
+            path = self.tmp / f"{name}.mov"
+            ffmpeg("-i", base, "-an", *encode, path)
+            for module in (analyze, video, cli):
+                patch = mock.patch.object(module, "gpu", lambda: real_gpu)
+                patch.start()
+                self.addCleanup(patch.stop)
+            with self.subTest(name):
+                project = Project(self.tmp / f"w-{name}")
+                project.create([path], "default")
+                [source] = project.sources()
+                self.assertTrue(Path(analyze._decode(project, source)["proxy"]).is_file())
+                scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end": 60, "out": 60, "fps": "30/1", "file": source, "params": params}
+                fix = video.measure_fix(project, scene, path)
+                size = {"width": source["width"], "height": source["height"]}
+                for made in (fix, None):
+                    got = probe(video.render_scene(project, scene, size, made))
+                    self.assertEqual((got["duration"], got["width"]), (2.0, source["width"]))
+                    self.assertNotEqual(got["matrix"], "gbr")
 
     def test_無音の音声がある動画も_補正できる(self):
         shaky, silent = self.shaky(), self.tmp / "silent.mp4"
