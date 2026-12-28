@@ -23,7 +23,7 @@
    ```
 
 2. `scripts/drs/ops/__init__.py` の `REGISTRY` に登録する。
-3. 下見、見本、本番での処理を `scripts/drs/build.py` に加える。
+3. 下見、見本、本番での処理を `scripts/drs/build.py` に加える。映像の画素を変える機能は、`scripts/drs/video.py` の `render_scene()` に加え、書き出しの回数を増やさない。
 4. `references/edit-plan.md` に、パラメーターの表を足す。
 5. `test/` にテストを足す。
 
@@ -36,4 +36,4 @@
 - `preview` と `sample` の作り方を必ず決める。本番の画質でしか確かめられない機能は、短い見本で確かめられるようにする。
 - 時間のかかる結果は `Project.cached()` で保存する。結果を左右する入力と設定を、すべてキーに入れる。
 - Resolve の API が返す成功をそのまま信じず、並べた結果と書き出したファイルを確かめる。
-- numpy が要る処理は `scripts/drs/dsp.py` のように分け、`setup` が用意した Python で動かす。
+- numpy が要る処理は `scripts/drs/dsp.py` や `scripts/drs/motion.py` のように分け、`setup` が用意した Python で動かす。

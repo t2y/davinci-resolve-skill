@@ -13,6 +13,8 @@ Linux の 21.2.2 で確かめた。
 | AAC の音声が、エラーにならずに無音になる | PCM の WAV にしてから取り込む | AAC の動画を書き出し、音量を測る |
 | `RippleDeleteSilence()` が `True` を返し、有音の部分も含めてクリップを消す | 使わない。残す区間を `AppendToTimeline()` で並べる | 音と無音が交互の動画で、残った長さを見る |
 | `CreateTimelineFromClips()` に複数の区間を渡しても、1 つしか並ばない | 空のタイムラインに `AppendToTimeline()` で並べる | 3 区間を渡し、長さを見る |
+| `Stabilize()` に、拡大率や強さの引数が無い | 自前の補正（`stabilize.method` の `auto`）を使う | 同じ区間を書き出し、残った回転を測る |
+| `AddTransition()` が、前後に余分なコマの無い場面では `None` を返す | 場面の前後を数コマ余分に書き出し、余りのある所にだけ加える | 端まで使ったクリップに加える |
 | `AddRenderJob()` が応答しなくなる | `RenderWithQuickExport()` を使う | 制限時間を付けて呼ぶ |
 | `RenderWithQuickExport()` が、同じ名前のファイルを黙って置き換える | 作業用のフォルダーに書き出し、検証してから移す | 同じ名前で 2 回書き出す |
 | プロセス名が `GUI Thread` になり、`pgrep -x resolve` で見つからない | 実行ファイルのパスで探す | 起動して `ps -eo comm,args` を見る |
@@ -26,7 +28,7 @@ Linux の 21.2.2 で確かめた。
 
 ## 版が変わったとき
 
-1. `CHANGELOG.md` で、使っている API（`AppendToTimeline`、`RenderWithQuickExport`、`ExportProject`）の変更を読む。
+1. `CHANGELOG.md` で、使っている API（`AppendToTimeline`、`AddTransition`、`Stabilize`、`RenderWithQuickExport`、`ExportProject`）の変更を読む。
 2. Resolve を終了し、リポジトリの `mise run e2e` を実行する。
 3. 上の表を調べ直し、変わったものを直す。
 4. `scripts/drs/__init__.py` の `VERIFIED_RESOLVE` を更新する。

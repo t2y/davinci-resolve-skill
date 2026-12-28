@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, build, cli, environment, session
+from drs import analyze, build, cli, environment, session, video
 from drs.media import probe
 from drs.project import Project
 from drs.util import SkillError, file_sha256, private_dir, write_json
@@ -28,7 +28,8 @@ class WorkflowTest(TempCase):
         self.video = make_video(self.tmp / "src" / "A_20260101_100000.mp4", 12)
         self.before = (file_sha256(self.video), self.video.stat().st_mtime_ns)
         for target, name, value in ((environment, "venv_python", lambda: Path(sys.executable)), (analyze, "gpu", lambda: False),
-                                    (build, "gpu", lambda: False), (session, "session", nullcontext), (session, "call", self.fake_resolve)):
+                                    (build, "gpu", lambda: False), (build, "measure_fix", lambda *a: None), (video, "gpu", lambda: False),
+                                    (session, "session", nullcontext), (session, "call", self.fake_resolve)):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -207,14 +208,32 @@ class WorkflowTest(TempCase):
                 with self.subTest(name):
                     self.assertEqual(self.single(name), 1)
 
+    def test_下見と見本と本番で_同じ範囲の揺れを測る(self):
+        seen = []
+
+        def note(project, scene, proxy):
+            seen.append((scene["id"], scene["first"], scene["end"]))
+
+        with mock.patch.object(build, "measure_fix", note):
+            self.approve("brief", "plan")
+            build.preview(self.project)
+            shown = set(seen)
+            self.approve("preview")
+            build.sample(self.project, [(1, 0)], length=5)
+            self.approve("sample")
+            build.build(self.project)
+        self.assertEqual(set(seen), shown)
+        # 2 つの場面の間でだけ、前後のコマを使って重ねる
+        self.assertEqual([s["dissolve"] for s in self.job["scenes"]], [8, 0])
+
     def test_早送りの場面は_速さを変えた見本を作れる(self):
         self.approve("brief", "plan")
         build.preview(self.project)
         self.approve("preview")
         made = build.sample(self.project, [(2, 5)], [{"audio": {"fast": "mute"}}], length=5, speeds=[1.5, 3])["samples"]
-        self.assertEqual([m["case"] for m in made], ["x1.5-now", "x1.5-variant1", "x3-now", "x3-variant1"])
+        self.assertEqual([m["case"] for m in made], ["x1.5-before", "x1.5-after", "x1.5-variant1", "x3-before", "x3-after", "x3-variant1"])
         self.assertAlmostEqual(made[0]["seconds"], 4.57, delta=0.1)
-        self.assertAlmostEqual(made[2]["seconds"], 2.23, delta=0.1)
+        self.assertAlmostEqual(made[3]["seconds"], 2.23, delta=0.1)
 
     def test_見本の指定の誤りでは_前の見本を消さない(self):
         self.ready()
@@ -240,6 +259,7 @@ class WorkflowTest(TempCase):
         self.assertFalse(self.project.approved("sample"))
         with self.assertRaisesRegex(SkillError, "見本がまだ"):
             self.approve("sample")
+        self.assertEqual(list((self.project.folder / "samples").iterdir()), [])
 
     def test_見本のファイルが欠けていたら_同意できない(self):
         self.ready()

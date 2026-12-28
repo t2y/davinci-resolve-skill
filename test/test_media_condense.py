@@ -1,13 +1,15 @@
 import random
+from unittest import mock
 
 from drs import media
 from drs.editplan import check_plan
 from drs.ops import REGISTRY
 from drs.ops.condense import _with_pieces, fill_speeds, suggest
 from drs.params import resolve_params
+from drs.project import Project
 from drs.util import SkillError
 
-from .helpers import TempCase, make_video, source
+from .helpers import TempCase, ffmpeg, make_video, source
 
 
 def signal(sid="s01", n=600, voice=0.0, motion=2.0, change=0.2, light=100):
@@ -46,6 +48,20 @@ class MediaTest(TempCase):
     def test_実際の動画の形式を読む(self):
         found = media.scan([make_video(self.tmp / "a.mp4", 2, "25")])["sources"][0]
         self.assertEqual((found["fps"], found["width"], found["audio"]["codec"]), ("25/1", 320, "aac"))
+
+
+    def test_そのまま扱えない動画は_直し方を示して止まる(self):
+        plain = make_video(self.tmp / "a.mp4", 2, "30")
+        turned, mixed = self.tmp / "turned.mp4", self.tmp / "mixed.mkv"
+        ffmpeg("-display_rotation", "90", "-i", plain, "-c", "copy", turned)
+        with self.assertRaisesRegex(SkillError, "回す印"):
+            media.probe(turned)
+        ffmpeg("-i", plain, "-vf", "select='lt(n,30)+not(mod(n,3))'", "-fps_mode", "vfr", "-c:v", "libx264", mixed)
+        source = media.probe(mixed)
+        self.assertTrue(media.uneven({**source, "fps": "30/1", "avg_fps": "20/1"}))
+        self.assertFalse(media.uneven(media.probe(plain)))
+        with self.assertRaisesRegex(SkillError, "間隔が一定でない"), mock.patch.object(media, "uneven", lambda s: True):
+            Project(self.tmp / "work").create([plain], "default")
 
 
 class CondenseTest(TempCase):

@@ -19,6 +19,7 @@ OPERATION = Operation(
         "max_scene": Param("number", 75, "等速の場面の最長 (秒)", 2, 3600),
         "drop_dark": Param("number", 12, "明るさがこれ未満の状態が 3 秒以上続く所を除く (0-255)", 0, 255),
         "drop_still_seconds": Param("number", 60, "声も動きも無い時間がこれより続けば除く (秒)", 5, 3600),
+        "dissolve_seconds": Param("number", 0.25, "場面のつなぎで映像を重ねる長さ (秒)。0 は切り替えるだけ", 0, 2),
         "keep": Param("ranges", [], "必ず等速で残す時間。素材が 1 本のときに使う"),
         "skip": Param("ranges", [], "必ず除く時間。素材が 1 本のときに使う"),
     },

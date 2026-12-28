@@ -34,6 +34,9 @@ class Project:
         if self.folder.exists() and (not self.folder.is_dir() or any(self.folder.iterdir())):
             raise SkillError(f"{self.folder} は空ではありません。中のファイルを置き換えないように、新しいフォルダーを指定してください")
         found = scan(paths)
+        if found["uneven_fps"]:
+            raise SkillError("コマの間隔が一定でない動画があり、映像と音声がずれるおそれがあります。先に、間隔をそろえた動画を別のファイルに作ってください: "
+                             f"{'、'.join(found['uneven_fps'])} (例: ffmpeg -i 元の動画 -fps_mode cfr -r 30 -c:v libx264 -crf 16 -c:a copy 新しい動画)")
         data = {"tool": __version__, "profile": profile, **found}
         private_dir(self.folder)
         write_json(self.folder / "project.json", data)

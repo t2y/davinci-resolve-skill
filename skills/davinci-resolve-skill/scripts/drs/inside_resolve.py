@@ -69,6 +69,16 @@ def build(resolve, manager, job):
             got = (item.GetStart() - base, item.GetDuration())
             ensure(got == (want, scene["out"]), f"場面 {scene['id']} の {kind} の位置が違います: {got} / {(want, scene['out'])}")
             want += scene["out"]
+    # つなぎは項目として数えられるので、場面の位置を確かめたあとに加える
+    items, faded = timeline.GetItemListInTrack("video", 1), 0
+    for item, scene in zip(items, job["scenes"]):
+        if scene.get("stabilize"):
+            ensure(item.Stabilize(), f"場面 {scene['id']} を補正できません")
+    for item, scene in zip(items, job["scenes"]):
+        if scene.get("dissolve"):
+            done = item.AddTransition({"type": "Cross Dissolve", "category": "simple", "position": "end", "alignment": "center", "duration": scene["dissolve"]})
+            faded += bool(done)
+    ensure(timeline.GetEndFrame() - base == at, "つなぎを加えると、全体の長さが変わりました")
     ensure(manager.SaveProject(), "プロジェクトを保存できません")
     preset = job["preset"]
     ensure(preset in project.GetQuickExportRenderPresets(), f"書き出しの設定 {preset} がありません")
@@ -86,7 +96,7 @@ def build(resolve, manager, job):
     ensure(status.get("JobStatus") == "Render Complete", f"書き出しに失敗しました: {status}")
     if job.get("drp"):
         ensure(manager.ExportProject(job["project"], job["drp"]), "プロジェクトを書き出せません")
-    return {"frames": at, "status": status.get("JobStatus")}
+    return {"frames": at, "dissolves": faded, "status": status.get("JobStatus")}
 
 
 def main():

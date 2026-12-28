@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "davinci-resolve-skill"
 SCRIPTS = SKILL / "scripts"
+
+
+def tool_python():
+    """OpenCV を使える Python。テスト用の Python に無ければ、setup が入れたものを使う。"""
+    from drs.environment import venv_python
+
+    for python in (os.environ.get("DRS_TEST_PYTHON"), sys.executable, venv_python()):
+        if python and Path(python).is_file() and subprocess.run([str(python), "-c", "import cv2, numpy"], capture_output=True).returncode == 0:
+            return Path(python)
+    return None
+
+
+TOOL_PYTHON = tool_python()
 
 
 class TempCase(unittest.TestCase):

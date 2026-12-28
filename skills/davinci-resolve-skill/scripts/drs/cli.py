@@ -4,18 +4,20 @@ import argparse
 import json
 import shutil
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 from . import __version__, build, environment, session
 from .analyze import analyze, gpu, load_signals, voice_only
 from .editplan import check_brief
-from .media import probe, scan
+from .media import probe, scan, scene_frames
 from .ops import REGISTRY
 from .ops.condense import suggest
 from .params import load_profile, parse_set, resolve_params
 from .project import STAGES, Project, need_space
-from .util import SkillError, cache_root, hms, info, parse_time, place, private_dir, read_json, write_json
+from .util import SkillError, cache_root, hms, info, parse_time, place, private_dir, read_json, run, write_json
 from .verify import verify
+from .video import last_frame, measure_fix, render_scene
 
 
 def show(value) -> None:
@@ -177,7 +179,9 @@ def single_seconds(op: str, source: dict, target: float) -> float:
     if op == "audio":
         # 全体を一度にメモリーへ読むので、長い動画は時間が短くても断る
         return 10 + length / 6
-    return 60 + (length / 7 + length / 12 + target / 3 if gpu() else length * 3 + target * 4)
+    if op == "stabilize":
+        return 10 + build.job_seconds(length, length, True, True, True)
+    return 60 + (length / 7 if gpu() else length) + build.job_seconds(length, min(target, length), True, True, True)
 
 
 def _single(a, op):
@@ -200,7 +204,7 @@ def _single(a, op):
     if seconds > build.SHORT_JOB:
         raise SkillError(f"{hms(source['duration'])} の動画なので、{hms(seconds)} かかる見込みです。"
                          "`resolve-skill new` から始めて、段階ごとに確かめながら作ってください")
-    size = min(target, source["duration"]) * 45e6 / 8 if op == "condense" else source["size"] * 1.1
+    size = min(target, source["duration"]) * 45e6 / 8 if op == "condense" else max(source["size"] * 1.1, source["duration"] * 45e6 / 8)
     need_space(out.parent, size)
     # 完成品と同じ大きさのファイルを作るので、メモリー上に置かれることのある /tmp は使わない
     work = Path(tempfile.mkdtemp(prefix="single-", dir=private_dir(cache_root())))
@@ -208,7 +212,8 @@ def _single(a, op):
     project = Project(work / "work")
     try:
         project.create([a.file], a.profile)
-        (voice_only if op == "audio" else analyze)(project)
+        if op != "stabilize":
+            (voice_only if op == "audio" else analyze)(project)
         return project, changes, params, out, settings, work
     except BaseException:
         project.clean()
@@ -223,17 +228,44 @@ def cmd_audio(a):
         if not source["audio"]:
             raise SkillError("この動画には音声がありません")
         fps = source["fps"]
-        n = build.scene_frames({"start": 0, "end": source["duration"], "speed": 1}, fps, fps)["out"]
+        n = scene_frames({"start": 0, "end": source["duration"], "speed": 1}, fps, fps)["out"]
         scene = {"id": 1, "kind": "normal", "start": 0, "end": n, "out": n, "at": 0, "fps": fps, "file": source, "params": params}
         [wav], events = build.scene_tracks(project, [scene], load_signals(project))
         joined, ready = project.cache / "single.mkv", project.cache / "single.mp4"
-        build.run(["ffmpeg", "-v", "error", "-y", "-i", source["path"], "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+        run(["ffmpeg", "-v", "error", "-y", "-i", source["path"], "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
                    "-t", f"{source['duration']:.6f}", joined], timeout=1800)
         build.master(joined, ready, params["audio"]["target_lufs"], ["-c:v", "copy"])
         checked = verify(ready, source["duration"], clean=True, sound=params["audio"]["normal"] != "mute")
         place(ready, out)
         write_json(settings, {"params": {"audio": params["audio"]}, "result": checked})
         show({"file": str(out), "settings": str(settings), **checked, "other_voices": events})
+    finally:
+        project.clean()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def cmd_stabilize(a):
+    project, _, params, out, settings, work = _single(a, "stabilize")
+    try:
+        if params["stabilize"]["method"] != "auto":
+            raise SkillError("単独で使えるのは method=auto だけです。Resolve の補正は `resolve-skill new` から始めて使ってください")
+        source = project.sources()[0]
+        n = scene_frames({"start": 0, "end": source["duration"], "speed": 1}, source["fps"], source["fps"])["out"]
+        n = min(n, last_frame(source))
+        scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end": n, "out": n, "fps": source["fps"], "file": source, "params": params}
+        fix = measure_fix(project, scene, source["path"])
+        if not fix:
+            raise SkillError(f"揺れが小さいので、補正しませんでした。それでも補正するなら --set from_shake=0 を付けてください (今は {params['stabilize']['from_shake']:g})")
+        size = {k: source[k] // 2 * 2 for k in ("width", "height")}
+        picture, ready = render_scene(project, scene, size, fix, mbps=45, share=True), project.cache / "single.mp4"
+        sound = ["-i", source["path"], "-map", "0:v:0", "-map", "1:a:0"] if source["audio"] else ["-map", "0:v:0"]
+        run(["ffmpeg", "-v", "error", "-y", "-i", picture, *sound, "-c", "copy", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
+             "-write_tmcd", "0", "-movflags", "+faststart", ready], timeout=1800)
+        checked = verify(ready, float(n / Fraction(source["fps"])), tuple(size.values()), clean=True, sound=bool(source["audio"]))
+        place(ready, out)
+        [stable] = build.stable_table([scene], [fix])
+        write_json(settings, {"params": {"stabilize": params["stabilize"]}, "result": checked, "stabilized": stable})
+        show({"file": str(out), "settings": str(settings), **checked, "stabilized": stable})
     finally:
         project.clean()
         shutil.rmtree(work, ignore_errors=True)
@@ -301,7 +333,8 @@ def parser():
     q = add("verify", cmd_verify, "動画の長さ、映像、音量を確かめる")
     q.add_argument("file")
     q.add_argument("--seconds", type=float)
-    for name, func, text in (("audio", cmd_audio, "1 本の動画の音声を整える"), ("condense", cmd_condense, "1 本の動画を短くする")):
+    for name, func, text in (("audio", cmd_audio, "1 本の動画の音声を整える"), ("stabilize", cmd_stabilize, "1 本の動画の揺れを抑える"),
+                             ("condense", cmd_condense, "1 本の動画を短くする")):
         q = add(name, func, text)
         q.add_argument("file")
         q.add_argument("-o", "--output", required=True)

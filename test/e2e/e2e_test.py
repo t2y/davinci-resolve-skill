@@ -90,7 +90,19 @@ class E2ETest(unittest.TestCase):
         self.assertAlmostEqual(found["duration"], 14, delta=0.1)
         self.assertEqual(set(found["streams"]), {"video", "audio"})
         self.assertGreater(Path(made["drp"]).stat().st_size, 1000)
+        self.assertEqual([s["scene"] for s in made["stabilized"]][:2], [1, 2])
+        for s in made["stabilized"][:2]:
+            self.assertLess(s["roll_after"], s["roll_before"] * 0.5)
+        self.assertGreaterEqual(made["dissolves"], 1)
         self.assertIn("すでにあります", self.command("build", "-w", work, ok=False))
+
+    def test_揺れを_単独で抑える(self):
+        out = self.tmp / "steady.mp4"
+        made = self.command("stabilize", self.tmp / "shaky.mp4", "-o", out)
+        self.assertLess(made["stabilized"]["roll_after"], made["stabilized"]["roll_before"] * 0.5)
+        found = probe(out)
+        self.assertEqual((found["width"], found["fps"], found["pix_fmt"]), (3840, "30000/1001", "yuv420p10le"))
+        self.assertAlmostEqual(found["duration"], 24, delta=0.1)
 
     def test_性質の違う動画を_単独の機能で短くする(self):
         out = self.tmp / "short.mp4"

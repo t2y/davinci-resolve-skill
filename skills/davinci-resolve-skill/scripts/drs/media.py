@@ -22,6 +22,10 @@ def probe(path: Path) -> dict:
     if not videos:
         raise SkillError(f"{path} に映像がありません")
     v, stat = videos[0], path.stat()
+    if any(int(d.get("rotation", 0)) % 360 for d in v.get("side_data_list", [])):
+        # 回転の印は、読む道具によって効いたり効かなかったりするので、横倒しの結果を作る前に止める
+        raise SkillError(f"{path} には、再生のときに回す印が付いています。先に、向きを直した動画を別のファイルに作ってください: "
+                         "ffmpeg -i 元の動画 -c:v libx264 -crf 16 -c:a copy 新しい動画")
     return {
         "path": str(path.resolve()), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
         "duration": float(v.get("duration") or data["format"]["duration"]),
@@ -89,6 +93,15 @@ def relate(sources: list) -> dict:
     return {"order": [s["path"] for s in singles], "continues": follows, "duplicates": duplicates}
 
 
+def uneven(source: dict) -> bool:
+    """コマの間隔が一定でない動画か。スマートフォンや画面の録画に多く、映像と音声がずれることがある。"""
+    try:
+        average, nominal = Fraction(source["avg_fps"]), Fraction(source["fps"])
+    except (TypeError, ValueError, ZeroDivisionError):
+        return False
+    return average > 0 and abs(average - nominal) / nominal > Fraction(1, 200)
+
+
 def scan(paths: list) -> dict:
     files = []
     for p in map(Path, paths):
@@ -102,7 +115,8 @@ def scan(paths: list) -> dict:
     rel = relate(sources)
     by_path = {s["path"]: s for s in sources}
     ordered = [dict(by_path[p], id=f"s{i:02d}") for i, p in enumerate(rel["order"], 1)]
-    return {"sources": ordered, "continues": rel["continues"], "duplicates": rel["duplicates"], "output": choose_output(ordered)}
+    return {"sources": ordered, "continues": rel["continues"], "duplicates": rel["duplicates"],
+            "uneven_fps": [s["path"] for s in ordered if uneven(s)], "output": choose_output(ordered)}
 
 
 def choose_output(sources: list) -> dict:

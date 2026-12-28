@@ -107,7 +107,7 @@ def doctor() -> list:
     else:
         add("ng", "ffmpeg", "ffmpeg と ffprobe を入れてください")
     if venv_python().is_file():
-        ok = run([venv_python(), "-c", "import numpy, onnxruntime"], check=False, timeout=60).returncode == 0
+        ok = run([venv_python(), "-c", "import numpy, onnxruntime, cv2"], check=False, timeout=60).returncode == 0
         add("ok" if ok else "ng", "追加の道具", str(data_root()) if ok else "壊れています。`resolve-skill setup` をやり直してください")
     else:
         add("ng", "追加の道具", "`resolve-skill setup` を実行してください")

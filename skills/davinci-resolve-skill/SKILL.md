@@ -1,6 +1,6 @@
 ---
 name: davinci-resolve-skill
-description: 画面なしの DaVinci Resolve Studio と ffmpeg を使って、動画を編集するときに使う。長い動画を目標の長さに短縮する（ダイジェスト、見せ場の切り出し、早送り）、2 人の声の音量をそろえる、息切れや風などの雑音を下げる、動画をつないで書き出す。解析、ヒアリング、下見、見本、本番の順に、利用者の同意を得ながら進める。Edit long videos with DaVinci Resolve Studio in headless mode, such as condensing, highlight reels, speed-up, voice leveling and noise reduction. 利用者の Resolve のプロジェクトや設定には触れない。
+description: 画面なしの DaVinci Resolve Studio と ffmpeg を使って、動画を編集するときに使う。長い動画を目標の長さに短縮する（ダイジェスト、見せ場の切り出し、早送り）、カメラの揺れを抑える、2 人の声の音量をそろえる、息切れや風などの雑音を下げる、動画をつないで書き出す。解析、ヒアリング、下見、見本、本番の順に、利用者の同意を得ながら進める。Edit long videos with DaVinci Resolve Studio in headless mode, such as condensing, highlight reels, speed-up, stabilization, voice leveling and noise reduction. 利用者の Resolve のプロジェクトや設定には触れない。
 license: MIT
 compatibility: Linux、DaVinci Resolve Studio 21.2.2、ffmpeg、Python 3.12 以上が必要。
 metadata:
@@ -35,6 +35,7 @@ metadata:
 | 頼まれたこと | 使うもの |
 |---|---|
 | 1 本の動画の音を整える | `resolve-skill audio in.mp4 -o out.mp4` |
+| 1 本の動画の揺れを抑える | `resolve-skill stabilize in.mp4 -o out.mp4` |
 | 数分の動画を短くする | `resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60` |
 | 長い動画、複数の動画、内容を相談しながら作るもの | 次の「段階を踏む編集」 |
 
@@ -58,9 +59,9 @@ metadata:
    下書きは声と動きだけで選んだものなので、画像を見て必ず手直しする。形式は [references/edit-plan.md](references/edit-plan.md) にある。
    `resolve-skill plan -w <作業フォルダー>` で検査し、一覧を示して、同意を `plan` に記録する。
 5. **下見**：`resolve-skill preview -w <作業フォルダー>`
-   `preview.mp4` を利用者に見てもらう。他人の声の候補があれば、残すかどうかを尋ねる。同意を `preview` に記録する。
+   `preview.mp4` を利用者に見てもらう。揺れの補正も入っているが、場面のつなぎの重ね合わせは入っていない。他人の声の候補があれば、残すかどうかを尋ねる。同意を `preview` に記録する。
 6. **見本**：`resolve-skill sample -w <作業フォルダー>`
-   処理の前と後を聞き比べてもらう。迷う所は `--variant audio.gate_db=10` で別の案を作る。
+   処理の前（`before`）と後（`after`）で、音と揺れを比べてもらう。迷う所は `--variant audio.gate_db=10` や `--variant stabilize.max_zoom=1.1` で別の案を作る。
    早送りは `--at 3@0:12:30 --speed 4 --speed 8` のように、速さを変えて比べてもらう。同意を `sample` に記録する。
 7. **本番**：`resolve-skill build -w <作業フォルダー>`
    かかる時間を先に伝える。できるのは `-draft.mp4` である。Resolve で仕上げを続けたい利用者には `--drp` を付ける。

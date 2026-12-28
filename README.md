@@ -11,7 +11,7 @@ Blackmagic Design が提供するものではありません。
 |---|---|---|
 | `condense` | 長い動画を目標の長さにする。見せ場を等速で残し、つなぎを早送りにする | 使える |
 | `audio` | 2 人の声の大きさをそろえ、声の無い間の息切れや風を下げる | 使える |
-| `stabilize` | 揺れを抑える | 開発中 |
+| `stabilize` | カメラの回転と揺れを抑える。早送りの区間にも使える | 使える |
 | `blur` | 顔などをぼかす | 開発中 |
 
 各機能は、動画の種別に依存しません。
@@ -63,6 +63,7 @@ npx skills add <このリポジトリ> -g -a claude-code
 
 ```bash
 resolve-skill audio in.mp4 -o out.mp4 --set gate_db=20
+resolve-skill stabilize in.mp4 -o out.mp4 --set max_zoom=1.3
 resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60
 ```
 
@@ -72,7 +73,8 @@ resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60
 |---|---|---|
 | [Silero VAD](https://github.com/snakers4/silero-vad) | MIT | 声の有無の判定 |
 | [ONNX Runtime](https://onnxruntime.ai) | MIT | モデルの実行 |
-| [NumPy](https://numpy.org) | BSD-3-Clause | 音声の計算 |
+| [OpenCV](https://opencv.org) | Apache-2.0 | 揺れの測定と補正 |
+| [NumPy](https://numpy.org) | BSD-3-Clause | 音声と揺れの計算 |
 
 これらは同梱せず、`setup` が公式の配布元から取ります。
 
