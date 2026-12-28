@@ -77,7 +77,7 @@ class E2ETest(unittest.TestCase):
         ids = {Path(s["path"]).name: s["id"] for s in json.loads((work / "project.json").read_text())["sources"]}
         edit = {"title": "e2e", "profile": "hiking", "scenes": [
             {"id": 1, "source": ids["shaky.mp4"], "start": 0, "end": 5, "kind": "normal", "params": {"audio": {"normal": "original"}}},
-            {"id": 2, "source": ids["shaky.mp4"], "start": 5, "end": 21, "kind": "fast"},
+            {"id": 2, "source": ids["shaky.mp4"], "start": 5, "end": 16, "kind": "fast"},
             {"id": 3, "source": ids["fast.mp4"], "start": 2, "end": 7, "kind": "normal", "params": {"audio": {"normal": "original"}}}]}
         (work / "edit.json").write_text(json.dumps(edit))
         for stage, make in (("brief", None), ("plan", None), ("preview", ["preview"]), ("sample", ["sample", "--at", "1@1", "--length", "5"])):

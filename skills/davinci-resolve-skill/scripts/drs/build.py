@@ -71,9 +71,9 @@ def scene_audio(project: Project, scene: dict, signals: dict, params: dict | Non
     """
     source, p = scene["file"], params or scene["params"]["audio"]
     sound = {k: v for k, v in p.items() if k != "target_lufs"}
-    music = Path(p["music"]).expanduser() if p["music"] else None
-    if music and not music.is_file():
-        raise SkillError(f"音楽のファイルがありません: {music}")
+    _check_music(scene["kind"], p)
+    playing = p["normal" if scene["kind"] == "normal" else "fast"] == "music"
+    music = Path(p["music"]).expanduser() if playing else None
     job = {
         "source": source["path"] if source["audio"] else None, "voice": signals[source["id"]]["voice_file"], "kind": scene["kind"],
         "start": scene["start"], "seconds": scene["end"] / float(Fraction(source["fps"])) - scene["start"] + TAIL,
@@ -91,8 +91,19 @@ def _render_audio(job: dict, out: Path) -> None:
 
 
 def _prepare(project: Project, plan: dict) -> list:
+    for s in plan["scenes"]:
+        _check_music(s["kind"], s["params"]["audio"])
     fps = project.data["output"]["fps"]
     return [{**s, "fps": fps} for s in compile_scenes(project, plan)]
+
+
+def _check_music(kind: str, audio: dict) -> None:
+    if audio["normal" if kind == "normal" else "fast"] != "music":
+        return
+    if not audio["music"]:
+        raise SkillError("audio.music に音楽のファイルを指定してください")
+    if not Path(audio["music"]).expanduser().is_file():
+        raise SkillError(f"音楽のファイルがありません: {audio['music']}")
 
 
 def _loudness(source: Path, chain: str = "") -> float:
@@ -157,10 +168,13 @@ def preview(project: Project) -> dict:
     joined = project.cache / "preview-joined.mkv"
     _concat(parts, joined)
     out = project.folder / "preview.mp4"
-    master(joined, out, plan["params"]["audio"]["target_lufs"], ["-c:v", "copy"])
+    ready = project.cache / "preview-ready.mp4"
+    master(joined, ready, plan["params"]["audio"]["target_lufs"], ["-c:v", "copy"])
     joined.unlink()
     total = sum(s["seconds"] for s in scenes)
-    checked = verify(out, seconds=total)
+    checked = verify(ready, seconds=total, sound=_audible(scenes))
+    place(ready, out)
+    ready.unlink()
     project.mark("preview.json", {"plan": digest(plan), "file": str(out)})
     write_json(project.folder / "other_voices.json", others)
     return {"file": str(out), **checked, "scenes": len(scenes), "other_voices": others}
@@ -171,6 +185,11 @@ def _concat(parts: list, out: Path) -> None:
     listing.write_text("".join("file '" + str(p).replace("'", "'\\''") + "'\n" for p in parts), encoding="utf-8")
     run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy", out], timeout=3600)
     listing.unlink()
+
+
+def _audible(scenes: list) -> bool:
+    """音の出る場面があるか。すべてが無音の指定なら、無音を誤りとみなさない。"""
+    return any(s["params"]["audio"]["normal" if s["kind"] == "normal" else "fast"] != "mute" and s["file"]["audio"] for s in scenes)
 
 
 def pick_samples(scenes: list, signals: dict, count: int = 3, length: int = 15) -> list:
@@ -191,6 +210,14 @@ def pick_samples(scenes: list, signals: dict, count: int = 3, length: int = 15) 
         if len(chosen) == count:
             break
     return chosen
+
+
+def sample_frames(scene: dict, t: float, speed: float, length: int) -> int:
+    """見本のコマ数。早送りは速さを比べるものなので、場面の外でも、素材の終わりまで使う。"""
+    src, fps = scene["file"], Fraction(scene["fps"])
+    if scene["kind"] == "fast":
+        return int(min(length, (src["duration"] - t) / speed - 0.1) * fps)
+    return int(min(length, scene["end"] / float(Fraction(src["fps"])) - t) * fps)
 
 
 def sample(project: Project, at=None, variants=None, length: int = 15, speeds=None) -> dict:
@@ -216,23 +243,29 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
             raise SkillError(f"{hms(t)} は場面 {sid} の外です。素材の中の時刻で指定してください")
         if speeds and s["kind"] != "fast":
             raise SkillError(f"場面 {sid} は早送りの場面ではないので、速さを変えた見本は作れません")
-    for change in variants or []:
-        resolve_params(REGISTRY, change)
+        for speed in (speeds or [s["speed"]]) if s["kind"] == "fast" else [1]:
+            if sample_frames(s, t, speed, length) < 1:
+                raise SkillError(f"{hms(t)} から後ろが短すぎて、{speed:g} 倍の見本を作れません")
+        for change in variants or []:
+            _check_music(s["kind"], resolve_params(REGISTRY, s["params"], change)["audio"])
     size = len(places) * (2 + len(variants or [])) * max(1, len(speeds or [])) * length * 45e6 / 8
     need_space(folder, size)
     need_space(project.cache, size)
     # 指定の誤りが無いと分かってから、前に自分が作った見本だけを消す
     previous = project.cache / RECORDS["sample"]
-    for old in read_json(previous)["samples"] if previous.is_file() else []:
-        Path(old["file"]).unlink(missing_ok=True)
+    if previous.is_file():
+        old = read_json(previous)["samples"]
+        # 先に記録を消し、途中で失敗しても、見本の無いまま同意できないようにする
+        previous.unlink()
+        for s in old:
+            Path(s["file"]).unlink(missing_ok=True)
     for sid, t in places:
         s = scenes[sid]
         src, fps = s["file"], Fraction(s["fps"])
-        end = s["end"] / float(Fraction(src["fps"]))
         if s["kind"] == "fast":
             made += _fast_samples(project, s, t, signals, variants, length, speeds, folder)
             continue
-        frames = int(min(length, end - t) * fps)
+        frames = sample_frames(s, t, 1, length)
         clip = {**s, "start": t, "end": round((t + frames / float(fps)) * float(Fraction(src["fps"]))), "out": frames}
         cases = {"before": {**s["params"]["audio"], "normal": "original", "mute": []}, "after": s["params"]["audio"]}
         for i, change in enumerate(variants or [], 1):
@@ -264,9 +297,7 @@ def _fast_samples(project: Project, scene: dict, t: float, signals: dict, varian
 
     src, fps, output, made = scene["file"], Fraction(scene["fps"]), project.data["output"], []
     for speed in speeds or [scene["speed"]]:
-        frames = int(min(length, (src["duration"] - t) / speed - 0.1) * fps)
-        if frames < 1:
-            raise SkillError(f"{hms(t)} から後ろが短すぎて、{speed:g} 倍の見本を作れません")
+        frames = sample_frames(scene, t, speed, length)
         clip = {**scene, "speed": speed, "start": t, "out": frames, "first": round(t * Fraction(src["fps"]))}
         clip["end"] = clip["first"] + round(frames / fps * Fraction(speed).limit_denominator(1000) * Fraction(src["fps"]))
         key = [fingerprint(src), clip["first"], clip["end"], speed, frames, output, gpu()]
@@ -359,7 +390,7 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     if len(rendered) != 1:
         raise SkillError("Resolve は成功と返しましたが、書き出したファイルが見つかりません")
     size = (output["width"], output["height"])
-    sound = any((s["params"]["audio"]["normal"] if s["kind"] == "normal" else s["params"]["audio"]["fast"]) != "mute" and s["file"]["audio"] for s in scenes)
+    sound = _audible(scenes)
     verify(rendered[0], seconds, size, sound)
     ready = work / "draft.mp4"
     master(rendered[0], ready, plan["params"]["audio"]["target_lufs"], ["-c:v", "copy"])

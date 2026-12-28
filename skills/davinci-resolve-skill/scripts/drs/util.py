@@ -29,23 +29,20 @@ def private_dir(path: Path) -> Path:
 
     既にあるフォルダーは利用者が共有していることがあるので、権限を変えない。
     """
-    if path.is_relative_to(cache_root()):
-        _own_cache(path.parent)
-    else:
-        path.parent.mkdir(parents=True, exist_ok=True)
+    make_parents(path)
     # 並んで動く処理が同じフォルダーを作ることがある
     path.mkdir(mode=0o700, exist_ok=True)
     return path
 
 
-def _own_cache(path: Path) -> None:
-    """中間ファイルの置き場所は、この skill のものなので、途中のフォルダーも本人だけが読めるようにする。"""
+def make_parents(path: Path) -> None:
+    """途中のフォルダーを作る。中間ファイルの置き場所の下では、新しく作るものを本人だけが読めるようにする。"""
     root = cache_root()
-    root.parent.mkdir(parents=True, exist_ok=True)
-    for folder in [*reversed([p for p in path.parents if p.is_relative_to(root)]), path]:
-        if folder.is_relative_to(root):
-            folder.mkdir(mode=0o700, exist_ok=True)
-            folder.chmod(0o700)
+    if path != root and path.is_relative_to(root):
+        for folder in reversed([p for p in path.parents if p.is_relative_to(root)]):
+            private_dir(folder)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
 
 
 def place(source: Path, out: Path) -> None:
@@ -108,10 +105,7 @@ def read_json(path: Path):
 
 def write_json(path: Path, value) -> None:
     path = Path(path)
-    if path.is_relative_to(cache_root()):
-        _own_cache(path.parent)
-    else:
-        path.parent.mkdir(parents=True, exist_ok=True)
+    make_parents(path)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)

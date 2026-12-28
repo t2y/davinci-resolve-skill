@@ -225,9 +225,52 @@ class WorkflowTest(TempCase):
         for name, (at, speeds) in cases.items():
             with self.subTest(name), self.assertRaises(SkillError):
                 build.sample(self.project, at, length=5, speeds=speeds)
-        with self.assertRaises(SkillError):
-            build.sample(self.project, [(1, 0)], [{"audio": {"nothing": 1}}], length=5)
+        with self.assertRaisesRegex(SkillError, "短すぎて"):
+            build.sample(self.project, [(2, 10.9)], length=5, speeds=[100])
+        for change in ({"nothing": 1}, {"normal": "music"}, {"normal": "music", "music": str(self.tmp / "none.mp3")}):
+            with self.subTest(change), self.assertRaises(SkillError):
+                build.sample(self.project, [(1, 0)], [{"audio": change}], length=5)
+        self.assertTrue(self.project.approved("sample"))
         self.assertEqual(sorted((self.project.folder / "samples").iterdir()), before)
+
+    def test_見本を途中まで作って失敗したら_同意できない(self):
+        self.ready()
+        with mock.patch.object(build, "master", side_effect=SkillError("途中で止めた")), self.assertRaisesRegex(SkillError, "途中で止めた"):
+            build.sample(self.project, [(1, 1)], length=5)
+        self.assertFalse(self.project.approved("sample"))
+        with self.assertRaisesRegex(SkillError, "見本がまだ"):
+            self.approve("sample")
+
+    def test_見本のファイルが欠けていたら_同意できない(self):
+        self.ready()
+        next((self.project.folder / "samples").iterdir()).unlink()
+        with self.assertRaisesRegex(SkillError, "ファイルがありません"):
+            self.approve("sample")
+
+    def test_下見の作り直しに失敗しても_前の下見は壊れない(self):
+        self.ready()
+        before = file_sha256(self.project.folder / "preview.mp4")
+
+        def broken(source, out, *rest):
+            out.write_bytes(b"x")
+            raise SkillError("途中で止めた")
+
+        with mock.patch.object(build, "master", broken), self.assertRaisesRegex(SkillError, "途中で止めた"):
+            build.preview(self.project)
+        self.assertEqual(file_sha256(self.project.folder / "preview.mp4"), before)
+
+    def test_置き場所に指定された既存のフォルダーの権限を変えない(self):
+        shared = self.tmp / "disk"
+        (shared / "work").mkdir(parents=True)
+        for path in (shared, shared / "work"):
+            path.chmod(0o775)
+        os.environ["DRS_CACHE"] = str(shared)
+        project = Project(self.tmp / "other2")
+        project.create([self.tmp / "src"], "default")
+        project.mark("a.json", {})
+        private_dir(project.cache / "x")
+        modes = [p.stat().st_mode & 0o777 for p in (shared, shared / "work", project.cache, project.cache / "x")]
+        self.assertEqual(modes, [0o775, 0o775, 0o700, 0o700])
 
     def test_利用者のファイルを消さず_置き換えない(self):
         mine = self.tmp / "mine"

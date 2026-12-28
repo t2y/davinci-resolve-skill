@@ -79,8 +79,10 @@ class Project:
             raise SkillError(f"段階は {', '.join(STAGES)} のどれかです: {stage}")
         if not quote.strip():
             raise SkillError("利用者の発言をそのまま引用してください")
-        if stage in RECORDS and not Path(self.record(stage)["file"]).exists():
-            raise SkillError(f"{STAGES[stage]}のファイルがありません。作り直してください")
+        if stage in RECORDS:
+            record = self.record(stage)
+            if not all(Path(f).exists() for f in [record["file"], *(s["file"] for s in record.get("samples", []))]):
+                raise SkillError(f"{STAGES[stage]}のファイルがありません。作り直してください")
         records = self.approvals()
         records[stage] = {"digest": self.stage_digest(stage), "quote": quote,
                           "at": datetime.now().astimezone().isoformat(timespec="seconds")}

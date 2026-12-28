@@ -3,7 +3,7 @@ import random
 from drs import media
 from drs.editplan import check_plan
 from drs.ops import REGISTRY
-from drs.ops.condense import fill_speeds, suggest
+from drs.ops.condense import _with_pieces, fill_speeds, suggest
 from drs.params import resolve_params
 from drs.util import SkillError
 
@@ -99,6 +99,16 @@ class CondenseTest(TempCase):
                 self.assertTrue(all(1 <= s["speed"] <= values["max_speed"] + 0.001 and s["start"] < s["end"] for s in scenes))
                 for a, b in zip(scenes, scenes[1:]):
                     self.assertTrue(a["source"] != b["source"] or a["end"] <= b["start"], (a, b))
+
+    def test_枠と区間の丸めが食い違っても落ちない(self):
+        for length in range(1, 120):
+            block = {"source": "s01", "start": 0, "end": length, "drop": False}
+            for room in range(1, length + 1):
+                for piece in (1, 7, 8, 24):
+                    got = _with_pieces([block], set(), {"s01": signal(n=length)}, room, piece)
+                    self.assertEqual(sum(s["end"] - s["start"] for s in got), room, (length, room, piece))
+                    self.assertTrue(all(0 <= a["start"] < a["end"] <= length for a in got))
+                    self.assertTrue(all(a["end"] <= b["start"] for a, b in zip(got, got[1:])))
 
     def test_必ず残す所が目標を超えるときだけ_超えたと知らせる(self):
         p = condense(target_seconds=60, normal_ratio=1)

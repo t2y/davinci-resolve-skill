@@ -165,9 +165,13 @@ def _with_pieces(blocks: list, chosen: set, signals: dict, room: float, piece: f
             continue
         source, start, end = item
         change, (n, seconds) = signals[source]["change"], picked[id(item)]
-        for k in range(n):
-            low, high = start + (end - start) * k // n, start + (end - start) * (k + 1) // n
-            length = seconds * (k + 1) // n - seconds * k // n
+        if not n:
+            continue
+        spare = end - start - seconds
+        # 枠の境目を、使う秒数と余りに分けて丸める。まとめて丸めると、枠が区間より短くなることがある
+        edges = [(seconds * k // n, spare * k // n) for k in range(n + 1)]
+        for (used, gap), (next_used, next_gap) in zip(edges, edges[1:]):
+            low, high, length = start + used + gap, start + next_used + next_gap, next_used - used
             at = max(range(low, high - length + 1), key=lambda t: sum(change[t:t + length]))
             scenes.append(_fast(source, at, at + length, "つなぎ (前後を切った)"))
     return scenes
