@@ -1,13 +1,12 @@
 """下見、見本、本番、完成。重い処理は、前の段階に同意があるときだけ始める。"""
 
-import json
 import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 
-from . import session
+from . import music, session
 from .analyze import dsp, font, gpu, load_signals
 from .media import check_unchanged, fingerprint, frame_step, last_frame, probe, scene_frames
 from .ops import REGISTRY
@@ -18,6 +17,7 @@ from .verify import verify
 from .video import INTERMEDIATE_MBPS, handles, measure_fix, render_scene, step_of, threads, warp_proxy, with_handles
 
 RATE = 48000
+DEFAULT_TALK = -20.0  # LUFS。会話の場面が無いときに、曲の音量の基準にする値
 AUDIBLE_DB = -55  # 最も大きい音がこれより小さければ、無音とみなす
 TAIL = 0.2  # 秒。dsp.OVERLAP より長くする
 SHORT_JOB = 300  # 秒。これより短く終わる見込みなら、段階を分けずに実行できる
@@ -53,43 +53,68 @@ def used_samples(scene: dict) -> int:
     return round(scene["out"] / Fraction(scene["fps"]) * RATE)
 
 
-def scene_tracks(project: Project, scenes: list, signals: dict, params: dict | None = None) -> tuple:
-    """場面ごとの音声を、前の場面と重ねて仕上げる。戻り値は (WAV の一覧, 他人の声の候補, 音が鳴るか)。
+def talk_level(project: Project, scenes: list, wavs: list) -> float:
+    """会話のある等速の場面の大きさ (LUFS)。曲の音量の基準にする。"""
+    talk = [w for s, w in zip(scenes, wavs) if s["kind"] == "normal"]
+    if not talk:
+        return DEFAULT_TALK
 
-    無音の素材や、音を消した場面だけのこともあるので、書き出しの検証では、ここで作った音と比べる。
+    def make(out):
+        joined = out.with_name(out.name + ".wav")
+        _concat(talk, joined)
+        write_json(out, {"level": music.loudness(joined)})
+        joined.unlink()
+
+    found = read_json(project.cached("talk", [w.name for w in talk], ".json", make))["level"]
+    return found if math.isfinite(found) and found > -50 else DEFAULT_TALK
+
+
+def scene_tracks(project: Project, scenes: list, signals: dict, talk: float | None = None) -> dict:
+    """場面ごとの音声を、前の場面と重ね、曲を加えて仕上げる。
+
+    audible は音が鳴るかどうか。無音の素材や、音を消した場面だけのこともあるので、書き出しの検証では、ここで作った音と比べる。
     """
-    wavs, events, out, audible = [], [], [], False
+    wavs, events, audible = [], [], False
     for s in scenes:
-        wav, found, loudest = scene_audio(project, s, signals, params)
+        wav, found, loudest = scene_audio(project, s, signals)
         audible = audible or loudest > AUDIBLE_DB
         wavs.append(wav)
         events += [{"scene": s["id"], **e} for e in found]
+    shared = scenes[0]["params"]["audio"]
+    songs = music.playlist(project, shared["music"]) if music.wanted(scenes) else None
+    talk = talk_level(project, scenes, wavs) if talk is None else talk
+    levels, at, out = music.plan_levels(scenes), 0, []
     for i, s in enumerate(scenes):
         # Resolve が端のコマで止まらないように、1 コマ分長く作る
         job = {"wav": str(wavs[i]), "used": used_samples(s), "samples": math.ceil((s["out"] + 1) / Fraction(s["fps"]) * RATE),
                "before": str(wavs[i - 1]) if i else None, "before_used": used_samples(scenes[i - 1]) if i else 0, "last": i == len(scenes) - 1}
         key = [wavs[i].name, wavs[i - 1].name if i else None, {k: v for k, v in job.items() if k not in ("wav", "before")}]
+        if songs:
+            job["music"] = {"songs": songs, "song_level": music.LEVEL, "levels": levels, "at": at, "total": levels[-1][0], "fade": shared["music_fade"], "talk": talk}
+            # 近くの場面の音量だけが、この場面の音に関わる
+            reach = round(shared["music_fade"] * RATE)
+            near = [[e - at, v] for (e, v), b in zip(levels, [0, *(e for e, _ in levels)]) if e > at - reach and b < at + job["used"] + reach]
+            key += [[Path(f).name for f in songs["files"]], at, near, min(reach, levels[-1][0] - at - job["used"]), shared["music_fade"], round(talk, 2)]
         out.append(project.cached("track", key, ".wav", lambda o, job=job: dsp("join", {**job, "out": str(o)}, timeout=600)))
-    return out, events, audible
+        at += job["used"]
+    seconds = at / RATE
+    return {"wavs": out, "events": events, "audible": audible or bool(songs), "talk": talk, "music": music.summary(songs, seconds)}
 
 
-def scene_audio(project: Project, scene: dict, signals: dict, params: dict | None = None) -> tuple:
+def scene_audio(project: Project, scene: dict, signals: dict) -> tuple:
     """場面だけの音声を作る。次の場面に重ねるため、終わりを OVERLAP より少し長くする。
 
     戻り値は (WAV, 見つけた他人の声の候補, 最も大きい音)。完成品には、つないだあとの scene_tracks の音を使う。
     """
-    source, p = scene["file"], params or scene["params"]["audio"]
-    sound = {k: v for k, v in p.items() if k != "target_lufs"}
-    _check_music(scene["kind"], p)
-    playing = p["normal" if scene["kind"] == "normal" else "fast"] == "music"
-    music = Path(p["music"]).expanduser() if playing else None
+    source = scene["file"]
+    # 全体に対する指定は、場面だけの音には関わらない
+    sound = {k: v for k, v in scene["params"]["audio"].items() if k != "target_lufs" and not k.startswith("music")}
     job = {
         "source": source["path"] if source["audio"] else None, "voice": signals[source["id"]]["voice_file"], "kind": scene["kind"],
         "start": scene["start"], "seconds": scene["end"] / float(Fraction(source["fps"])) - scene["start"] + TAIL,
         "samples": used_samples(scene) + math.ceil(TAIL * RATE), "params": sound,
-        "offset": scene["at"] / float(Fraction(scene["fps"])) if music else 0,
     }
-    key = [fingerprint(source), {k: v for k, v in job.items() if k not in ("source", "voice")}, [music.stat().st_size, music.stat().st_mtime_ns] if music else None]
+    key = [fingerprint(source), {k: v for k, v in job.items() if k not in ("source", "voice")}]
     wav = project.cached("audio", key, ".wav", lambda out: _render_audio(job, out))
     result = read_json(wav.with_suffix(".json"))
     return wav, result["events"], result["loudest"]
@@ -103,35 +128,29 @@ def _render_audio(job: dict, out: Path) -> None:
 def _prepare(project: Project, plan: dict) -> list:
     for s in plan["scenes"]:
         _check_music(s["kind"], s["params"]["audio"])
+    if plan["params"]["audio"]["music"] and not music.wanted(plan["scenes"]):
+        info("注意: 曲が指定されていますが、流す区間がありません。audio.fast を music にするか、audio.music_under_db を上げてください")
     fps = project.data["output"]["fps"]
     return [{**s, "fps": fps} for s in compile_scenes(project, plan)]
 
 
 def _check_music(kind: str, audio: dict) -> None:
-    if audio["normal" if kind == "normal" else "fast"] != "music":
-        return
-    if not audio["music"]:
-        raise SkillError("audio.music に音楽のファイルを指定してください")
-    if not Path(audio["music"]).expanduser().is_file():
-        raise SkillError(f"音楽のファイルがありません: {audio['music']}")
-
-
-def _loudness(source: Path, chain: str = "") -> float:
-    err = run(["ffmpeg", "-hide_banner", "-nostats", "-i", source, "-map", "0:a:0", "-af", f"{chain}loudnorm=print_format=json", "-f", "null", "-"], timeout=3600).stderr
-    return float(json.loads(err[err.rindex("{"):err.rindex("}") + 1])["input_i"])
+    if audio["normal" if kind == "normal" else "fast"] == "music" and not audio["music"]:
+        raise SkillError("audio.music に、曲のファイルかフォルダーを指定してください")
+    music.find(audio["music"])
 
 
 def master(source: Path, out: Path, lufs: float, video: list) -> None:
     """全体の音量を目標に合わせて、映像と音声だけの mp4 にする。長さは映像に合わせる。"""
     gain, chain = 0.0, ""
-    measured = _loudness(source)
+    measured = music.loudness(source)
     # 音割れを防ぐ処理は音量も下げるので、かけたあとの音量を測って合わせ直す
     for _ in range(4):
         if not math.isfinite(measured) or abs(lufs - measured) <= 0.3 or gain >= 40:
             break
         gain = max(-40.0, min(40.0, gain + lufs - measured))
         chain = f"volume={gain:.2f}dB,alimiter=limit=0.8:level=false,"
-        measured = _loudness(source, chain)
+        measured = music.loudness(source, chain)
     if probe(source)["codec"] == "hevc":
         video = [*video, "-tag:v", "hvc1"]  # 既定の hev1 では、再生できないソフトがある
     run(["ffmpeg", "-v", "error", "-y", "-i", source, "-map", "0:v:0", "-map", "0:a:0", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
@@ -161,7 +180,8 @@ def preview(project: Project) -> dict:
     # 場面ごとの写し、つないだもの、完成した下見の 3 つ分。音声は無圧縮
     need_space(project.cache, plan["seconds"] * (3 * 2.5e6 / 8 + RATE * 4 * 4))
     need_space(project.folder, plan["seconds"] * 2.5e6 / 8)
-    wavs, others, audible = scene_tracks(project, scenes, signals)
+    tracks = scene_tracks(project, scenes, signals)
+    wavs, others = tracks["wavs"], tracks["events"]
     wide, fixes = _fixes(project, plan, scenes, signals)
     with ThreadPoolExecutor(max(1, threads() // 3)) as pool:
         stable = list(pool.map(lambda three: _stable_proxy(project, *three, signals), zip(scenes, wide, fixes)))
@@ -187,12 +207,12 @@ def preview(project: Project) -> dict:
     master(joined, ready, plan["params"]["audio"]["target_lufs"], ["-c:v", "copy"])
     joined.unlink()
     total = sum(s["seconds"] for s in scenes)
-    checked = verify(ready, seconds=total, sound=audible, track=True)
+    checked = verify(ready, seconds=total, sound=tracks["audible"], track=True)
     place(ready, out)
     ready.unlink()
     project.mark("preview.json", {"plan": digest(plan), "file": str(out)})
     write_json(project.folder / "other_voices.json", others)
-    return {"file": str(out), **checked, "scenes": len(scenes), "stabilized": stable_table(scenes, fixes), "other_voices": others}
+    return {"file": str(out), **checked, "scenes": len(scenes), "stabilized": stable_table(scenes, fixes), "music": tracks["music"], "other_voices": others}
 
 
 def _stable_proxy(project: Project, scene: dict, wide: dict, fix: dict | None, signals: dict) -> Path | None:
@@ -304,10 +324,12 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
         previous.unlink()
         for s in old:
             Path(s["file"]).unlink(missing_ok=True)
+    # 曲の音量は会話が基準なので、見本でも、全体から求めた会話の大きさを使う
+    talk = scene_tracks(project, list(scenes.values()), signals)["talk"]
     try:
         for sid, t in places:
             for speed in speeds or [scenes[sid]["speed"]]:
-                _sample_place(project, plan, scenes[sid], t, speed, signals, variants or [], length, folder, made)
+                _sample_place(project, plan, scenes[sid], t, speed, signals, variants or [], length, folder, made, talk)
     except BaseException:
         # 記録に残らない見本があると、次の聞き比べに古いものが混ざる
         for m in made:
@@ -325,7 +347,8 @@ def _check_variant(change: dict) -> None:
         raise SkillError("Resolve の補正は、見本では作れません。構成案で stabilize.method を resolve にし、本番の draft で確かめてください")
 
 
-def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: float, signals: dict, variants: list, length: int, folder: Path, made: list) -> None:
+def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: float, signals: dict, variants: list, length: int, folder: Path, made: list,
+                  talk: float) -> None:
     """1 か所の見本を、処理の前、後、設定を変えた案の順に作る。"""
     source, fps, fast = scene["file"], Fraction(scene["fps"]), scene["kind"] == "fast"
     frames = sample_frames(scene, t, speed, length)
@@ -335,7 +358,7 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
     now = scene["params"]
     before = {**now, "stabilize": {**now["stabilize"], "method": "off"}}
     if not fast:
-        before["audio"] = {**now["audio"], "normal": "original", "mute": []}
+        before["audio"] = {**now["audio"], "normal": "original", "mute": [], "music": None, "music_under_db": music.OFF}
     if now["stabilize"]["method"] == "resolve":
         now = {**now, "stabilize": {**now["stabilize"], "method": "auto"}}
     cases = {"before": before, "after": now} | {f"variant{i}": resolve_params(REGISTRY, now, v) for i, v in enumerate(variants, 1)}
@@ -346,15 +369,17 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
         whole = {**(widened(plan, scene)[0] if inside else clip), "params": params}
         fix = measure_fix(project, whole, signals[scene["source"]]["proxy"])
         picture = render_scene(project, clip, project.data["output"], fix, offset=first - whole["first"], mbps=40, share=True)
-        [wav], _, _ = scene_tracks(project, [clip], signals, params["audio"])
+        [wav] = scene_tracks(project, [{**clip, "params": params}], signals, talk)["wavs"]
         label = f"x{speed:g}-{name}" if fast else name
         out, raw = folder / f"scene{scene['id']:03d}-{int(t):05d}s-{label}.mp4", project.cache / "sample-joined.mkv"
         made.append({"scene": scene["id"], "at": hms(t), "case": label, "file": str(out), "settings": {k: params[k] for k in ("audio", "stabilize")},
                      "stabilized": stable_table([scene], [fix])})
         run(["ffmpeg", "-v", "error", "-y", "-i", picture, "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-t", f"{seconds:.6f}", raw], timeout=300)
         if fast:
-            # 全体の音量に合わせると環境音だけが大きくなるので、本番に近い大きさのまま渡す
-            run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-map", "0", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", "-af", "volume=8dB", out], timeout=300)
+            # この場面だけを目標の音量に合わせると、環境音や曲が大きくなりすぎる。本番と同じ幅だけ上げる
+            lift = max(-30.0, min(30.0, params["audio"]["target_lufs"] - talk))
+            run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-map", "0", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k",
+                 "-af", f"volume={lift:.2f}dB,alimiter=limit=0.8:level=false", out], timeout=300)
         else:
             master(raw, out, params["audio"]["target_lufs"], ["-c:v", "copy"])
         raw.unlink()
@@ -401,7 +426,8 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     info(f"本番を作ります: {len(scenes)} 場面、{hms(plan['seconds'])}。かかる時間の見込みは {hms(cost['seconds'])}")
     need_space(project.cache, cost["bytes"])
     need_space(folder, cost["output_bytes"])
-    jobs, (wavs, _, sound) = [], scene_tracks(project, scenes, signals)
+    tracks = scene_tracks(project, scenes, signals)
+    jobs, wavs, sound = [], tracks["wavs"], tracks["audible"]
     spare = [widened(plan, s)[1:] for s in scenes]
     wide, fixes = _fixes(project, plan, scenes, signals)
     for i, (s, whole, wav, (before, after), fix) in enumerate(zip(scenes, wide, wavs, spare, fixes), 1):
@@ -447,9 +473,9 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
         place(packed, package)
     rendered[0].unlink()
     stable = stable_table(scenes, fixes)
-    write_json(folder / f"{safe_name(plan['title'])}-settings.json", {"plan": plan, "output": output, "result": checked, "stabilized": stable})
+    write_json(folder / f"{safe_name(plan['title'])}-settings.json", {"plan": plan, "output": output, "result": checked, "stabilized": stable, "music": tracks["music"]})
     project.mark("draft.json", {"plan": digest(plan), "file": str(final), "size": final.stat().st_size, "mtime_ns": final.stat().st_mtime_ns})
-    return {"file": str(final), **checked, "stabilized": stable, "dissolves": done.get("dissolves"),
+    return {"file": str(final), **checked, "stabilized": stable, "music": tracks["music"], "dissolves": done.get("dissolves"),
             "dissolves_planned": sum(j["dissolve"] > 0 for j in jobs), "drp": str(package) if package else None}
 
 

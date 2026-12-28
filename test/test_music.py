@@ -1,0 +1,108 @@
+"""曲をつないで流す処理。"""
+
+import wave
+from unittest import mock
+
+import numpy as np
+from drs import dsp, music
+from drs.project import Project
+from drs.util import SkillError
+
+from .helpers import TempCase, ffmpeg, make_video
+
+RATE = dsp.RATE
+
+
+class MusicTest(TempCase):
+    def songs(self, counts, lap):
+        """曲ごとに違う一定の値を入れた WAV。どの曲が鳴っているかを、値で見分ける。"""
+        files, starts, at = [], [], 0
+        for i, n in enumerate(counts):
+            path = self.tmp / f"{i}.wav"
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(2), w.setsampwidth(2), w.setframerate(RATE)
+                w.writeframes(np.full((n, 2), 1000 * (i + 1), "<i2").tobytes())
+            files.append(str(path))
+            starts.append(at)
+            at += n - lap
+        return {"files": files, "starts": starts, "counts": counts, "lap": lap, "loop": at, "names": files}
+
+    def test_どこから切り出しても_通して作ったものと一致する(self):
+        for counts in ([5000, 3000, 4000], [2500]):
+            songs = self.songs(counts, 500)
+            whole = dsp.song_slice(songs, 0, 30000)
+            rng = np.random.default_rng(0)
+            for begin in [0, 1, songs["loop"] - 1, songs["loop"], *rng.integers(0, 25000, 40)]:
+                got = dsp.song_slice(songs, int(begin), 5000)
+                np.testing.assert_allclose(got, whole[begin:begin + 5000], atol=1e-6)
+            self.assertGreater(np.abs(whole).min(), 0.02)  # 曲の切れ目も繰り返しの所も、途切れない
+
+    def test_場面の境目で_音量がゆっくり変わり_終わりで消える(self):
+        levels = [[RATE * 10, -10.0], [RATE * 20, -24.0], [RATE * 30, -60.0], [RATE * 40, -10.0]]
+        gain = np.concatenate([dsp.song_gain(levels, at, RATE * 10, 1.5, RATE * 40)[:, 0] for at in range(0, RATE * 40, RATE * 10)])
+        at = lambda t: 20 * np.log10(gain[int(t * RATE)] + 1e-9)
+        self.assertAlmostEqual(at(5), -10, delta=0.1)
+        self.assertAlmostEqual(at(15), -24, delta=0.1)
+        self.assertLess(at(25), -100)
+        self.assertAlmostEqual(at(10), -17, delta=0.5)
+        self.assertLess(gain[-1], 0.001)
+        self.assertLess(np.abs(np.diff(gain)).max(), 0.0001)
+
+    def test_フォルダーの曲を名前の順に使い_足した曲も加わる(self):
+        folder = self.tmp / "bgm"
+        folder.mkdir()
+        with self.assertRaisesRegex(SkillError, "曲がありません"):
+            music.find(str(folder))
+        for name, freq, loud in (("02 b.mp3", 300, 0.5), ("01 a.wav", 500, 0.02)):
+            ffmpeg("-f", "lavfi", "-i", f"sine=f={freq}:d=8,volume={loud}", folder / name)
+        (folder / "memo.txt").write_text("x")
+        make_video(self.tmp / "v.mp4", 2)
+        project = Project(self.tmp / "work")
+        project.create([self.tmp / "v.mp4"], "default")
+        songs = music.playlist(project, str(folder))
+        self.assertEqual(songs["names"], ["01 a.wav", "02 b.mp3"])
+        for path in songs["files"]:  # 元の大きさが 28 dB 違っても、そろう
+            self.assertAlmostEqual(music.loudness(path), music.LEVEL, delta=1)
+        ffmpeg("-f", "lavfi", "-i", "sine=d=8", folder / "03 c.flac")
+        more = music.playlist(project, str(folder))
+        self.assertEqual(more["names"], ["01 a.wav", "02 b.mp3", "03 c.flac"])
+        self.assertEqual(more["files"][:2], songs["files"])
+        self.assertGreater(more["loop"], songs["loop"])
+
+    def test_会話との音量の差が_指定どおりになる(self):
+        """会話に見立てた音と曲を、別の高さの音にして、混ぜたあとで分けて測る。"""
+        from drs import build
+
+        folder = self.tmp / "bgm"
+        folder.mkdir()
+        ffmpeg("-f", "lavfi", "-i", "sine=f=2000:d=30", folder / "a.wav")
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=40", "-f", "lavfi", "-i", "sine=f=300:d=40", "-c:v", "libx264", "-c:a", "aac", "-ac", "2", self.tmp / "v.mp4")
+        project = Project(self.tmp / "work")
+        project.create([self.tmp / "v.mp4"], "default")
+        [source] = project.sources()
+        n = int(40 / dsp.BLOCK)
+        np.savez(self.tmp / "voice.npz", prob=np.ones((2, n)), level=np.full((2, n), -21.0), mode="shared", bank=np.zeros((0, 0)))
+        audio = {"normal": "original", "fast": "music", "music": str(folder), "music_db": -10, "music_under_db": -24, "music_fade": 1.5, "mute": [], "restore": [],
+                 "ambience_db": -90, "gate_db": 0, "denoise": 0, "mics": "auto", "target_lufs": -14}
+        scenes = [{"id": i, "kind": kind, "speed": 1, "start": i * 10, "first": i * 300, "end": i * 300 + 300, "out": 300, "at": i * 300, "fps": "30/1", "file": source,
+                   "params": {"audio": audio}} for i, kind in enumerate(("fast", "normal", "fast"))]
+        direct = lambda command, job, timeout: (dsp.write_wav(job["out"], dsp.join(job)), {})[1] if command == "join" else self.plain(job)
+        with mock.patch.object(build, "dsp", direct):
+            made = build.scene_tracks(project, scenes, {"s01": {"voice_file": str(self.tmp / "voice.npz")}})
+        self.assertEqual(made["music"]["songs"], ["a.wav"])
+
+        def tone(path, freq):
+            a = dsp.read_wav(path)[RATE * 3:RATE * 7, 0]
+            t = np.arange(len(a)) / RATE
+            return 20 * np.log10(2 * abs(np.mean(a * np.exp(-2j * np.pi * freq * t))) + 1e-9)
+
+        loud = lambda path: music.loudness(path)
+        self.assertAlmostEqual(loud(made["wavs"][0]) - made["talk"], -10, delta=1)
+        inside = tone(made["wavs"][1], 2000) - tone(made["wavs"][0], 2000)
+        self.assertAlmostEqual(inside, -14, delta=0.5)
+        self.assertGreater(tone(made["wavs"][1], 300), -40)
+
+    def plain(self, job):
+        audio, events = dsp.render(job)
+        dsp.write_wav(job["out"], audio)
+        return {"events": events, "loudest": float(20 * np.log10(np.abs(audio).max(initial=0) + 1e-9))}

@@ -11,7 +11,10 @@ OPERATION = Operation(
     params={
         "normal": Param("choice", "voice", "等速の区間の音。voice は声を整える、original は元のまま", choices=_TREATMENT),
         "fast": Param("choice", "ambience", "早送りの区間の音", choices=("ambience", "music", "mute")),
-        "music": Param("path", None, "music を選んだ区間に流す音楽のファイル"),
+        "music": Param("path", None, "曲のファイルか、曲を入れたフォルダー。フォルダーの曲は名前の順につなぎ、足りなければ繰り返す"),
+        "music_db": Param("number", -10, "music を選んだ区間の曲の大きさ (会話との差、dB)", -60, 6),
+        "music_under_db": Param("number", -60, "ほかの区間でも小さく流し続ける曲の大きさ (会話との差、dB)。-60 は流さない", -60, 6),
+        "music_fade": Param("number", 1.5, "曲の音量を変えるときにかける時間 (秒)", 0.1, 10),
         "mics": Param("choice", "auto", "録音の形。separate は左右が別の話者、shared は同じ音", choices=("auto", "separate", "shared")),
         "level_voices": Param("boolean", True, "話者ごと、場面ごとに声の大きさをそろえる"),
         "gate_db": Param("number", 12, "声の無い所を下げる幅 (dB)", 0, 60),

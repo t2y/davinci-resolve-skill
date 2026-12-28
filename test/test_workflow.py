@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, build, cli, environment, session, video
+from drs import analyze, build, cli, environment, music, session, video
 from drs.media import probe
 from drs.project import PIPELINE, Project
 from drs.util import SkillError, file_sha256, private_dir, write_json
@@ -196,6 +196,29 @@ class WorkflowTest(TempCase):
         with mock.patch.object(analyze, "_voice", self.fake_voice):
             self.assertEqual(self.single("audio"), 0)
         self.assertAlmostEqual(verify(self.tmp / "audio.mp4")["seconds"], 12, delta=0.05)
+
+    def test_曲を足すと_もう一度聞いてもらう(self):
+        folder = self.tmp / "bgm"
+        folder.mkdir()
+        ffmpeg("-f", "lavfi", "-i", "sine=f=900:d=10", folder / "a.mp3")
+        self.set_plan(8, audio={"fast": "music", "music": str(folder)})
+        self.approve("brief", "plan")
+        made = build.preview(self.project)
+        self.assertEqual((made["music"]["songs"], made["music"]["times_played"] > 0), (["a.mp3"], True))
+        self.approve("preview")
+        ffmpeg("-f", "lavfi", "-i", "sine=f=500:d=10", folder / "b.mp3")
+        self.assertFalse(self.project.approved("plan"))
+        self.approve("plan")
+        with self.assertRaisesRegex(SkillError, "下見がまだ"):
+            self.approve("preview")
+        self.assertEqual(build.preview(self.project)["music"]["songs"], ["a.mp3", "b.mp3"])
+
+    def test_mp4に入らない映像は_始める前に断る(self):
+        path = self.tmp / "prores.mov"
+        ffmpeg("-i", self.video, "-c:v", "prores_ks", "-c:a", "pcm_s16le", path)
+        self.video = path
+        with mock.patch.object(cli.Project, "create", side_effect=AssertionError("始めた")):
+            self.assertEqual(self.single("audio"), 1)
 
     def test_前の版の解析は使わない(self):
         path = self.project.cache / "signals.json"
@@ -442,7 +465,7 @@ class WorkflowTest(TempCase):
         ffmpeg("-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=10", "-f", "lavfi", "-i", "sine=f=440:d=10,volume='if(lt(mod(t,1),0.1),6,0.3)':eval=frame",
                "-c:v", "libx264", "-c:a", "pcm_s16le", raw)
         build.master(raw, out, -14, ["-c:v", "copy"])
-        self.assertAlmostEqual(build._loudness(out), -14, delta=1)
+        self.assertAlmostEqual(music.loudness(out), -14, delta=1)
 
     def test_映像の無い出力を不合格にする(self):
         ffmpeg("-f", "lavfi", "-i", "sine=d=2", self.tmp / "a.mp4")

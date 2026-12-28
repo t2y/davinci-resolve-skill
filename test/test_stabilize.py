@@ -215,11 +215,12 @@ class StabilizeTest(TempCase):
                     self.assertNotEqual(got["matrix"], "gbr")
 
     def test_無音の音声がある動画も_補正できる(self):
-        shaky, silent = self.shaky(), self.tmp / "silent.mp4"
-        ffmpeg("-i", shaky, "-f", "lavfi", "-i", "anullsrc", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-shortest", silent)
+        shaky, silent = self.shaky(), self.tmp / "silent.mov"
+        ffmpeg("-i", shaky, "-f", "lavfi", "-i", "anullsrc", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "pcm_s16le", "-shortest", silent)
         with redirect_stdout(StringIO()):
             self.assertEqual(cli.main(["stabilize", str(silent), "-o", str(self.tmp / "out.mp4")]), 0)
-        self.assertIsNotNone(probe(self.tmp / "out.mp4")["audio"])
+        # LPCM は mp4 では再生できないソフトが多いので、AAC にする
+        self.assertEqual(probe(self.tmp / "out.mp4")["audio"]["codec"], "aac")
 
     def test_補正しても_明るさと色の印が変わらない(self):
         from drs.project import Project

@@ -65,9 +65,9 @@ class MediaTest(TempCase):
                     self.assertEqual(media.last_frame(got), 420)
 
     def test_MTSは_案内したコマンドで入れ替えると_音がずれずに使える(self):
-        for sound in ("aac", "ac3"):
+        for sound in ("aac", "ac3", "pcm_bluray"):
             with self.subTest(sound):
-                source = self.tmp / f"my clip {sound}.mts"
+                source = self.tmp / f"my clip {sound}.m2ts"
                 # 音声は 1 秒遅れて始まり、映像の 5 秒の所で大きな音が鳴る
                 ffmpeg("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=8", "-itsoffset", "1", "-f", "lavfi", "-i",
                        "sine=f=800:d=7,volume='if(between(t,4,4.3),1,0.0005)':eval=frame", "-c:v", "libx264", "-bf", "2", "-c:a", sound, source)
@@ -80,6 +80,19 @@ class MediaTest(TempCase):
                 for start in (0, 0.5, 3):
                     loud = np.abs(dsp.read_audio(made, 16000, 1, start)[:, 0]) > 0.1
                     self.assertAlmostEqual(start + np.flatnonzero(loud)[0] / 16000, 5, delta=0.05)
+
+    def test_MKVに入れ替えても_同じfpsとして数える(self):
+        for fps in ("24000/1001", "24", "25", "30000/1001", "30", "50", "60000/1001", "60", "120000/1001"):
+            with self.subTest(fps):
+                path = self.tmp / f"f{fps.replace('/', '_')}.mkv"
+                ffmpeg("-f", "lavfi", "-i", f"color=s=64x36:r={fps}:d=2", "-c:v", "libx264", path)
+                self.assertEqual(media.Fraction(media.probe(path)["fps"]), media.Fraction(fps))
+        self.assertEqual(media.standard_rate("19001/317"), "60000/1001")
+        self.assertEqual(media.standard_rate("0/0"), "0/0")
+        mixed = [source(duration=60, fps=media.standard_rate("19001/317")), source(duration=60, fps="60000/1001"), source(duration=90)]
+        got = media.choose_output(mixed)
+        self.assertEqual((got["fps"], got["mixed_fps"]), ("60000/1001", True))
+        self.assertFalse(media.choose_output(mixed[:2])["mixed_fps"])
 
     def test_映像が遅れて始まる動画は_直し方を示して止まる(self):
         late, plain = self.tmp / "late.mkv", make_video(self.tmp / "p.mp4", 2, "30")
@@ -219,6 +232,7 @@ class PlanTest(TempCase):
             "逆順": [{**ok, "start": 20}], "素材の外": [{**ok, "end": 9999}], "素材が無い": [{**ok, "source": "s99"}],
             "番号の重なり": [ok, ok], "知らない項目": [{**ok, "colour": 1}], "等速なのに速い": [{**ok, "speed": 4}],
             "場面ごとの condense": [{**ok, "params": {"condense": {"max_speed": 4}}}],
+            "場面ごとの曲": [{**ok, "params": {"audio": {"music": "a.mp3"}}}],
             "場面ごとの target_lufs": [{**ok, "params": {"audio": {"target_lufs": -20}}}],
             "場面の外の mute": [{**ok, "params": {"audio": {"mute": [[50, 60]]}}}], "数でない時刻": [{**ok, "end": float("nan")}],
             "速さが 0": [{**ok, "kind": "fast", "speed": 0}], "場面が無い": [],

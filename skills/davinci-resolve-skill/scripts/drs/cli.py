@@ -184,6 +184,11 @@ def single_seconds(op: str, source: dict, target: float) -> float:
     return 60 + (length / 7 if gpu() else length) + build.job_seconds(length, min(target, length), True, True, True)
 
 
+# 変換せずに mp4 に入れられ、広く再生できる形式
+COPYABLE_VIDEO = {"h264", "hevc", "av1", "mpeg4", "mpeg2video", "vp9"}
+COPYABLE_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}
+
+
 def _single(a, op):
     """1 本の動画に 1 つの機能だけを使う。長くかかるものは、解析も始めずに断る。"""
     changes = parse_set([f"{op}.{s}" if "." not in s.partition("=")[0] else s for s in a.set or []])
@@ -204,6 +209,9 @@ def _single(a, op):
     if seconds > build.SHORT_JOB:
         raise SkillError(f"{hms(source['duration'])} の動画なので、{hms(seconds)} かかる見込みです。"
                          "`resolve-skill new` から始めて、段階ごとに確かめながら作ってください")
+    if op == "audio" and source["codec"] not in COPYABLE_VIDEO:
+        raise SkillError(f"映像の形式 ({source['codec']}) は、そのままでは mp4 に入りません。先に変換してください: "
+                         "ffmpeg -i 元の動画 -c:v libx264 -crf 16 -c:a copy 新しい動画.mkv")
     size = min(target, source["duration"]) * 45e6 / 8 if op == "condense" else max(source["size"] * 1.1, source["duration"] * 45e6 / 8)
     need_space(out.parent, size)
     # 完成品と同じ大きさのファイルを作るので、メモリー上に置かれることのある /tmp は使わない
@@ -230,7 +238,8 @@ def cmd_audio(a):
         fps = source["fps"]
         n = scene_frames({"start": 0, "end": source["duration"], "speed": 1}, fps, fps)["out"]
         scene = {"id": 1, "kind": "normal", "start": 0, "end": n, "out": n, "at": 0, "fps": fps, "file": source, "params": params}
-        [wav], events, audible = build.scene_tracks(project, [scene], load_signals(project))
+        tracks = build.scene_tracks(project, [scene], load_signals(project))
+        [wav], events, audible = tracks["wavs"], tracks["events"], tracks["audible"]
         joined, ready = project.cache / "single.mkv", project.cache / "single.mp4"
         run(["ffmpeg", "-v", "error", "-y", "-i", source["path"], "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
                    "-t", f"{source['duration']:.6f}", joined], timeout=1800)
@@ -238,7 +247,7 @@ def cmd_audio(a):
         checked = verify(ready, source["duration"], clean=True, sound=audible, track=True)
         place(ready, out)
         write_json(settings, {"params": {"audio": params["audio"]}, "result": checked})
-        show({"file": str(out), "settings": str(settings), **checked, "other_voices": events})
+        show({"file": str(out), "settings": str(settings), **checked, "music": tracks["music"], "other_voices": events})
     finally:
         project.clean()
         shutil.rmtree(work, ignore_errors=True)
@@ -259,7 +268,8 @@ def cmd_stabilize(a):
         size = {k: source[k] // 2 * 2 for k in ("width", "height")}
         picture, ready = render_scene(project, scene, size, fix, mbps=45, share=True), project.cache / "single.mp4"
         sound = ["-i", source["path"], "-map", "0:v:0", "-map", "1:a:0"] if source["audio"] else ["-map", "0:v:0"]
-        run(["ffmpeg", "-v", "error", "-y", "-i", picture, *sound, "-c", "copy", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
+        keep = [] if (source["audio"] or {}).get("codec") in COPYABLE_AUDIO else ["-c:a", "aac", "-b:a", "320k"]
+        run(["ffmpeg", "-v", "error", "-y", "-i", picture, *sound, "-c", "copy", *keep, "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
              "-write_tmcd", "0", "-movflags", "+faststart", ready], timeout=1800)
         checked = verify(ready, float(n / Fraction(source["fps"])), tuple(size.values()), clean=True, sound=False, track=bool(source["audio"]),
                          audio_seconds=(source["audio"] or {}).get("duration"))

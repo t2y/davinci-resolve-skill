@@ -5,7 +5,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__
+from . import __version__, music
 from .editplan import check_brief, check_plan, empty_brief
 from .media import check_unchanged, fingerprint, scan
 from .util import SkillError, cache_root, digest, info, private_dir, read_json, write_json
@@ -20,7 +20,7 @@ STAGES = {
 
 _guard, _locks = threading.Lock(), {}
 # 中間ファイルの作り方の版。中身や処理を変えたら数を増やし、前の版のものを使わないようにする
-PIPELINE = 3
+PIPELINE = 4
 RECORDS = {"preview": "preview.json", "sample": "samples.json", "draft": "draft.json"}
 
 
@@ -69,7 +69,9 @@ class Project:
         # 目標の長さは要望書が元になる。構成案に書いてあれば、そちらを優先する
         params = plan.setdefault("params", {})
         params["condense"] = {"target_seconds": self.brief()["target_seconds"], **params.get("condense", {})}
-        return check_plan(plan, self.sources())
+        checked = check_plan(plan, self.sources())
+        # 曲を足したり替えたりしたら、もう一度聞いてもらう
+        return {**checked, "music": music.stamp(music.find(checked["params"]["audio"]["music"]))}
 
     # 同意
     def stage_digest(self, stage: str) -> str:

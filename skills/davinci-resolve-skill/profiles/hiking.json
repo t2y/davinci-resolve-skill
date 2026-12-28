@@ -13,7 +13,9 @@
       "normal": "voice",
       "fast": "mute",
       "others_voice": "remove",
-      "gate_db": 20
+      "gate_db": 20,
+      "music_db": -10,
+      "music_under_db": -24
     },
     "stabilize": {
       "max_zoom": 1.3

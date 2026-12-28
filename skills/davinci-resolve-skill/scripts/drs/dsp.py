@@ -214,11 +214,7 @@ def render(job):
     out = np.zeros((count, 2), np.float32)
     events = []
     if treatment == "music":
-        if not p["music"]:
-            raise RuntimeError("audio.music に音楽のファイルを指定してください")
-        track = read_audio(Path(p["music"]).expanduser(), RATE, 2)
-        at = int(job.get("offset", 0) * RATE)
-        out = track[(np.arange(count) + at) % len(track)] * 10 ** (-6 / 20)
+        pass  # 曲は、場面をまたいで続くので、つなぐときに加える
     elif treatment == "original" and job["source"]:
         raw = read_audio(job["source"], RATE, 2, start, seconds)[:count]
         n = max(1, int(np.ceil(len(raw) / RATE / BLOCK)))
@@ -282,6 +278,46 @@ def read_wav(path):
         return np.frombuffer(w.readframes(w.getnframes()), "<i2").reshape(-1, 2).astype(np.float32) / 32768
 
 
+def song_slice(songs, begin, count):
+    """つないだ曲の、begin から count サンプル。begin は繰り返しも含めた通しの位置。"""
+    out, lap, loop = np.zeros((count, 2), np.float32), songs["lap"], songs["loop"]
+    rise = np.sin(np.linspace(0, np.pi / 2, lap, dtype=np.float32))[:, None] if lap else np.zeros((0, 1), np.float32)
+    # 前の周の最後の曲が、この周の始めに重なることがある
+    for turn in range(max(0, begin // loop - 1), (begin + count) // loop + 1):
+        for k, (path, start, length) in enumerate(zip(songs["files"], songs["starts"], songs["counts"])):
+            head = turn * loop + start
+            low, high = max(begin, head), min(begin + count, head + length)
+            if low >= high:
+                continue
+            with wave.open(path, "rb") as w:
+                w.setpos(low - head)
+                part = np.frombuffer(w.readframes(high - low), "<i2").reshape(-1, 2).astype(np.float32) / 32768
+            at = np.arange(low - head, low - head + len(part))
+            if lap:
+                first = turn == 0 and k == 0  # 最初の 1 曲だけは、前に重なる曲が無い
+                inside = at < lap
+                if inside.any() and not first:
+                    part[inside] *= rise[at[inside]]
+                inside = at >= length - lap
+                part[inside] *= rise[::-1][at[inside] - (length - lap)]
+            out[low - begin:low - begin + len(part)] += part
+    return out
+
+
+def song_gain(levels, begin, count, fade, total):
+    """場面ごとの音量を、fade 秒かけて滑らかに変える倍率。完成品の終わりでは消していく。"""
+    step = RATE // 100  # 10 ms ごとに計算し、間は直線でつなぐ
+    half = max(1, int(fade * 50))
+    at = begin + np.arange(-half, count // step + half + 2) * step
+    ends, values = np.array([e for e, _ in levels]), np.array([v for _, v in levels])
+    want = values[np.minimum(np.searchsorted(ends, at, side="right"), len(values) - 1)]
+    smooth = np.convolve(want, np.ones(2 * half + 1) / (2 * half + 1), "valid")
+    gain = np.where(smooth <= -59.9, 0.0, 10 ** (smooth / 20))
+    fine = np.interp(np.arange(count), np.arange(len(gain)) * step, gain)
+    left = (total - (begin + np.arange(count))) / (fade * RATE)
+    return (fine * np.clip(left, 0, 1)).astype(np.float32)[:, None]
+
+
 def join(job):
     """場面の頭に前の場面の続きを重ねて、境目で音が急に変わらないようにする。
 
@@ -298,6 +334,11 @@ def join(job):
         out[:len(tail)] += tail * rise[::-1][:len(tail)]
     if job["last"]:
         out[used - lap:used] *= rise[::-1]
+    if job.get("music"):
+        m = job["music"]
+        # 曲の大きさは、会話の大きさ (talk) を基準にする
+        gain = song_gain(m["levels"], m["at"], used, m["fade"], m["total"]) * 10 ** ((m["talk"] - m["song_level"]) / 20)
+        out[:used] += song_slice(m["songs"], m["at"], used) * gain
     return out
 
 

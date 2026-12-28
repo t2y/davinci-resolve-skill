@@ -13,7 +13,9 @@ from .util import SkillError, run
 # フォルダーから探す名前。扱えない入れ物も、見落とさずに知らせるために含める
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".mts", ".m2ts", ".ts", ".avi", ".mpg", ".wmv"}
 CONTAINERS = {"mov", "mp4", "matroska"}
-REPACK = "ffmpeg -fflags +genpts -i {source} -map 0:v:0 -map 0:a? -c copy {target}"
+REPACK = "ffmpeg -fflags +genpts -i {source} -map 0:v:0 -map 0:a? -c copy{audio} {target}"
+RATES = [Fraction(n, d) for n, d in ((24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (48000, 1001), (48, 1), (50, 1), (60000, 1001), (60, 1),
+                                     (100, 1), (120000, 1001), (120, 1), (240000, 1001), (240, 1))]
 
 
 def _packets(path: Path, stream: int, interval: str | None) -> list:
@@ -48,6 +50,18 @@ def _length(path: Path, stream: dict, container: dict) -> float | None:
     return max(b for _, b in [*head, *tail]) - min(a for a, _ in head)
 
 
+def standard_rate(text: str) -> str:
+    """MKV は時刻を 1000 分の 1 秒に丸めるので、59.94 が 19001/317 と読める。ごく近い標準の値に直す。"""
+    try:
+        rate = Fraction(text)
+    except (ValueError, ZeroDivisionError):
+        return text
+    for known in RATES:
+        if abs(rate - known) / known < Fraction(1, 10000):
+            return f"{known.numerator}/{known.denominator}"
+    return text
+
+
 def probe(path: Path) -> dict:
     path = Path(path)
     if not path.is_file():
@@ -56,7 +70,9 @@ def probe(path: Path) -> dict:
     data = json.loads(raw)
     if not CONTAINERS & set(data["format"]["format_name"].split(",")):
         # MTS などは、読み方によって時刻の始まりが変わり、音と映像がずれる
-        command = REPACK.format(source=shlex.quote(str(path)), target=shlex.quote(path.with_suffix(".mkv").name))
+        # LPCM は、カメラの形式のままでは MKV に入らない
+        raw_sound = any(s["codec_type"] == "audio" and s["codec_name"].startswith("pcm_") for s in data["streams"])
+        command = REPACK.format(audio=" -c:a pcm_s24le" if raw_sound else "", source=shlex.quote(str(path)), target=shlex.quote(path.with_suffix(".mkv").name))
         raise SkillError(f"{path} の形式 ({data['format']['format_name']}) は、そのままでは扱えません。画質を変えずに MKV に入れ替えてください: {command}")
     videos = [s for s in data["streams"] if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")]
     audios = [s for s in data["streams"] if s["codec_type"] == "audio"]
@@ -72,7 +88,7 @@ def probe(path: Path) -> dict:
         "path": str(path.resolve()), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
         "duration": _length(path, v, data["format"]) or float(data["format"]["duration"]),
         "video_start": max(0.0, float(v.get("start_time") or begin) - begin),
-        "width": v["width"], "height": v["height"], "fps": v["r_frame_rate"], "avg_fps": v.get("avg_frame_rate"),
+        "width": v["width"], "height": v["height"], "fps": standard_rate(v["r_frame_rate"]), "avg_fps": v.get("avg_frame_rate"),
         "codec": v["codec_name"], "pix_fmt": v.get("pix_fmt"), "transfer": v.get("color_transfer"), "primaries": v.get("color_primaries"),
         "matrix": v.get("color_space"), "full_range": v.get("color_range") == "pc" or (v.get("pix_fmt") or "").startswith("yuvj"),
         "audio": {"codec": audios[0]["codec_name"], "channels": audios[0]["channels"], "rate": int(audios[0]["sample_rate"]),
