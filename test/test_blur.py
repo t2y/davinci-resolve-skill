@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, blur, build, cli, editplan, environment, people, video
+from drs import analyze, blur, cli, editplan, environment, people, scenes, video
 from drs.media import probe
 from drs.ops import REGISTRY
 from drs.params import resolve_params
@@ -205,7 +205,7 @@ class RenderTest(TempCase):
         project.create([path], "default")
         [src] = project.sources()
         plan = {"scenes": [{"id": 1, "source": "s01", "start": start, "end": end, "kind": "fast" if speed > 1 else "normal", "speed": speed}]}
-        [scene] = build.compile_scenes(project, plan)
+        [scene] = scenes.compile_scenes(project, plan)
         params = resolve_params(REGISTRY, {"blur": {"target": "body", "interval": 0.1, "margin": 0.35, **p}, "stabilize": {"method": "off"}})
         return project, {**scene, "fps": out_fps or src["fps"], "params": params}
 

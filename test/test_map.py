@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, blur, build, cli, editplan, environment, overlay, track, video
+from drs import analyze, blur, cli, editplan, environment, overlay, scenes, track, video
 from drs.media import probe
 from drs.ops import REGISTRY
 from drs.params import resolve_params
@@ -184,7 +184,7 @@ class CardTest(Scenes, TempCase):
         gpx = write_gpx(self.tmp / "a.gpx")
         project = Project(self.tmp / "work")
         project.create([path], "default")
-        [scene] = build.compile_scenes(project, {"scenes": [{"id": 1, "source": "s01", "start": 1, "end": 11, "kind": "normal", "speed": 1}]})
+        [scene] = scenes.compile_scenes(project, {"scenes": [{"id": 1, "source": "s01", "start": 1, "end": 11, "kind": "normal", "speed": 1}]})
         params = resolve_params(REGISTRY, {"map": {"track": str(gpx), "place": "bottom-left", "seconds": 4, **p}, "stabilize": {"method": "off"}})
         return project, {**scene, "fps": "30/1", "params": params}, str(path)
 

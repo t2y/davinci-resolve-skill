@@ -186,3 +186,11 @@ def render_scene(project: Project, scene: dict, output: dict, fix: dict | None, 
         run([*plain, *encoder(mbps, share, **size), "-frames:v", count, "-map_metadata", "-1", "-y", out], timeout=limit, nice=True)
 
     return project.cached("scene", key, ".mov", make)
+
+
+def concat(parts: list, out: Path) -> None:
+    listing = out.with_suffix(".txt")
+    listing.write_text("".join("file '" + str(p).replace("'", "'\\''") + "'\n" for p in parts), encoding="utf-8")
+    run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy", out], timeout=3600)
+    listing.unlink()
+

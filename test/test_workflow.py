@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, blur, build, cli, dsp, editplan, environment, music, session, track, video
+from drs import analyze, blur, build, cli, dsp, editplan, environment, estimate, music, preview, samples, scenes, session, sound, track, video
 from drs.media import probe, scene_frames
 from drs.ops import REGISTRY
 from drs.params import load_profile, resolve_params
@@ -35,7 +35,8 @@ class WorkflowTest(TempCase):
         self.video = make_video(self.tmp / "src" / "A_20260101_100000.mp4", 12)
         self.before = (file_sha256(self.video), self.video.stat().st_mtime_ns)
         for target, name, value in ((environment, "venv_python", lambda: Path(sys.executable)), (analyze, "gpu", lambda: False),
-                                    (build, "gpu", lambda: False), (build, "measure_fix", lambda *a: None), (video, "gpu", lambda: False),
+                                    (preview, "gpu", lambda: False), (estimate, "gpu", lambda: False), (scenes, "measure_fix", lambda *a: None),
+                                    (samples, "measure_fix", lambda *a: None), (video, "gpu", lambda: False),
                                     (session, "session", nullcontext), (session, "call", self.fake_resolve)):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -66,7 +67,7 @@ class WorkflowTest(TempCase):
             np.savez(out, steps=np.zeros((max(0, scene["end"] - scene["first"] - 1), 3)))
             return out
 
-        patch = mock.patch.object(build, "motion_file", file)
+        patch = mock.patch.object(scenes, "motion_file", file)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -104,17 +105,17 @@ class WorkflowTest(TempCase):
 
     def ready(self):
         self.approve("brief", "plan")
-        build.preview(self.project)
+        preview.preview(self.project)
         self.approve("preview")
-        build.sample(self.project, [(1, 0)], length=5)
+        samples.sample(self.project, [(1, 0)], length=5)
         self.approve("sample")
 
     def test_同意が無ければ次の重い処理を始めない(self):
         with self.assertRaisesRegex(SkillError, "同意が無い"):
-            build.preview(self.project)
+            preview.preview(self.project)
         self.approve("brief", "plan")
         with self.assertRaisesRegex(SkillError, "同意が無い"):
-            build.sample(self.project)
+            samples.sample(self.project)
         with self.assertRaisesRegex(SkillError, "下見がまだ"):
             self.approve("preview")
         with self.assertRaisesRegex(SkillError, "同意が無い"):
@@ -148,14 +149,14 @@ class WorkflowTest(TempCase):
 
     def test_変えた場面だけを作り直す(self):
         self.approve("brief", "plan")
-        build.preview(self.project)
+        preview.preview(self.project)
         folder = self.project.cache / "preview"
         first = {p.name: p.stat().st_mtime_ns for p in folder.iterdir()}
         plan = json.loads((self.project.folder / "edit.json").read_text())
         plan["scenes"][1]["params"] = {"audio": {"fast_ambience_db": -50}}
         write_json(self.project.folder / "edit.json", plan)
         self.approve("plan")
-        build.preview(self.project)
+        preview.preview(self.project)
         second = {p.name: p.stat().st_mtime_ns for p in folder.iterdir()}
         self.assertEqual(len(first), 2)
         self.assertEqual(len(set(second) - set(first)), 1)
@@ -169,7 +170,7 @@ class WorkflowTest(TempCase):
         self.approve("plan")
         with self.assertRaisesRegex(SkillError, "今の構成案の下見がまだ"):
             self.approve("preview")
-        build.preview(self.project)
+        preview.preview(self.project)
         self.approve("preview")
         for stage, message in (("sample", "今の構成案の見本がまだ"), ("draft", "今の構成案の本番の draftがまだ")):
             with self.subTest(stage), self.assertRaisesRegex(SkillError, message):
@@ -228,9 +229,9 @@ class WorkflowTest(TempCase):
         self.set_brief(8)
         self.set_plan(8, audio={"fast": "music", "music": str(folder), "music_under_db": -24, "normal": "original"})
         self.approve("brief", "plan")
-        build.preview(self.project)
+        preview.preview(self.project)
         self.approve("preview")
-        made = build.sample(self.project, [(1, 0)], [{"audio": {"music_under_db": -18}}], length=5)["samples"]
+        made = samples.sample(self.project, [(1, 0)], [{"audio": {"music_under_db": -18}}], length=5)["samples"]
         files = {m["case"]: m["file"] for m in made}
 
         def song(path):
@@ -243,7 +244,7 @@ class WorkflowTest(TempCase):
         self.assertAlmostEqual(song(files["variant1"]), shown + 6, delta=0.5)
         self.assertLess(song(files["before"]), shown - 10)
         with self.assertRaisesRegex(SkillError, "下見で確かめて"):
-            build.sample(self.project, [(1, 0)], [{"audio": {"target_lufs": -20}}], length=5)
+            samples.sample(self.project, [(1, 0)], [{"audio": {"target_lufs": -20}}], length=5)
 
     def test_見本の処理前と処理後は_同じ音量で聞き比べられる(self):
         """2 つの場面の音の大きさが違うと、処理後の見本は、全体の目標からずれた音量になる。"""
@@ -257,9 +258,9 @@ class WorkflowTest(TempCase):
         write_json(self.project.folder / "edit.json", {"title": "試し", "params": {"condense": {"target_seconds": 10}, "audio": {"normal": "original"}}, "scenes": [
             {"id": 1, "source": "s01", "start": 0, "end": 5, "kind": "normal"}, {"id": 2, "source": "s01", "start": 7, "end": 12, "kind": "normal"}]})
         self.approve("brief", "plan")
-        build.preview(self.project)
+        preview.preview(self.project)
         self.approve("preview")
-        made = {(m["scene"], m["case"]): music.loudness(m["file"]) for m in build.sample(self.project, [(1, 0), (2, 7)], length=5)["samples"]}
+        made = {(m["scene"], m["case"]): music.loudness(m["file"]) for m in samples.sample(self.project, [(1, 0), (2, 7)], length=5)["samples"]}
         self.assertLess(made[1, "after"], -20)  # 目標の -14 とは大きく違う
         for scene in (1, 2):
             self.assertAlmostEqual(made[scene, "before"], made[scene, "after"], delta=0.7)
@@ -284,7 +285,7 @@ class WorkflowTest(TempCase):
         ffmpeg("-f", "lavfi", "-i", "sine=f=900:d=10", folder / "a.mp3")
         self.set_plan(8, audio={"fast": "music", "music": str(folder)})
         self.approve("brief", "plan")
-        made = build.preview(self.project)
+        made = preview.preview(self.project)
         self.assertEqual((made["music"]["songs"], made["music"]["times_played"] > 0), (["a.mp3"], True))
         self.approve("preview")
         ffmpeg("-f", "lavfi", "-i", "sine=f=500:d=10", folder / "b.mp3")
@@ -292,7 +293,7 @@ class WorkflowTest(TempCase):
         self.approve("plan")
         with self.assertRaisesRegex(SkillError, "下見がまだ"):
             self.approve("preview")
-        self.assertEqual(build.preview(self.project)["music"]["songs"], ["a.mp3", "b.mp3"])
+        self.assertEqual(preview.preview(self.project)["music"]["songs"], ["a.mp3", "b.mp3"])
 
     def test_mp4に入らない映像は_始める前に断る(self):
         path = self.tmp / "prores.mov"
@@ -338,15 +339,15 @@ class WorkflowTest(TempCase):
             self.addCleanup(patch.stop)
         self.set_plan(8, map={"track": str(gpx), "place": "top-left", "seconds": 2}, stabilize={"method": "off"})
         self.approve("brief", "plan")
-        build.preview(self.project)
+        preview.preview(self.project)
         self.approve("preview")
         # 違いの出ない案は、作る前に断る
         for change, why in (({"track": str(gpx)}, "map.track は全体"), ({"every_km": 5}, "map.every_km は全体"), ({"show": "auto"}, "auto は全体"),
                             ({"hide_ends_m": 20, "width": 0.4}, "隠した所")):
             with self.subTest(change), self.assertRaisesRegex(SkillError, why):
-                build.sample(self.project, [(1, 0)], [{"map": change}], length=1)
-        with mock.patch.object(build, "pick_samples", lambda *a, **k: []):
-            made = build.sample(self.project, None, [{"map": {"width": 0.4}}], length=2)["samples"]
+                samples.sample(self.project, [(1, 0)], [{"map": change}], length=1)
+        with mock.patch.object(samples, "pick_samples", lambda *a, **k: []):
+            made = samples.sample(self.project, None, [{"map": {"width": 0.4}}], length=2)["samples"]
         self.assertEqual([(m["scene"], m["case"]) for m in made], [(1, "before"), (1, "after"), (1, "variant1")])
         # 0.33 の位置は、幅 0.23 の地図の外、幅 0.4 の地図の中にある
         light = lambda file, x: subprocess.run(["ffmpeg", "-v", "error", "-ss", "1", "-i", file, "-vf", f"crop=8:8:{x}:20,scale=1:1:flags=area", "-frames:v", "1",
@@ -414,9 +415,9 @@ class WorkflowTest(TempCase):
             plan["scenes"][0]["params"] = area
             write_json(self.project.folder / "edit.json", plan)
             self.approve("plan")
-            build.preview(self.project)
+            preview.preview(self.project)
             self.approve("preview")
-            build.sample(self.project, [(2, 6)], length=5)
+            samples.sample(self.project, [(2, 6)], length=5)
             self.approve("sample")
             between = scenes()
             made = build.build(self.project, overwrite=True)
@@ -446,7 +447,7 @@ class WorkflowTest(TempCase):
 
     def test_短縮の見積もりは_実際の場面から求めた時間を下回らない(self):
         rng = np.random.default_rng(0)
-        with mock.patch.object(cli, "gpu", lambda: True), mock.patch.object(build, "gpu", lambda: True), mock.patch.object(blur, "on_gpu", lambda: True):
+        with mock.patch.object(estimate, "gpu", lambda: True), mock.patch.object(blur, "on_gpu", lambda: True):
             for case in range(300):
                 n, target, rate = int(rng.integers(20, 600)), int(rng.integers(2, 200)), ("30000/1001", "60000/1001", "25")[case % 3]
                 # 声が無く、等速の場面が選ばれないことのある動画と、声のある動画を混ぜる
@@ -465,13 +466,13 @@ class WorkflowTest(TempCase):
                     made.append({**s, **f, "file": file, "fps": rate, "params": p, "seconds": f["out"] / fps})
                 looked = sum(blur.look_seconds(s) for s in made)
                 around = lambda s: 2 * video.MARGIN * video.strength(s)["smooth_seconds"] * s["speed"]
-                measured = max(min(n, s["end"] / fps - s["first"] / fps + around(s)) for s in made) * fps * cli.MOVES
-                rest = sum(build.job_seconds((s["end"] - s["first"]) / fps, s["seconds"], True, True, True) for s in made)
+                measured = max(min(n, s["end"] / fps - s["first"] / fps + around(s)) for s in made) * fps * estimate.MOVES
+                rest = sum(estimate.job_seconds((s["end"] - s["first"]) / fps, s["seconds"], True, True, True) for s in made)
                 with self.subTest(n=n, target=target, fps=rate, case=case):
-                    self.assertGreaterEqual(cli.single_seconds("condense", file, target, p) + 0.5, 60 + n / 7 + looked + measured + rest)
+                    self.assertGreaterEqual(estimate.single_seconds("condense", file, target, p) + 0.5, 60 + n / 7 + looked + measured + rest)
 
     def test_短縮の見積もりは_使わない処理の分を含まない(self):
-        ask = lambda **p: cli.single_seconds("condense", {"duration": 260.0, "fps": "60/1"}, 14, resolve_params(REGISTRY, p))
+        ask = lambda **p: estimate.single_seconds("condense", {"duration": 260.0, "fps": "60/1"}, 14, resolve_params(REGISTRY, p))
         off = {"stabilize": {"method": "off"}}
         self.assertLess(ask(**off), ask())
         self.assertLess(ask(), ask(blur={"target": "head"}))
@@ -500,7 +501,8 @@ class WorkflowTest(TempCase):
         scene = {"source": "s01", "start": 0, "end": 4, "kind": "normal"}
         write_json(self.project.folder / "edit.json", {"title": "試し", "params": {"condense": {"target_seconds": 8}, "stabilize": {"from_shake": 0}},
                                                        "scenes": [{"id": 1, **scene}, {"id": 2, **scene}]})
-        with mock.patch.object(build, "measure_fix", video.measure_fix), mock.patch.object(environment, "venv_python", lambda: TOOL_PYTHON):
+        with mock.patch.object(scenes, "measure_fix", video.measure_fix), mock.patch.object(samples, "measure_fix", video.measure_fix), \
+                mock.patch.object(environment, "venv_python", lambda: TOOL_PYTHON):
             self.ready()
             made = build.build(self.project)
         self.assertAlmostEqual(made["seconds"], 8, delta=0.05)
@@ -526,13 +528,13 @@ class WorkflowTest(TempCase):
         before = sorted((self.project.folder / "samples").iterdir())
         for change in ({"stabilize": {"method": "resolve"}}, {"condense": {"max_speed": 4}}):
             with self.subTest(change), self.assertRaises(SkillError):
-                build.sample(self.project, [(1, 0)], [change], length=5)
+                samples.sample(self.project, [(1, 0)], [change], length=5)
         self.assertEqual(sorted((self.project.folder / "samples").iterdir()), before)
 
     def test_つなぎは_場面の長さの半分までにする(self):
         plan = {"params": {"condense": {"dissolve_seconds": 2}}}
         scene = {"speed": 1, "first": 100, "end": 120, "out": 20, "fps": "30/1", "file": {"fps": "30/1", "duration": 60}}
-        self.assertEqual(build.widened(plan, scene)[1:], (10, 10))
+        self.assertEqual(scenes.widened(plan, scene)[1:], (10, 10))
 
     def test_下見と見本と本番で_同じ範囲の揺れを測る(self):
         seen = []
@@ -540,12 +542,12 @@ class WorkflowTest(TempCase):
         def note(project, scene, proxy):
             seen.append((scene["id"], scene["first"], scene["end"]))
 
-        with mock.patch.object(build, "measure_fix", note):
+        with mock.patch.object(scenes, "measure_fix", note), mock.patch.object(samples, "measure_fix", note):
             self.approve("brief", "plan")
-            build.preview(self.project)
+            preview.preview(self.project)
             shown = set(seen)
             self.approve("preview")
-            build.sample(self.project, [(1, 0)], length=5)
+            samples.sample(self.project, [(1, 0)], length=5)
             self.approve("sample")
             build.build(self.project)
         self.assertEqual(set(seen), shown)
@@ -554,9 +556,9 @@ class WorkflowTest(TempCase):
 
     def test_早送りの場面は_速さを変えた見本を作れる(self):
         self.approve("brief", "plan")
-        build.preview(self.project)
+        preview.preview(self.project)
         self.approve("preview")
-        made = build.sample(self.project, [(2, 5)], [{"audio": {"fast": "mute"}}], length=5, speeds=[1.5, 3])["samples"]
+        made = samples.sample(self.project, [(2, 5)], [{"audio": {"fast": "mute"}}], length=5, speeds=[1.5, 3])["samples"]
         self.assertEqual([m["case"] for m in made], ["x1.5-before", "x1.5-after", "x1.5-variant1", "x3-before", "x3-after", "x3-variant1"])
         self.assertAlmostEqual(made[0]["seconds"], 4.57, delta=0.1)
         self.assertAlmostEqual(made[3]["seconds"], 2.23, delta=0.1)
@@ -569,19 +571,19 @@ class WorkflowTest(TempCase):
                  "場面が無い": ([(9, 1)], None), "場面の外": ([(1, 9)], None), "等速の場面の速さ": ([(1, 1)], [4])}
         for name, (at, speeds) in cases.items():
             with self.subTest(name), self.assertRaises(SkillError):
-                build.sample(self.project, at, length=5, speeds=speeds)
+                samples.sample(self.project, at, length=5, speeds=speeds)
         with self.assertRaisesRegex(SkillError, "短すぎて"):
-            build.sample(self.project, [(2, 10.9)], length=5, speeds=[100])
+            samples.sample(self.project, [(2, 10.9)], length=5, speeds=[100])
         for change in ({"nothing": 1}, {"normal": "music"}, {"normal": "music", "music": str(self.tmp / "none.mp3")}):
             with self.subTest(change), self.assertRaises(SkillError):
-                build.sample(self.project, [(1, 0)], [{"audio": change}], length=5)
+                samples.sample(self.project, [(1, 0)], [{"audio": change}], length=5)
         self.assertTrue(self.project.approved("sample"))
         self.assertEqual(sorted((self.project.folder / "samples").iterdir()), before)
 
     def test_見本を途中まで作って失敗したら_同意できない(self):
         self.ready()
-        with mock.patch.object(build, "master", side_effect=SkillError("途中で止めた")), self.assertRaisesRegex(SkillError, "途中で止めた"):
-            build.sample(self.project, [(1, 1)], length=5)
+        with mock.patch.object(samples, "master", side_effect=SkillError("途中で止めた")), self.assertRaisesRegex(SkillError, "途中で止めた"):
+            samples.sample(self.project, [(1, 1)], length=5)
         self.assertFalse(self.project.approved("sample"))
         with self.assertRaisesRegex(SkillError, "見本がまだ"):
             self.approve("sample")
@@ -601,8 +603,8 @@ class WorkflowTest(TempCase):
             out.write_bytes(b"x")
             raise SkillError("途中で止めた")
 
-        with mock.patch.object(build, "master", broken), self.assertRaisesRegex(SkillError, "途中で止めた"):
-            build.preview(self.project)
+        with mock.patch.object(preview, "master", broken), self.assertRaisesRegex(SkillError, "途中で止めた"):
+            preview.preview(self.project)
         self.assertEqual(file_sha256(self.project.folder / "preview.mp4"), before)
 
     def test_置き場所に指定された既存のフォルダーの権限を変えない(self):
@@ -627,7 +629,7 @@ class WorkflowTest(TempCase):
         self.ready()
         own = self.project.folder / "samples" / "own.mp4"
         own.write_bytes(b"x")
-        build.sample(self.project, [(1, 1)], length=5)
+        samples.sample(self.project, [(1, 1)], length=5)
         self.assertTrue(own.exists())
 
     def test_素材に合わない残す時間は_無視せずに止まる(self):
@@ -647,16 +649,16 @@ class WorkflowTest(TempCase):
 
     def test_見本の場所の案内は_実際の書き方と一致する(self):
         self.approve("brief", "plan")
-        build.preview(self.project)
+        preview.preview(self.project)
         self.approve("preview")
-        with mock.patch.object(build, "pick_samples", lambda *a, **k: []), self.assertRaises(SkillError) as caught:
-            build.sample(self.project)
+        with mock.patch.object(samples, "pick_samples", lambda *a, **k: []), self.assertRaises(SkillError) as caught:
+            samples.sample(self.project)
         example = str(caught.exception).split("--at ")[-1].rstrip(")")
         self.assertEqual(cli._places([example]), [(3, 750.0)])
 
     def test_途中で止まっても_終わった分から再開する(self):
         self.approve("brief", "plan")
-        real, calls = build.run, []
+        real, calls = preview.run, []
 
         def failing(cmd, **kw):
             if str(cmd[-1]).endswith(".mkv") and "/preview/" in str(cmd[-1]):
@@ -665,11 +667,11 @@ class WorkflowTest(TempCase):
                     raise SkillError("途中で止めた")
             return real(cmd, **kw)
 
-        with mock.patch.object(build, "run", failing), self.assertRaisesRegex(SkillError, "途中で止めた"):
-            build.preview(self.project)
+        with mock.patch.object(preview, "run", failing), self.assertRaisesRegex(SkillError, "途中で止めた"):
+            preview.preview(self.project)
         self.assertEqual(len(list((self.project.cache / "preview").iterdir())), 1)
-        with mock.patch.object(build, "run", failing):
-            build.preview(self.project)
+        with mock.patch.object(preview, "run", failing):
+            preview.preview(self.project)
         self.assertEqual(len(calls), 3)
 
     def test_成功と返っても_結果がおかしければ不合格にする(self):
@@ -700,22 +702,22 @@ class WorkflowTest(TempCase):
         raw, out = self.tmp / "raw.mkv", self.tmp / "out.mp4"
         ffmpeg("-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=10", "-f", "lavfi", "-i", "sine=f=440:d=10,volume='if(lt(mod(t,1),0.1),6,0.3)':eval=frame",
                "-c:v", "libx264", "-c:a", "pcm_s16le", raw)
-        build.master(raw, out, -14, ["-c:v", "copy"])
+        sound.master(raw, out, -14, ["-c:v", "copy"])
         self.assertAlmostEqual(music.loudness(out), -14, delta=1)
 
     def test_山が極端に鋭くても_目標の音量まで合わせ直す(self):
         # 0.4 秒ごとに 0.03 秒だけ、ほかより 20、26、32 dB 大きい音。多いものでは 10 回を超えて合わせ直す
         for peak in (10, 20, 40):
             with self.subTest(peak=peak):
-                sound = self.tmp / f"sharp{peak}.wav"
+                sharp = self.tmp / f"sharp{peak}.wav"
                 ffmpeg("-f", "lavfi", "-i", f"sine=f=300:r=48000:d=5,volume='if(lt(mod(t,0.4),0.03),{peak},1)*0.08':eval=frame:precision=double",
-                       "-ac", "2", "-c:a", "pcm_s16le", sound)
-                gain, measured = build.finishing(sound, -11.3)
+                       "-ac", "2", "-c:a", "pcm_s16le", sharp)
+                gain, measured = sound.finishing(sharp, -11.3)
                 self.assertAlmostEqual(measured, -11.3, delta=0.35)
-                self.assertAlmostEqual(music.loudness(sound, build._limited(gain)), measured, delta=0.01)
-                lift = build._lift(self.project, -11.3, [sound])
+                self.assertAlmostEqual(music.loudness(sharp, sound._limited(gain)), measured, delta=0.01)
+                lift = sound._lift(self.project, -11.3, [sharp])
                 joined = self.tmp / "lifted.wav"
-                analyze.dsp("lifted", {"wavs": [str(sound)], "lift": lift, "out": str(joined)}, timeout=60)
+                analyze.dsp("lifted", {"wavs": [str(sharp)], "lift": lift, "out": str(joined)}, timeout=60)
                 self.assertAlmostEqual(music.loudness(joined), -11.3, delta=0.35)
 
     def test_映像の無い出力を不合格にする(self):

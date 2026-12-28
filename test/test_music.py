@@ -78,7 +78,7 @@ class MusicTest(TempCase):
 
     def test_会話との音量の差が_指定どおりになる(self):
         """会話に見立てた音と曲を、別の高さの音にして、混ぜたあとで分けて測る。"""
-        from drs import build
+        from drs import sound
 
         folder = self.tmp / "bgm"
         folder.mkdir()
@@ -93,8 +93,8 @@ class MusicTest(TempCase):
                  "ambience_db": -90, "gate_db": 0, "denoise": 0, "mics": "auto", "target_lufs": -14}
         scenes = [{"id": i, "kind": kind, "speed": 1, "start": i * 10, "first": i * 300, "end": i * 300 + 300, "out": 300, "at": i * 300, "fps": "30/1", "file": source,
                    "params": {"audio": audio}} for i, kind in enumerate(("fast", "normal", "fast"))]
-        with mock.patch.object(build, "dsp", self.direct):
-            made = build.scene_tracks(project, scenes, {"s01": {"voice_file": str(self.tmp / "voice.npz")}})
+        with mock.patch.object(sound, "dsp", self.direct):
+            made = sound.scene_tracks(project, scenes, {"s01": {"voice_file": str(self.tmp / "voice.npz")}})
         self.assertEqual(made["music"]["songs"], ["a.wav"])
 
         def tone(path, freq):
@@ -109,7 +109,7 @@ class MusicTest(TempCase):
 
     def test_仕上げで会話の山が抑えられても_曲との差が保たれる(self):
         """会話のように山の鋭い音では、仕上げで音割れを防ぐ処理が、会話だけを小さくする。"""
-        from drs import build
+        from drs import sound, video
 
         folder = self.tmp / "bgm"
         folder.mkdir()
@@ -123,16 +123,16 @@ class MusicTest(TempCase):
                  "ambience_db": -90, "gate_db": 0, "denoise": 0, "mics": "auto", "target_lufs": -14}
         scenes = [{"id": i, "kind": kind, "speed": 1, "start": i * 10, "first": i * 300, "end": i * 300 + 300, "out": 300, "at": i * 300, "fps": "30/1", "file": source,
                    "params": {"audio": audio}} for i, kind in enumerate(("normal", "fast", "normal"))]
-        with mock.patch.object(build, "dsp", self.direct):
-            made = build.scene_tracks(project, scenes, {"s01": {"voice_file": "none"}})
+        with mock.patch.object(sound, "dsp", self.direct):
+            made = sound.scene_tracks(project, scenes, {"s01": {"voice_file": "none"}})
         parts = []
         for i, w in enumerate(made["wavs"]):
             parts.append(self.tmp / f"c{i}.wav")
             ffmpeg("-i", w, "-t", "10", parts[-1])
         whole, raw, out = self.tmp / "whole.wav", self.tmp / "raw.mkv", self.tmp / "out.mp4"
-        build._concat(parts, whole)
+        video.concat(parts, whole)
         ffmpeg("-f", "lavfi", "-i", "color=s=64x36:r=30:d=30", "-i", whole, "-c:v", "libx264", "-c:a", "pcm_s16le", raw)
-        build.master(raw, out, None, ["-c:v", "copy"])
+        sound.master(raw, out, None, ["-c:v", "copy"])
         at = lambda begin: music.loudness(out, f"atrim={begin}:{begin + 7},asetpts=PTS-STARTPTS,")
         self.assertGreater(made["balance"]["lift"], 3)
         self.assertAlmostEqual(at(11.5) - at(1.5), -10, delta=1.5)

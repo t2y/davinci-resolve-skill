@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, cli, environment, motion, video
+from drs import analyze, cli, environment, estimate, motion, video
 from drs.media import probe
 
 from .helpers import SCRIPTS, TOOL_PYTHON, TempCase, ffmpeg, make_video
@@ -157,7 +157,7 @@ class StabilizeTest(TempCase):
     def setUp(self):
         super().setUp()
         for target, name, value in ((environment, "venv_python", lambda: TOOL_PYTHON), (analyze, "require_python", lambda: TOOL_PYTHON),
-                                    (video, "gpu", lambda: False), (cli, "gpu", lambda: False)):
+                                    (video, "gpu", lambda: False), (estimate, "gpu", lambda: False)):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -287,7 +287,7 @@ class StabilizeTest(TempCase):
         for encode in [kinds[name]]:
             path = self.tmp / f"{name}.mov"
             ffmpeg("-i", base, "-an", *encode, path)
-            for module in (analyze, video, cli):
+            for module in (analyze, video, estimate):
                 patch = mock.patch.object(module, "gpu", lambda: real_gpu)
                 patch.start()
                 self.addCleanup(patch.stop)

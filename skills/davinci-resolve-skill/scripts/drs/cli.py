@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import math
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -10,8 +9,8 @@ from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import __version__, blur, build, environment, overlay, session, track
-from .analyze import analyze, gpu, load_signals, voice_only
+from . import __version__, blur, build, environment, estimate, overlay, preview, samples, scenes, session, sound, track
+from .analyze import analyze, load_signals, voice_only
 from .editplan import check_brief, find_source, highlights
 from .media import last_frame, probe, scan, scene_frames
 from .ops import REGISTRY
@@ -20,7 +19,7 @@ from .params import load_profile, parse_set, resolve_params
 from .project import STAGES, Project, need_space
 from .util import SkillError, cache_root, hms, info, parse_time, place, private_dir, read_json, run, write_json
 from .verify import verify
-from .video import MARGIN, measure_fix, motion_file, render_scene
+from .video import measure_fix, motion_file, render_scene
 
 
 def show(value) -> None:
@@ -141,7 +140,7 @@ def cmd_status(a):
 
 
 def cmd_preview(a):
-    show(build.preview(Project(a.work)))
+    show(preview.preview(Project(a.work)))
 
 
 def _places(items):
@@ -155,7 +154,7 @@ def _places(items):
 
 
 def cmd_sample(a):
-    show(build.sample(Project(a.work), _places(a.at), [parse_set(v.split(",")) for v in a.variant or []], a.length, a.speed))
+    show(samples.sample(Project(a.work), _places(a.at), [parse_set(v.split(",")) for v in a.variant or []], a.length, a.speed))
 
 
 def cmd_look(a):
@@ -180,7 +179,7 @@ def cmd_look(a):
         show(blur.look(None, scene, scene, t, a.count, a.every, out))
         return
     places = _places([a.at]) if a.at else [None]
-    show(build.look(Project(a.work), out, places[0], None if a.time is None else parse_time(a.time), a.count, a.every))
+    show(preview.look(Project(a.work), out, places[0], None if a.time is None else parse_time(a.time), a.count, a.every))
 
 
 def cmd_build(a):
@@ -207,38 +206,10 @@ def cmd_verify(a):
     show(verify(Path(a.file), a.seconds))
 
 
-MOVES = 1.1 / 30  # 1 コマの動きを測るのにかかる秒数。1 つの場面の中では、並べて測れない
 
 
-def single_seconds(op: str, source: dict, target: float, params: dict) -> float:
-    """単独の実行にかかる時間の見込み。動画を解析せずに、長さと fps、設定、GPU の有無から求める。"""
-    length = source["duration"]
-    if op == "audio":
-        # 全体を一度にメモリーへ読むので、長い動画は時間が短くても断る
-        return 10 + length / 6
-    if op == "condense":
-        return _condense_seconds(source, target, params)
-    fps = float(Fraction(source["fps"]))
-    moves, warp = length * fps * MOVES, build.job_seconds(length, length, True, True, True)
-    if op == "map":
-        return 20 + build.job_seconds(length, length, False, True, True)
-    if op == "stabilize":
-        return 10 + moves + warp
-    whole = {"first": 0, "end": math.ceil(length * fps), "speed": 1, "fps": source["fps"], "file": source, "params": params}
-    return 20 + blur.look_seconds(whole) + moves + warp
 
 
-def _condense_seconds(source: dict, target: float, params: dict) -> float:
-    """短縮にかかる時間の見込み。場面は解析するまで決まらないので、人を探す時間と動きの測定は、長くなる場合の値を使う。"""
-    length, out, fastest = source["duration"], min(target, source["duration"]), params["condense"]["max_speed"]
-    fps, used = float(Fraction(source["fps"])), min(length, target * fastest)
-    look = blur.most_looks(used, out, fps, params["blur"]) / blur.look_rate()
-    moves = 0
-    if params["stabilize"]["method"] != "off" or blur.wanted({"params": params}):
-        # 等速の場面が選ばれず、全体が 1 つの早送りになる場合。等速の幅だけを長くした設定では、全体が 1 つの等速になる場合の方が長いことがある
-        wide = lambda name, speed: (target + 2 * MARGIN * params["stabilize"][name]) * speed
-        moves = fps * MOVES * min(length, max(wide("fast_smooth_seconds", fastest), wide("smooth_seconds", 1)))
-    return 60 + look + moves + (length / 7 if gpu() else length) + build.job_seconds(length, out, True, True, True)
 
 
 # 変換せずに mp4 に入れられ、広く再生できる形式
@@ -269,10 +240,10 @@ def _single(a, op):
     if op == "blur" and "target" not in changes.get("blur", {}) and params["blur"]["target"] == "off":
         params["blur"]["target"] = "head"
     if op in ("audio", "condense"):
-        build.check_music([(kind, params["audio"]) for kind in (("normal",) if op == "audio" else ("normal", "fast"))])
+        sound.check_music([(kind, params["audio"]) for kind in (("normal",) if op == "audio" else ("normal", "fast"))])
     source, target = probe(Path(a.file).expanduser()), params["condense"]["target_seconds"]
-    seconds = single_seconds(op, source, target, params)
-    if seconds > build.SHORT_JOB:
+    seconds = estimate.single_seconds(op, source, target, params)
+    if seconds > estimate.SHORT_JOB:
         raise SkillError(f"{hms(source['duration'])} の動画なので、{hms(seconds)} かかる見込みです。"
                          "`resolve-skill new` から始めて、段階ごとに確かめながら作ってください")
     if op == "audio" and source["codec"] not in COPYABLE_VIDEO:
@@ -310,12 +281,12 @@ def cmd_audio(a):
         fps = source["fps"]
         n = scene_frames({"start": 0, "end": source["duration"], "speed": 1}, fps, fps)["out"]
         scene = {"id": 1, "kind": "normal", "start": 0, "end": n, "out": n, "at": 0, "fps": fps, "file": source, "params": params}
-        tracks = build.scene_tracks(project, [scene], load_signals(project))
+        tracks = sound.scene_tracks(project, [scene], load_signals(project))
         [wav], events, audible = tracks["wavs"], tracks["events"], tracks["audible"]
         joined, ready = project.cache / "single.mkv", project.cache / "single.mp4"
         run(["ffmpeg", "-v", "error", "-y", "-i", source["path"], "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
                    "-t", f"{source['duration']:.6f}", joined], timeout=1800)
-        build.master(joined, ready, None, ["-c:v", "copy"])
+        sound.master(joined, ready, None, ["-c:v", "copy"])
         checked = verify(ready, source["duration"], clean=True, sound=audible, track=True)
         place(ready, out)
         _deliver(job, "audio", checked, shown={"music": tracks["music"], "other_voices": events})
@@ -331,7 +302,7 @@ def cmd_stabilize(a):
         if not fix:
             raise SkillError(f"揺れが小さいので、補正しませんでした。それでも補正するなら --set from_shake=0 を付けてください (今は {params['stabilize']['from_shake']:g})")
         checked = _picture(project, scene, out, fix=fix)
-        [stable] = build.stable_table([scene], [fix])
+        [stable] = scenes.stable_table([scene], [fix])
         _deliver(job, "stabilize", checked, {"stabilized": stable})
 
 
@@ -367,7 +338,7 @@ def cmd_map(a):
         size = {k: scene["file"][k] // 2 * 2 for k in ("width", "height")}
         made = overlay.card(project, scene, route, shown[1], size, scene["file"]["path"])
         checked = _picture(project, scene, out, card=made)
-        _deliver(job, "map", checked, {"map": build.map_table([scene], [made])})
+        _deliver(job, "map", checked, {"map": scenes.map_table([scene], [made])})
 
 
 def _whole(project, params):
