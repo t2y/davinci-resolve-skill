@@ -431,8 +431,10 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
             # もう一度大きくすると、曲や環境音だけが大きくなり、本番とのつり合いが変わる
             run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-map", "0", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", out], timeout=300)
         else:
-            # 処理の前の音は小さいことが多いので、聞き比べられるように、処理の後と同じ音量にそろえる
-            master(raw, out, params["audio"]["target_lufs"], ["-c:v", "copy"])
+            # 音量が違うと、大きい方が良く聞こえて判断を誤るので、同じ所の処理の後の音量にそろえる
+            [after] = scene_tracks(project, [{**clip, "params": now}], signals, balance)["wavs"]
+            level = music.loudness(after)
+            master(raw, out, level if math.isfinite(level) else params["audio"]["target_lufs"], ["-c:v", "copy"])
         raw.unlink()
         made[-1] |= verify(out, seconds, sound=False)
 

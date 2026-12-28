@@ -227,6 +227,25 @@ class WorkflowTest(TempCase):
         with self.assertRaisesRegex(SkillError, "下見で確かめて"):
             build.sample(self.project, [(1, 0)], [{"audio": {"target_lufs": -20}}], length=5)
 
+    def test_見本の処理前と処理後は_同じ音量で聞き比べられる(self):
+        """2 つの場面の音の大きさが違うと、処理後の見本は、全体の目標からずれた音量になる。"""
+        talk = self.tmp / "talk.mp4"
+        ffmpeg("-i", self.video, "-f", "lavfi", "-i", "sine=f=300:d=12,volume='if(lt(t,6),0.25,1)':eval=frame", "-map", "0:v", "-map", "1:a",
+               "-c:v", "copy", "-c:a", "aac", "-ac", "2", talk)
+        self.project = Project(self.tmp / "work4")
+        self.project.create([talk], "default")
+        self.fake_analysis()
+        self.set_brief(10)
+        write_json(self.project.folder / "edit.json", {"title": "試し", "params": {"condense": {"target_seconds": 10}, "audio": {"normal": "original"}}, "scenes": [
+            {"id": 1, "source": "s01", "start": 0, "end": 5, "kind": "normal"}, {"id": 2, "source": "s01", "start": 7, "end": 12, "kind": "normal"}]})
+        self.approve("brief", "plan")
+        build.preview(self.project)
+        self.approve("preview")
+        made = {(m["scene"], m["case"]): music.loudness(m["file"]) for m in build.sample(self.project, [(1, 0), (2, 7)], length=5)["samples"]}
+        self.assertLess(made[1, "after"], -20)  # 目標の -14 とは大きく違う
+        for scene in (1, 2):
+            self.assertAlmostEqual(made[scene, "before"], made[scene, "after"], delta=0.7)
+
     def test_単独のaudioでも_曲の指定の誤りを始める前に知らせる(self):
         with mock.patch.object(cli.Project, "create", side_effect=AssertionError("始めた")):
             self.assertEqual(self.single("audio", "--set", "normal=music"), 1)
