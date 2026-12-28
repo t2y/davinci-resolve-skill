@@ -1,5 +1,7 @@
 """要望書と構成案の形式を検査する。"""
 
+import math
+
 from .ops import REGISTRY
 from .ops.condense import fill_speeds
 from .params import load_profile, resolve_params
@@ -26,7 +28,7 @@ def check_brief(brief: dict) -> dict:
     if missing:
         raise SkillError("要望書に決まっていない項目があります: " + "、".join(missing))
     seconds = brief["target_seconds"]
-    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds <= 0:
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 < seconds < math.inf:
         raise SkillError("target_seconds は 0 より大きい秒数にしてください")
     return brief
 
@@ -71,6 +73,11 @@ def check_plan(plan: dict, sources: list) -> dict:
         if speed != "auto" and (isinstance(speed, bool) or not isinstance(speed, (int, float)) or not 1 <= speed <= 100):
             raise SkillError(f"{where}の speed は 1 から 100 か auto です: {speed!r}")
         params = resolve_params(REGISTRY, *layers, raw.get("params") or {})
+        for name in ("mute", "restore"):
+            for a, b in ((raw.get("params") or {}).get("audio") or {}).get(name, []):
+                # 外れた指定を黙って無視すると、消したつもりの声が残る
+                if parse_time(b) <= start or parse_time(a) >= end:
+                    raise SkillError(f"{where}の audio.{name} の {a} から {b} は、場面の外です。素材の中の時刻で指定してください")
         scenes.append({"id": sid, "source": raw["source"], "start": start, "end": min(end, limit), "kind": kind,
                        "speed": speed, "params": params, "reason": raw.get("reason", "")})
     fill_speeds(scenes, base["condense"]["target_seconds"], base["condense"]["max_speed"])

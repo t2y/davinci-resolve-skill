@@ -20,6 +20,7 @@ class ParamsTest(TempCase):
             "知らない機能": {"nothing": {}},
             "知らないパラメーター": {"audio": {"nothing": 1}},
             "範囲外": {"audio": {"gate_db": 99}},
+            "数でない値": {"audio": {"gate_db": float("nan")}},
             "型違い": {"audio": {"gate_db": "20"}},
             "真偽値を数値に使う": {"audio": {"gate_db": True}},
             "選択肢に無い": {"audio": {"normal": "loud"}},

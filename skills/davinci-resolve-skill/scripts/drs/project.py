@@ -31,10 +31,9 @@ class Project:
     def create(self, paths, profile: str) -> dict:
         if (self.folder / "project.json").exists():
             raise SkillError(f"{self.folder} には、もう project.json があります。別のフォルダーを指定してください")
+        if self.folder.exists() and (not self.folder.is_dir() or any(self.folder.iterdir())):
+            raise SkillError(f"{self.folder} は空ではありません。中のファイルを置き換えないように、新しいフォルダーを指定してください")
         found = scan(paths)
-        inside = [s["path"] for s in found["sources"] if Path(s["path"]).is_relative_to(self.folder)]
-        if inside:
-            raise SkillError("作業フォルダーは、素材のフォルダーとは別の場所にしてください")
         data = {"tool": __version__, "profile": profile, **found}
         private_dir(self.folder)
         write_json(self.folder / "project.json", data)

@@ -9,7 +9,7 @@ from pathlib import Path
 from . import session
 from .analyze import dsp, font, gpu, load_signals, proxy_height
 from .media import check_unchanged, fingerprint, probe, scene_frames
-from .project import Project, need_space
+from .project import RECORDS, Project, need_space
 from .util import SkillError, digest, hms, info, place, private_dir, read_json, run, write_json
 from .verify import verify
 
@@ -202,22 +202,33 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
     plan, signals = project.plan(), load_signals(project)
     scenes = {s["id"]: s for s in _prepare(project, plan)}
     folder, made = private_dir(project.folder / "samples"), []
-    for old in folder.glob("*.mp4"):
-        old.unlink()
     places = at or pick_samples(list(scenes.values()), signals, length=length)
     if not places:
         raise SkillError("見本に向く場面を選べません。`--at 場面の番号@素材の中の時刻` で指定してください (例: --at 3@0:12:30)")
-    size = len(places) * (2 + len(variants or [])) * max(1, len(speeds or [])) * length * 45e6 / 8
-    need_space(folder, size)
-    need_space(project.cache, size)
+    for speed in speeds or []:
+        if not 1 <= speed <= 100:
+            raise SkillError(f"見本の速さは 1 から 100 の倍率で指定してください: {speed:g}")
     for sid, t in places:
         if sid not in scenes:
             raise SkillError(f"場面 {sid} がありません")
         s = scenes[sid]
+        if not s["start"] <= t < s["end"] / float(Fraction(s["file"]["fps"])):
+            raise SkillError(f"{hms(t)} は場面 {sid} の外です。素材の中の時刻で指定してください")
+        if speeds and s["kind"] != "fast":
+            raise SkillError(f"場面 {sid} は早送りの場面ではないので、速さを変えた見本は作れません")
+    for change in variants or []:
+        resolve_params(REGISTRY, change)
+    size = len(places) * (2 + len(variants or [])) * max(1, len(speeds or [])) * length * 45e6 / 8
+    need_space(folder, size)
+    need_space(project.cache, size)
+    # 指定の誤りが無いと分かってから、前に自分が作った見本だけを消す
+    previous = project.cache / RECORDS["sample"]
+    for old in read_json(previous)["samples"] if previous.is_file() else []:
+        Path(old["file"]).unlink(missing_ok=True)
+    for sid, t in places:
+        s = scenes[sid]
         src, fps = s["file"], Fraction(s["fps"])
         end = s["end"] / float(Fraction(src["fps"]))
-        if not s["start"] <= t < end:
-            raise SkillError(f"{hms(t)} は場面 {sid} の外です")
         if s["kind"] == "fast":
             made += _fast_samples(project, s, t, signals, variants, length, speeds, folder)
             continue

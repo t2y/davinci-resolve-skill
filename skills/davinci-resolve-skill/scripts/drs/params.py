@@ -1,6 +1,7 @@
 """機能の宣言と、パラメーターの優先順。動画の種別による違いは、ここへ渡す値だけで表す。"""
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,7 +28,7 @@ class Param:
             kinds = (int,) if self.type == "integer" else (int, float)
             if isinstance(value, bool) or not isinstance(value, kinds):
                 raise SkillError(f"{name} は{'整数' if self.type == 'integer' else '数値'}で指定してください: {value!r}")
-            if (self.min is not None and value < self.min) or (self.max is not None and value > self.max):
+            if not math.isfinite(value) or (self.min is not None and value < self.min) or (self.max is not None and value > self.max):
                 raise SkillError(f"{name} は {self.min} から {self.max} の範囲で指定してください: {value!r}")
             return value
         if self.type == "choice":

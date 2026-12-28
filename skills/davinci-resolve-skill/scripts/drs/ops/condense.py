@@ -141,26 +141,33 @@ def _with_pieces(blocks: list, chosen: set, signals: dict, room: float, piece: f
         else:
             order.append([b["source"], b["start"], b["end"]])
             spans.append(order[-1])
-    piece, picked, left = max(1, int(piece)), {id(s): 0 for s in spans}, room
+    piece, left = max(1, int(min(piece, room))), int(room)
+    count, total = [0] * len(spans), [0] * len(spans)  # つなぎごとの区間の数と、合計の秒数
+    size = [s[2] - s[1] for s in spans]
     while True:
         # まだ割り当ての少ないつなぎから順に、1 つずつ増やす
-        able = [s for s in spans if (picked[id(s)] + 1) * piece <= s[2] - s[1] or picked[id(s)] == 0]
-        able = [s for s in able if min(piece, s[2] - s[1]) <= left]
+        able = [i for i in range(len(spans)) if min(piece, size[i]) <= left and (not count[i] or (count[i] + 1) * piece <= size[i])]
         if not able:
             break
-        best = max(able, key=lambda s: (s[2] - s[1]) / (picked[id(s)] + 1))
-        picked[id(best)] += 1
-        left -= min(piece, best[2] - best[1])
+        i = max(able, key=lambda i: size[i] / (count[i] + 1))
+        add = min(piece, size[i])
+        count[i], total[i], left = count[i] + 1, total[i] + add, left - add
+    # 区切りよく収まらずに余った分は、選んだ区間を延ばし、それでも余れば短い区間を足す。余らせると、目標より短くなる
+    for i in sorted(range(len(spans)), key=lambda i: (not count[i], total[i] - size[i])):
+        add = min(left, size[i] - total[i])
+        if add > 0:
+            count[i], total[i], left = max(1, count[i]), total[i] + add, left - add
+    picked = {id(s): (count[i], total[i]) for i, s in enumerate(spans)}
     scenes = []
     for item in order:
         if not isinstance(item, list):
             scenes.append(_normal(item))
             continue
         source, start, end = item
-        change = signals[source]["change"]
-        for k in range(picked[id(item)]):
-            low, high = start + (end - start) * k // picked[id(item)], start + (end - start) * (k + 1) // picked[id(item)]
-            length = min(piece, high - low)
+        change, (n, seconds) = signals[source]["change"], picked[id(item)]
+        for k in range(n):
+            low, high = start + (end - start) * k // n, start + (end - start) * (k + 1) // n
+            length = seconds * (k + 1) // n - seconds * k // n
             at = max(range(low, high - length + 1), key=lambda t: sum(change[t:t + length]))
             scenes.append(_fast(source, at, at + length, "つなぎ (前後を切った)"))
     return scenes
@@ -209,10 +216,12 @@ def suggest(signals: list, p: dict, overrides: dict | None = None) -> list:
             if b["keep"] or (length >= min(p["min_scene"], quota / 2) and used + length <= quota):
                 chosen.add(id(b))
                 used += length
-        if used >= target:
+        if used > target:
             raise SkillError(f"必ず残す場面だけで {used:.0f} 秒あり、目標の {target:.0f} 秒を超えています")
         room = (target - used) * p["max_speed"]
         rest = [b for b in alive if id(b) not in chosen]
+        if room < 1:
+            return _number([_normal(b) for b in blocks if id(b) in chosen])
         if sum(b["end"] - b["start"] for b in rest) > room:
             return _number(_with_pieces(blocks, chosen, {s["source"]: s for s in signals}, room, p["fast_piece"] * p["max_speed"]))
     scenes = []

@@ -1,3 +1,5 @@
+import random
+
 from drs import media
 from drs.editplan import check_plan
 from drs.ops import REGISTRY
@@ -75,10 +77,34 @@ class CondenseTest(TempCase):
         fast = [s for s in scenes if s["kind"] == "fast"]
         speed = fill_speeds(scenes, 300, 4)
         self.assertGreater(speed, 3)
-        self.assertTrue(all(s["end"] - s["start"] <= 24 for s in fast))
+        self.assertTrue(all(s["end"] - s["start"] <= 30 for s in fast))
         self.assertEqual(scenes, sorted(scenes, key=lambda s: s["start"]))
         for third in range(3):
             self.assertTrue(any(third * 1000 <= s["start"] < (third + 1) * 1000 for s in fast), third)
+
+    def test_どの指定の組み合わせでも_目標の長さになる(self):
+        rng = random.Random(1)
+        for i in range(400):
+            sources = [signal(f"s{k}", n=rng.choice((200, 600, 1500))) for k in range(rng.choice((1, 1, 3)))]
+            for sig in sources:
+                for key, top in (("voice", 1), ("motion", 40), ("change", 1)):
+                    sig[key] = [rng.random() * top for _ in sig[key]]
+            values = {"target_seconds": rng.choice((30, 60, 120, 190)), "normal_ratio": rng.choice((0.05, 0.3, 0.6, 0.85, 0.9, 0.95, 1)),
+                      "max_speed": rng.choice((1.5, 2, 4, 8, 16)), "fast_piece": rng.choice((2, 5, 8, 30)), "min_scene": rng.choice((1, 5, 12, 40))}
+            with self.subTest(i=i, sources=[s["duration"] for s in sources], **values):
+                scenes = suggest(sources, condense(**values))
+                fill_speeds(scenes, values["target_seconds"], values["max_speed"])
+                total = sum((s["end"] - s["start"]) / s["speed"] for s in scenes)
+                self.assertLessEqual(abs(total - values["target_seconds"]), 1)
+                self.assertTrue(all(1 <= s["speed"] <= values["max_speed"] + 0.001 and s["start"] < s["end"] for s in scenes))
+                for a, b in zip(scenes, scenes[1:]):
+                    self.assertTrue(a["source"] != b["source"] or a["end"] <= b["start"], (a, b))
+
+    def test_必ず残す所が目標を超えるときだけ_超えたと知らせる(self):
+        p = condense(target_seconds=60, normal_ratio=1)
+        suggest([signal()], p, {"s01": {"keep": [[0, 60]]}})
+        with self.assertRaisesRegex(SkillError, "目標の 60 秒を超えています"):
+            suggest([signal()], p, {"s01": {"keep": [[0, 90]]}})
 
     def test_指定した時間を残し_除く(self):
         scenes = suggest([signal()], condense(target_seconds=120), {"s01": {"keep": [[100, 120]], "skip": [[300, 400]]}})
@@ -128,6 +154,7 @@ class PlanTest(TempCase):
         cases = {
             "逆順": [{**ok, "start": 20}], "素材の外": [{**ok, "end": 9999}], "素材が無い": [{**ok, "source": "s99"}],
             "番号の重なり": [ok, ok], "知らない項目": [{**ok, "colour": 1}], "等速なのに速い": [{**ok, "speed": 4}],
+            "場面の外の mute": [{**ok, "params": {"audio": {"mute": [[50, 60]]}}}], "数でない時刻": [{**ok, "end": float("nan")}],
             "速さが 0": [{**ok, "kind": "fast", "speed": 0}], "場面が無い": [],
         }
         for name, scenes in cases.items():

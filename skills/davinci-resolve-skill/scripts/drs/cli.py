@@ -58,6 +58,12 @@ def cmd_analyze(a):
     show(analyze(Project(a.work)))
 
 
+def _inside(name, ranges, duration):
+    for a, b in ranges:
+        if a >= b or b > duration + 0.5:
+            raise SkillError(f"{name} の {hms(a)} から {hms(b)} は、素材の長さ {hms(duration)} に合いません")
+
+
 def _suggest(project, changes, overrides):
     profile = project.data["profile"]
     params = {"condense": {"target_seconds": project.brief()["target_seconds"]}}
@@ -68,6 +74,8 @@ def _suggest(project, changes, overrides):
     if chosen and len(project.sources()) > 1:
         raise SkillError("素材が複数あるときは、condense.keep と condense.skip の代わりに --keep と --skip で素材ごとに指定してください")
     if chosen:
+        for kind, ranges in chosen.items():
+            _inside(f"condense.{kind}", ranges, project.sources()[0]["duration"])
         merged = {k: chosen.get(k, []) + overrides.get("s01", {}).get(k, []) for k in ("keep", "skip")}
         overrides = {**overrides, "s01": merged}
     scenes = suggest([load_signals(project)[s["id"]] for s in project.sources()], resolved["condense"], overrides)
@@ -88,14 +96,20 @@ def cmd_suggest(a):
             if not dash or source not in {s["id"] for s in project.sources()}:
                 raise SkillError(f"--{kind} は s01=0:10:00-0:12:30 の形で指定してください: {item}")
             overrides.setdefault(source, {}).setdefault(kind, []).append([parse_time(start), parse_time(end)])
+    for s in project.sources():
+        for kind, ranges in overrides.get(s["id"], {}).items():
+            _inside(f"--{kind}", ranges, s["duration"])
     write_json(path, _suggest(project, parse_set(a.set), overrides))
     show(_table(project))
 
 
 def _table(project):
     plan, files = project.plan(), {s["id"]: Path(s["path"]).name for s in project.sources()}
+    target = plan["params"]["condense"]["target_seconds"]
+    if abs(plan["seconds"] - target) > max(1, target * 0.03):
+        info(f"注意: 全体の長さは {hms(plan['seconds'])} で、目標の {hms(target)} と違います")
     normal = sum(s["end"] - s["start"] for s in plan["scenes"] if s["kind"] == "normal")
-    return {"title": plan["title"], "length": hms(plan["seconds"]), "normal": hms(normal), "fast": hms(plan["seconds"] - normal),
+    return {"title": plan["title"], "length": hms(plan["seconds"]), "target": hms(target), "normal": hms(normal), "fast": hms(plan["seconds"] - normal),
             "scenes": [{"id": s["id"], "source": s["source"], "file": files[s["source"]], "from": hms(s["start"]), "to": hms(s["end"]),
                         "kind": s["kind"], "speed": s["speed"], "length": hms((s["end"] - s["start"]) / s["speed"]), "reason": s["reason"]}
                        for s in plan["scenes"]]}

@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
@@ -215,6 +216,46 @@ class WorkflowTest(TempCase):
         self.assertAlmostEqual(made[0]["seconds"], 4.57, delta=0.1)
         self.assertAlmostEqual(made[2]["seconds"], 2.23, delta=0.1)
 
+    def test_見本の指定の誤りでは_前の見本を消さない(self):
+        self.ready()
+        before = sorted((self.project.folder / "samples").iterdir())
+        self.assertTrue(before)
+        cases = {"速さが 0": ([(2, 6)], [0]), "速さが上限を超える": ([(2, 6)], [101]), "速さが数でない": ([(2, 6)], [float("nan")]),
+                 "場面が無い": ([(9, 1)], None), "場面の外": ([(1, 9)], None), "等速の場面の速さ": ([(1, 1)], [4])}
+        for name, (at, speeds) in cases.items():
+            with self.subTest(name), self.assertRaises(SkillError):
+                build.sample(self.project, at, length=5, speeds=speeds)
+        with self.assertRaises(SkillError):
+            build.sample(self.project, [(1, 0)], [{"audio": {"nothing": 1}}], length=5)
+        self.assertEqual(sorted((self.project.folder / "samples").iterdir()), before)
+
+    def test_利用者のファイルを消さず_置き換えない(self):
+        mine = self.tmp / "mine"
+        (mine / "samples").mkdir(parents=True)
+        (mine / "samples" / "own.mp4").write_bytes(b"x")
+        with self.assertRaisesRegex(SkillError, "空ではありません"):
+            Project(mine).create([self.tmp / "src"], "default")
+        self.ready()
+        own = self.project.folder / "samples" / "own.mp4"
+        own.write_bytes(b"x")
+        build.sample(self.project, [(1, 1)], length=5)
+        self.assertTrue(own.exists())
+
+    def test_素材に合わない残す時間は_無視せずに止まる(self):
+        self.approve("brief")
+        for span in ("0:10:00-0:12:00", "0:00:05-0:00:03"):
+            self.assertEqual(cli.main(["suggest", "-w", str(self.project.folder), "--overwrite", "--keep", f"s01={span}"]), 1)
+
+    def test_中間ファイルの置き場所は_途中も本人だけが読める(self):
+        old = os.umask(0o002)
+        self.addCleanup(os.umask, old)
+        project = Project(self.tmp / "other")
+        project.create([self.tmp / "src"], "default")
+        project.mark("a.json", {})
+        private_dir(project.cache / "x" / "y")
+        for path in (project.cache, project.cache.parent, project.cache / "x", project.cache / "x" / "y"):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700, path)
+
     def test_見本の場所の案内は_実際の書き方と一致する(self):
         self.approve("brief", "plan")
         build.preview(self.project)
@@ -290,7 +331,7 @@ class WorkflowTest(TempCase):
         self.assertFalse(any(s["end"] > 9 for s in got["scenes"]))
 
     def test_素材のフォルダーには書かない(self):
-        with self.assertRaisesRegex(SkillError, "別の場所"):
+        with self.assertRaisesRegex(SkillError, "空ではありません"):
             Project(self.tmp / "src").create([self.tmp / "src"], "default")
 
 

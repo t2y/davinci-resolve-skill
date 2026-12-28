@@ -47,6 +47,7 @@ metadata:
 各段階で何を示し、何を尋ねるかは [references/workflow.md](references/workflow.md) にある。
 
 1. **始める**：`resolve-skill new -w <作業フォルダー> <動画やフォルダー> --profile <名前>`
+   作業フォルダーには、まだ無い名前か、空のフォルダーを指定する。
    動画の性質に合うプロファイルを選ぶ。会話の入る登山の動画なら `hiking`、迷えば `default` とする。
    重複、続きのファイル、fps の混在が出たら、利用者に伝える。
 2. **解析**：`resolve-skill analyze -w <作業フォルダー>`

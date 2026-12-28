@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -28,10 +29,23 @@ def private_dir(path: Path) -> Path:
 
     既にあるフォルダーは利用者が共有していることがあるので、権限を変えない。
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_relative_to(cache_root()):
+        _own_cache(path.parent)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
     # 並んで動く処理が同じフォルダーを作ることがある
     path.mkdir(mode=0o700, exist_ok=True)
     return path
+
+
+def _own_cache(path: Path) -> None:
+    """中間ファイルの置き場所は、この skill のものなので、途中のフォルダーも本人だけが読めるようにする。"""
+    root = cache_root()
+    root.parent.mkdir(parents=True, exist_ok=True)
+    for folder in [*reversed([p for p in path.parents if p.is_relative_to(root)]), path]:
+        if folder.is_relative_to(root):
+            folder.mkdir(mode=0o700, exist_ok=True)
+            folder.chmod(0o700)
 
 
 def place(source: Path, out: Path) -> None:
@@ -94,7 +108,10 @@ def read_json(path: Path):
 
 def write_json(path: Path, value) -> None:
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_relative_to(cache_root()):
+        _own_cache(path.parent)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
@@ -109,13 +126,11 @@ def parse_time(value) -> float:
     """秒の数値か、`1:02:03.5` の形の時刻を秒にする。"""
     if isinstance(value, bool):
         raise SkillError(f"時刻を読めません: {value!r}")
-    if isinstance(value, (int, float)):
-        return float(value)
     try:
         parts = [float(p) for p in str(value).split(":")]
     except ValueError as e:
         raise SkillError(f"時刻を読めません: {value!r}") from e
-    if not 1 <= len(parts) <= 3 or any(p < 0 for p in parts):
+    if not 1 <= len(parts) <= 3 or any(p < 0 or not math.isfinite(p) for p in parts):
         raise SkillError(f"時刻を読めません: {value!r}")
     total = 0.0
     for p in parts:
