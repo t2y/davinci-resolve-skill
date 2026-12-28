@@ -84,6 +84,22 @@ class DspTest(TempCase):
         at, _, _ = self.isolated(self.make()[1], extra={"start": begin, "seconds": seconds, "samples": int(seconds * dsp.RATE), "offset": int((1 + begin) * dsp.RATE)})
         self.assertLess(abs(at(0.1, 0.7) - at(2.9, 3.5)), 2)
 
+    def test_普通のステレオ録音では_声を分離しても左右の差が変わらない(self):
+        path, stereo = self.make(separate=False)
+        for quiet in (0, 6, 12):
+            with self.subTest(quiet):
+                tilted = stereo * [1, 10 ** (-quiet / 20)]
+                for name, lead in (("in", 0), ("clean", dsp.RATE)):
+                    dsp.write_wav(self.tmp / f"{name}.wav", np.pad(tilted, ((lead, 0), (0, 0))))
+                data = dict(np.load(self.tmp / "v.npz"))
+                data["level"] = np.repeat(dsp.loudness_of(np.repeat(tilted.mean(1, keepdims=True), 2, 1), data["prob"].shape[1])[:1], 2, 0)
+                np.savez(self.tmp / "v.npz", **data)
+                plain, _, _ = self.render(path)
+                done, _, _ = self.render(path, extra={"isolated": str(self.tmp / "clean.wav"), "offset": dsp.RATE})
+                for a, b in ((3, 7), (11, 15)):
+                    self.assertAlmostEqual(done(a, b, 0) - done(a, b, 1), quiet, delta=0.3)
+                    self.assertAlmostEqual(done(a, b), plain(a, b), delta=0.3)
+
     def test_残すと指定した時間には_分離する前の音が残る(self):
         _, stereo = self.make()
         at, _, _ = self.isolated(stereo, gate_db=0, level_voices=False, restore=[[18, 22]])

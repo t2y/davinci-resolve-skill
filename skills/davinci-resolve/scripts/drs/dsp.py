@@ -238,7 +238,8 @@ def render(job):
             keep = to_samples(np.where(restore, 0.0, -80.0), len(raw))[:, None]
             raw = raw * keep + wav_slice(job["isolated"], job["offset"], len(raw)) * (1 - keep)
             # 声の下がり方は話者によって違うので、元の大きさで合わせると、2 人の声がそろわない
-            heard = loudness_of(raw, n)
+            # 左右を別々に測ると、普通のステレオ録音で、声の左右の位置が変わってしまう
+            heard = loudness_of(np.repeat(raw.mean(1, keepdims=True), 2, 1) if str(data["mode"]) == "shared" else raw, n)
         other = np.zeros(n, bool)
         if mode == "separate":
             own, other = split_speakers(prob, level)
