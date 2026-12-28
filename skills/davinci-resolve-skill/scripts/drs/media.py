@@ -3,13 +3,17 @@
 import json
 import math
 import re
+import shlex
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 
 from .util import SkillError, run
 
-VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".mts", ".m4v"}
+# フォルダーから探す名前。扱えない入れ物も、見落とさずに知らせるために含める
+VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".mts", ".m2ts", ".ts", ".avi", ".mpg", ".wmv"}
+CONTAINERS = {"mov", "mp4", "matroska"}
+REPACK = "ffmpeg -fflags +genpts -i {source} -map 0:v:0 -map 0:a? -c copy {target}"
 
 
 def _packets(path: Path, stream: int, interval: str | None) -> list:
@@ -29,7 +33,7 @@ def _packets(path: Path, stream: int, interval: str | None) -> list:
 def _length(path: Path, stream: dict, container: dict) -> float | None:
     """流れの実際の長さ。
 
-    MKV は流れごとの長さを持たず、MTS の値は推定なので、始まりと終わりの近くの時刻から求める。
+    MKV は流れごとの長さを持たないので、始まりと終わりの近くの時刻から求める。
     """
     if {"mov", "mp4"} & set(container["format_name"].split(",")) and stream.get("duration"):
         return float(stream["duration"])
@@ -50,6 +54,10 @@ def probe(path: Path) -> dict:
         raise SkillError(f"{path} がありません")
     raw = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path], capture=True, timeout=60).stdout
     data = json.loads(raw)
+    if not CONTAINERS & set(data["format"]["format_name"].split(",")):
+        # MTS などは、読み方によって時刻の始まりが変わり、音と映像がずれる
+        command = REPACK.format(source=shlex.quote(str(path)), target=shlex.quote(path.with_suffix(".mkv").name))
+        raise SkillError(f"{path} の形式 ({data['format']['format_name']}) は、そのままでは扱えません。画質を変えずに MKV に入れ替えてください: {command}")
     videos = [s for s in data["streams"] if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")]
     audios = [s for s in data["streams"] if s["codec_type"] == "audio"]
     if not videos:

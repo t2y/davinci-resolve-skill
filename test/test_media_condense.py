@@ -1,7 +1,9 @@
 import random
+import subprocess
 from unittest import mock
 
-from drs import media
+import numpy as np
+from drs import dsp, media
 from drs.editplan import check_plan
 from drs.ops import REGISTRY
 from drs.ops.condense import _with_pieces, fill_speeds, suggest
@@ -51,7 +53,7 @@ class MediaTest(TempCase):
 
 
     def test_入れ物によらず_映像と音声の長さを測る(self):
-        for kind in ("mp4", "mkv", "mts"):
+        for kind in ("mp4", "mov", "mkv"):
             for sound in (1.0, 13.5, 16.0):
                 with self.subTest(kind=kind, sound=sound):
                     path = self.tmp / f"{sound}.{kind}"
@@ -61,6 +63,23 @@ class MediaTest(TempCase):
                     self.assertAlmostEqual(got["duration"], 14, delta=0.02)
                     self.assertAlmostEqual(got["audio"]["duration"], sound, delta=0.06)
                     self.assertEqual(media.last_frame(got), 420)
+
+    def test_MTSは_案内したコマンドで入れ替えると_音がずれずに使える(self):
+        for sound in ("aac", "ac3"):
+            with self.subTest(sound):
+                source = self.tmp / f"my clip {sound}.mts"
+                # 音声は 1 秒遅れて始まり、映像の 5 秒の所で大きな音が鳴る
+                ffmpeg("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=8", "-itsoffset", "1", "-f", "lavfi", "-i",
+                       "sine=f=800:d=7,volume='if(between(t,4,4.3),1,0.0005)':eval=frame", "-c:v", "libx264", "-bf", "2", "-c:a", sound, source)
+                with self.assertRaisesRegex(SkillError, "入れ替えてください") as caught:
+                    media.scan([self.tmp / source.name])
+                command = str(caught.exception).split("入れ替えてください: ")[1]
+                subprocess.run(command, shell=True, check=True, cwd=self.tmp, capture_output=True)
+                made = source.with_suffix(".mkv")
+                self.assertAlmostEqual(media.probe(made)["duration"], 8, delta=0.05)
+                for start in (0, 0.5, 3):
+                    loud = np.abs(dsp.read_audio(made, 16000, 1, start)[:, 0]) > 0.1
+                    self.assertAlmostEqual(start + np.flatnonzero(loud)[0] / 16000, 5, delta=0.05)
 
     def test_映像が遅れて始まる動画は_直し方を示して止まる(self):
         late, plain = self.tmp / "late.mkv", make_video(self.tmp / "p.mp4", 2, "30")

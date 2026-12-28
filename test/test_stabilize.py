@@ -164,7 +164,7 @@ class StabilizeTest(TempCase):
 
     def test_音声の長さが映像と違う動画も_そのまま補正できる(self):
         shaky = self.shaky()
-        for seconds, kind in [(s, k) for s in (3.4, 4.13, 5.0) for k in ("mp4", "mkv", "mts")]:
+        for seconds, kind in [(s, k) for s in (3.4, 4.13, 5.0) for k in ("mp4", "mkv")]:
             with self.subTest(seconds=seconds, kind=kind):
                 source, out = self.tmp / f"a{seconds}.{kind}", self.tmp / f"b{seconds}{kind}.mp4"
                 ffmpeg("-i", shaky, "-f", "lavfi", "-i", f"sine=d={seconds}", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", source)
@@ -172,6 +172,18 @@ class StabilizeTest(TempCase):
                     self.assertEqual(cli.main(["stabilize", str(source), "-o", str(out)]), 0)
                 self.assertAlmostEqual(probe(out)["audio"]["duration"], seconds, delta=0.08)
                 self.assertAlmostEqual(probe(out)["duration"], 4, delta=0.04)
+
+    def test_音声が遅れて始まる動画でも_遅れを残す(self):
+        shaky = self.shaky()
+        for kind in ("mp4", "mov", "mkv"):
+            with self.subTest(kind):
+                source, out = self.tmp / f"late.{kind}", self.tmp / f"late-{kind}.mp4"
+                ffmpeg("-i", shaky, "-itsoffset", "1", "-f", "lavfi", "-i", "sine=d=3", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", source)
+                with redirect_stdout(StringIO()):
+                    self.assertEqual(cli.main(["stabilize", str(source), "-o", str(out)]), 0)
+                begin = [float(subprocess.run(["ffprobe", "-v", "error", "-select_streams", kind_, "-show_entries", "stream=start_time", "-of", "csv=p=0", out],
+                                              capture_output=True, text=True, check=True).stdout.strip().strip(",")) for kind_ in ("v:0", "a:0")]
+                self.assertAlmostEqual(begin[1] - begin[0], 1, delta=0.05)
 
     def test_GPUで読めない形式でも_同じように扱える(self):
         """GPU の無い PC では、CPU の処理だけを確かめる。"""

@@ -15,6 +15,9 @@
 
 macOS と Windows は未対応である。
 
+扱える動画は MP4、MOV、MKV に入ったものである。
+MTS などは、画質を変えずに MKV へ入れ替えるコマンドを表示して止まる。
+
 ## 手順
 
 1. **DaVinci Resolve Studio** を、Blackmagic Design の公式サイトの手順で入れ、ライセンスを有効にする。

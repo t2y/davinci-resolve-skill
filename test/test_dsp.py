@@ -128,10 +128,10 @@ class DspTest(TempCase):
             self.assertFalse(43 < t < 47, t)
 
     def test_音声が遅れて始まる動画でも_時刻がずれない(self):
-        path = self.tmp / "late.mkv"
-        ffmpeg("-f", "lavfi", "-i", "color=s=64x36:r=30:d=4", "-itsoffset", "1", "-f", "lavfi", "-i", "sine=d=3", "-c:v", "libx264", "-c:a", "pcm_s16le", path)
-        for start in (None, 0.5):
-            with self.subTest(start):
+        for kind, start in [(k, s) for k in ("mp4", "mov", "mkv") for s in (None, 0.5)]:
+            with self.subTest(kind=kind, start=start):
+                path = self.tmp / f"late.{kind}"
+                ffmpeg("-f", "lavfi", "-i", "color=s=64x36:r=30:d=4", "-itsoffset", "1", "-f", "lavfi", "-i", "sine=d=3", "-c:v", "libx264", "-c:a", "aac", path)
                 got = np.abs(dsp.read_audio(path, 16000, 1, start)[:, 0]) > 0.01
                 self.assertAlmostEqual(np.flatnonzero(got)[0] / 16000, 1 - (start or 0), delta=0.05)
 
