@@ -334,11 +334,33 @@ def join(job):
         out[:len(tail)] += tail * rise[::-1][:len(tail)]
     if job["last"]:
         out[used - lap:used] *= rise[::-1]
-    if job.get("music"):
-        m = job["music"]
-        # 曲の大きさは、会話の大きさ (talk) を基準にする
-        gain = song_gain(m["levels"], m["at"], used, m["fade"], m["total"]) * 10 ** ((m["talk"] - m["song_level"]) / 20)
-        out[:used] += song_slice(m["songs"], m["at"], used) * gain
+    return hold_peaks(out * 10 ** (job["lift"] / 20))
+
+
+def hold_peaks(audio, limit=0.8):
+    """limit を超える山を、前後も含めて滑らかに下げる。波形の形を保つので、音が割れない。"""
+    size = RATE // 1000  # 1 ms ごとに考える
+    count = -(-len(audio) // size)
+    peak = np.zeros(count * size, np.float32)
+    peak[:len(audio)] = np.abs(audio).max(1)
+    peak = peak.reshape(count, size).max(1)
+    if peak.max(initial=0) <= limit:
+        return audio
+    need = np.minimum(1, limit / np.maximum(peak, 1e-9))
+    reach = 12
+    padded = np.pad(need, 2 * reach, mode="edge")
+    low = np.lib.stride_tricks.sliding_window_view(padded, 2 * reach + 1).min(1)
+    kernel = np.hanning(2 * reach + 1)
+    gain = np.convolve(low, kernel / kernel.sum(), "valid")
+    fine = np.interp(np.arange(len(audio)), (np.arange(count) + 0.5) * size, gain)
+    return np.clip(audio * fine[:, None], -limit, limit).astype(np.float32)
+
+
+def score(job):
+    """仕上げた会話に曲を加える。曲の大きさは、会話の大きさ (talk) を基準にする。"""
+    out, used = read_wav(job["wav"]).copy(), job["used"]
+    gain = song_gain(job["levels"], job["at"], used, job["fade"], job["total"]) * 10 ** ((job["talk"] - job["song_level"]) / 20)
+    out[:used] += song_slice(job["songs"], job["at"], used) * gain
     return out
 
 
@@ -361,6 +383,9 @@ def main():
         audio, events = render(payload)
         write_wav(payload["out"], audio)
         result = {"events": events, "loudest": round(float(20 * np.log10(np.abs(audio).max(initial=0) + 1e-9)), 1)}
+    elif command == "score":
+        write_wav(payload["out"], score(payload))
+        result = {}
     elif command == "join":
         write_wav(payload["out"], join(payload))
         result = {}

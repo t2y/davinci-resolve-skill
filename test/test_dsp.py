@@ -104,7 +104,7 @@ class DspTest(TempCase):
         used, extra = dsp.RATE * 2, int(dsp.RATE * 0.2)
         for name, value in (("a", 0.4), ("b", -0.4)):
             dsp.write_wav(self.tmp / f"{name}.wav", np.full((used + extra, 2), value, np.float32))
-        job = {"used": used, "samples": used + 1600, "before_used": used}
+        job = {"used": used, "samples": used + 1600, "before_used": used, "lift": 0}
         first = dsp.join({**job, "wav": self.tmp / "a.wav", "before": None, "last": False})
         second = dsp.join({**job, "wav": self.tmp / "b.wav", "before": self.tmp / "a.wav", "last": True})
         whole = np.concatenate([first[:used], second[:used]])[:, 0]
@@ -134,6 +134,16 @@ class DspTest(TempCase):
                 ffmpeg("-f", "lavfi", "-i", "color=s=64x36:r=30:d=4", "-itsoffset", "1", "-f", "lavfi", "-i", "sine=d=3", "-c:v", "libx264", "-c:a", "aac", path)
                 got = np.abs(dsp.read_audio(path, 16000, 1, start)[:, 0]) > 0.01
                 self.assertAlmostEqual(np.flatnonzero(got)[0] / 16000, 1 - (start or 0), delta=0.05)
+
+    def test_大きくしても_山が上限を超えず_形が保たれる(self):
+        t = np.arange(dsp.RATE) / dsp.RATE
+        quiet = 0.2 * np.sin(2 * np.pi * 300 * t)
+        burst = np.where((t > 0.5) & (t < 0.52), 1.0, 0) * np.sin(2 * np.pi * 300 * t)
+        audio = np.repeat((quiet + burst)[:, None], 2, 1).astype(np.float32) * 2
+        got = dsp.hold_peaks(audio)
+        self.assertLessEqual(np.abs(got).max(), 0.8)
+        np.testing.assert_allclose(got[:dsp.RATE // 3], audio[:dsp.RATE // 3], atol=1e-6)
+        self.assertLess(np.abs(np.diff(got[:, 0])).max(), np.abs(np.diff(audio[:, 0])).max())
 
     def test_早送りの区間は指定した大きさの環境音になる(self):
         at, _, out = self.render(self.make()[0], kind="fast", fast_ambience_db=-34)

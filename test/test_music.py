@@ -86,8 +86,7 @@ class MusicTest(TempCase):
                  "ambience_db": -90, "gate_db": 0, "denoise": 0, "mics": "auto", "target_lufs": -14}
         scenes = [{"id": i, "kind": kind, "speed": 1, "start": i * 10, "first": i * 300, "end": i * 300 + 300, "out": 300, "at": i * 300, "fps": "30/1", "file": source,
                    "params": {"audio": audio}} for i, kind in enumerate(("fast", "normal", "fast"))]
-        direct = lambda command, job, timeout: (dsp.write_wav(job["out"], dsp.join(job)), {})[1] if command == "join" else self.plain(job)
-        with mock.patch.object(build, "dsp", direct):
+        with mock.patch.object(build, "dsp", self.direct):
             made = build.scene_tracks(project, scenes, {"s01": {"voice_file": str(self.tmp / "voice.npz")}})
         self.assertEqual(made["music"]["songs"], ["a.wav"])
 
@@ -96,11 +95,46 @@ class MusicTest(TempCase):
             t = np.arange(len(a)) / RATE
             return 20 * np.log10(2 * abs(np.mean(a * np.exp(-2j * np.pi * freq * t))) + 1e-9)
 
-        loud = lambda path: music.loudness(path)
-        self.assertAlmostEqual(loud(made["wavs"][0]) - made["talk"], -10, delta=1)
+        self.assertAlmostEqual(music.loudness(made["wavs"][0]) - made["balance"]["talk"], -10, delta=1)
         inside = tone(made["wavs"][1], 2000) - tone(made["wavs"][0], 2000)
         self.assertAlmostEqual(inside, -14, delta=0.5)
         self.assertGreater(tone(made["wavs"][1], 300), -40)
+
+    def test_仕上げで会話の山が抑えられても_曲との差が保たれる(self):
+        """会話のように山の鋭い音では、仕上げで音割れを防ぐ処理が、会話だけを小さくする。"""
+        from drs import build
+
+        folder = self.tmp / "bgm"
+        folder.mkdir()
+        ffmpeg("-f", "lavfi", "-i", "sine=f=2000:d=40", folder / "a.wav")
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=40", "-f", "lavfi", "-i",
+               "sine=f=300:d=40,volume='if(lt(mod(t,0.5),0.03),4,0.2)':eval=frame", "-c:v", "libx264", "-c:a", "aac", "-ac", "2", self.tmp / "v.mp4")
+        project = Project(self.tmp / "work")
+        project.create([self.tmp / "v.mp4"], "default")
+        [source] = project.sources()
+        audio = {"normal": "original", "fast": "music", "music": str(folder), "music_db": -10, "music_under_db": -60, "music_fade": 1.5, "mute": [], "restore": [],
+                 "ambience_db": -90, "gate_db": 0, "denoise": 0, "mics": "auto", "target_lufs": -14}
+        scenes = [{"id": i, "kind": kind, "speed": 1, "start": i * 10, "first": i * 300, "end": i * 300 + 300, "out": 300, "at": i * 300, "fps": "30/1", "file": source,
+                   "params": {"audio": audio}} for i, kind in enumerate(("normal", "fast", "normal"))]
+        with mock.patch.object(build, "dsp", self.direct):
+            made = build.scene_tracks(project, scenes, {"s01": {"voice_file": "none"}})
+        parts = []
+        for i, w in enumerate(made["wavs"]):
+            parts.append(self.tmp / f"c{i}.wav")
+            ffmpeg("-i", w, "-t", "10", parts[-1])
+        whole, raw, out = self.tmp / "whole.wav", self.tmp / "raw.mkv", self.tmp / "out.mp4"
+        build._concat(parts, whole)
+        ffmpeg("-f", "lavfi", "-i", "color=s=64x36:r=30:d=30", "-i", whole, "-c:v", "libx264", "-c:a", "pcm_s16le", raw)
+        build.master(raw, out, None, ["-c:v", "copy"])
+        at = lambda begin: music.loudness(out, f"atrim={begin}:{begin + 7},asetpts=PTS-STARTPTS,")
+        self.assertGreater(made["balance"]["lift"], 3)
+        self.assertAlmostEqual(at(11.5) - at(1.5), -10, delta=1.5)
+
+    def direct(self, command, job, timeout):
+        if command == "render":
+            return self.plain(job)
+        dsp.write_wav(job["out"], {"join": dsp.join, "score": dsp.score}[command](job))
+        return {}
 
     def plain(self, job):
         audio, events = dsp.render(job)

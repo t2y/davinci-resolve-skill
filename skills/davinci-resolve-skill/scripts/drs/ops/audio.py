@@ -25,7 +25,7 @@ OPERATION = Operation(
         "others_voice": Param("choice", "keep", "2 人以外と思われる声の扱い", choices=("keep", "remove")),
         "restore": Param("ranges", [], "下げずに元の音を残す時間 (素材の中の時刻)"),
         "mute": Param("ranges", [], "環境音に置き換える時間 (素材の中の時刻)"),
-        "target_lufs": Param("number", -14, "完成品全体の音量 (LUFS)", -40, -5),
+        "target_lufs": Param("number", -14, "等速の場面の音量 (LUFS)。早送りの音と曲は、これを基準に決まる", -40, -5),
     },
     preview="下見の動画に、本番と同じ処理をした音を付ける",
     sample="同じ区間の処理前と処理後の音を並べる",

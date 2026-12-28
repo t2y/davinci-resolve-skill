@@ -17,7 +17,6 @@ from .verify import verify
 from .video import INTERMEDIATE_MBPS, handles, measure_fix, render_scene, step_of, threads, warp_proxy, with_handles
 
 RATE = 48000
-DEFAULT_TALK = -20.0  # LUFS。会話の場面が無いときに、曲の音量の基準にする値
 AUDIBLE_DB = -55  # 最も大きい音がこれより小さければ、無音とみなす
 TAIL = 0.2  # 秒。dsp.OVERLAP より長くする
 SHORT_JOB = 300  # 秒。これより短く終わる見込みなら、段階を分けずに実行できる
@@ -53,52 +52,70 @@ def used_samples(scene: dict) -> int:
     return round(scene["out"] / Fraction(scene["fps"]) * RATE)
 
 
-def talk_level(project: Project, scenes: list, wavs: list) -> float:
-    """会話のある等速の場面の大きさ (LUFS)。曲の音量の基準にする。"""
-    talk = [w for s, w in zip(scenes, wavs) if s["kind"] == "normal"]
-    if not talk:
-        return DEFAULT_TALK
-
+def _measured(project: Project, group: str, key, wavs: list, measure) -> dict:
+    """WAV をつないで測った結果。"""
     def make(out):
         joined = out.with_name(out.name + ".wav")
-        _concat(talk, joined)
-        write_json(out, {"level": music.loudness(joined)})
+        _concat(wavs, joined)
+        write_json(out, measure(joined))
         joined.unlink()
 
-    found = read_json(project.cached("talk", [w.name for w in talk], ".json", make))["level"]
-    return found if math.isfinite(found) and found > -50 else DEFAULT_TALK
+    return read_json(project.cached(group, [key, [w.name for w in wavs]], ".json", make))
 
 
-def scene_tracks(project: Project, scenes: list, signals: dict, talk: float | None = None) -> dict:
-    """場面ごとの音声を、前の場面と重ね、曲を加えて仕上げる。
+def talk_scenes(scenes: list, wavs: list) -> list:
+    """会話のある等速の場面。無ければ全部。"""
+    return [w for s, w in zip(scenes, wavs) if s["kind"] == "normal"] or list(wavs)
 
+
+def scene_tracks(project: Project, scenes: list, signals: dict, balance: dict | None = None) -> dict:
+    """場面ごとの音声を、前の場面と重ね、完成品の大きさにし、曲を加えて仕上げる。
+
+    曲は、大きさを仕上げた会話に加える。先に混ぜると、あとで全体を大きくしたときに会話の山だけが抑えられ、曲との差が縮む。
+    balance は、会話を大きくする幅 (lift) と、その結果の大きさ (talk)。見本では、全体で決めた値を渡す。
     audible は音が鳴るかどうか。無音の素材や、音を消した場面だけのこともあるので、書き出しの検証では、ここで作った音と比べる。
     """
-    wavs, events, audible = [], [], False
+    raw, events, audible = [], [], False
     for s in scenes:
         wav, found, loudest = scene_audio(project, s, signals)
         audible = audible or loudest > AUDIBLE_DB
-        wavs.append(wav)
+        raw.append(wav)
         events += [{"scene": s["id"], **e} for e in found]
     shared = scenes[0]["params"]["audio"]
-    songs = music.playlist(project, shared["music"]) if music.wanted(scenes) else None
-    talk = talk_level(project, scenes, wavs) if talk is None else talk
-    levels, at, out = music.plan_levels(scenes), 0, []
+    lift = balance["lift"] if balance else _measured(project, "lift", shared["target_lufs"], talk_scenes(scenes, raw),
+                                                     lambda w: {"lift": finishing(w, shared["target_lufs"])[0]})["lift"]
+    wavs = []
     for i, s in enumerate(scenes):
         # Resolve が端のコマで止まらないように、1 コマ分長く作る
-        job = {"wav": str(wavs[i]), "used": used_samples(s), "samples": math.ceil((s["out"] + 1) / Fraction(s["fps"]) * RATE),
-               "before": str(wavs[i - 1]) if i else None, "before_used": used_samples(scenes[i - 1]) if i else 0, "last": i == len(scenes) - 1}
-        key = [wavs[i].name, wavs[i - 1].name if i else None, {k: v for k, v in job.items() if k not in ("wav", "before")}]
-        if songs:
-            job["music"] = {"songs": songs, "song_level": music.LEVEL, "levels": levels, "at": at, "total": levels[-1][0], "fade": shared["music_fade"], "talk": talk}
-            # 近くの場面の音量だけが、この場面の音に関わる
-            reach = round(shared["music_fade"] * RATE)
-            near = [[e - at, v] for (e, v), b in zip(levels, [0, *(e for e, _ in levels)]) if e > at - reach and b < at + job["used"] + reach]
-            key += [[Path(f).name for f in songs["files"]], at, near, min(reach, levels[-1][0] - at - job["used"]), shared["music_fade"], round(talk, 2)]
-        out.append(project.cached("track", key, ".wav", lambda o, job=job: dsp("join", {**job, "out": str(o)}, timeout=600)))
-        at += job["used"]
-    seconds = at / RATE
-    return {"wavs": out, "events": events, "audible": audible or bool(songs), "talk": talk, "music": music.summary(songs, seconds)}
+        job = {"wav": str(raw[i]), "used": used_samples(s), "samples": math.ceil((s["out"] + 1) / Fraction(s["fps"]) * RATE), "lift": round(lift, 2),
+               "before": str(raw[i - 1]) if i else None, "before_used": used_samples(scenes[i - 1]) if i else 0, "last": i == len(scenes) - 1}
+        key = [raw[i].name, raw[i - 1].name if i else None, {k: v for k, v in job.items() if k not in ("wav", "before")}]
+        wavs.append(project.cached("track", key, ".wav", lambda o, job=job: dsp("join", {**job, "out": str(o)}, timeout=600)))
+    levels = music.plan_levels(scenes)
+    songs = music.playlist(project, shared["music"]) if music.wanted(scenes) else None
+    talk = shared["target_lufs"]
+    if songs:
+        if balance:
+            talk = balance["talk"]
+        elif any(s["kind"] == "normal" for s in scenes):
+            found = _measured(project, "talk", None, talk_scenes(scenes, wavs), lambda w: {"talk": music.loudness(w)})["talk"]
+            talk = found if found > -50 else talk
+        wavs = _with_music(project, scenes, wavs, songs, levels, shared["music_fade"], talk)
+    return {"wavs": wavs, "events": events, "audible": audible or bool(songs), "balance": {"lift": lift, "talk": talk},
+            "music": music.summary(songs, levels[-1][0] / RATE)}
+
+
+def _with_music(project: Project, scenes: list, wavs: list, songs: dict, levels: list, fade: float, talk: float) -> list:
+    out, at, begins = [], 0, [0, *(e for e, _ in levels)]
+    for s, wav in zip(scenes, wavs):
+        used, total, reach = used_samples(s), levels[-1][0], round(fade * RATE)
+        job = {"wav": str(wav), "used": used, "songs": songs, "song_level": music.LEVEL, "levels": levels, "at": at, "total": total, "fade": fade, "talk": round(talk, 2)}
+        # 近くの場面の音量だけが、この場面の音に関わる
+        near = [[e - at, v] for (e, v), b in zip(levels, begins) if e > at - reach and b < at + used + reach]
+        key = [wav.name, [Path(f).name for f in songs["files"]], at, near, min(reach, total - at - used), fade, job["talk"]]
+        out.append(project.cached("score", key, ".wav", lambda o, job=job: dsp("score", {**job, "out": str(o)}, timeout=600)))
+        at += used
+    return out
 
 
 def scene_audio(project: Project, scene: dict, signals: dict) -> tuple:
@@ -140,17 +157,30 @@ def _check_music(kind: str, audio: dict) -> None:
     music.find(audio["music"])
 
 
-def master(source: Path, out: Path, lufs: float, video: list) -> None:
-    """全体の音量を目標に合わせて、映像と音声だけの mp4 にする。長さは映像に合わせる。"""
-    gain, chain = 0.0, ""
-    measured = music.loudness(source)
+def _limited(gain: float) -> str:
+    return f"volume={gain:.2f}dB,alimiter=limit=0.8:level=false,"
+
+
+def finishing(source: Path, lufs: float) -> tuple:
+    """目標の音量にするための増幅と、そのときの音量。"""
+    gain, measured = 0.0, music.loudness(source)
     # 音割れを防ぐ処理は音量も下げるので、かけたあとの音量を測って合わせ直す
     for _ in range(4):
         if not math.isfinite(measured) or abs(lufs - measured) <= 0.3 or gain >= 40:
             break
         gain = max(-40.0, min(40.0, gain + lufs - measured))
-        chain = f"volume={gain:.2f}dB,alimiter=limit=0.8:level=false,"
-        measured = music.loudness(source, chain)
+        measured = music.loudness(source, _limited(gain))
+    return gain, measured
+
+
+def master(source: Path, out: Path, lufs: float | None, video: list) -> None:
+    """映像と音声だけの mp4 にする。長さは映像に合わせる。
+
+    lufs を渡すと、全体をその音量に合わせる。scene_tracks で仕上げた音には渡さない。
+    もう一度大きくすると、抑えられない曲だけが大きくなる。
+    """
+    gain = 0.0 if lufs is None else finishing(source, lufs)[0]
+    chain = _limited(gain) if gain else ""
     if probe(source)["codec"] == "hevc":
         video = [*video, "-tag:v", "hvc1"]  # 既定の hev1 では、再生できないソフトがある
     run(["ffmpeg", "-v", "error", "-y", "-i", source, "-map", "0:v:0", "-map", "0:a:0", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
@@ -204,7 +234,7 @@ def preview(project: Project) -> dict:
     _concat(parts, joined)
     out = project.folder / "preview.mp4"
     ready = project.cache / "preview-ready.mp4"
-    master(joined, ready, plan["params"]["audio"]["target_lufs"], ["-c:v", "copy"])
+    master(joined, ready, None, ["-c:v", "copy"])
     joined.unlink()
     total = sum(s["seconds"] for s in scenes)
     checked = verify(ready, seconds=total, sound=tracks["audible"], track=True)
@@ -324,12 +354,12 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
         previous.unlink()
         for s in old:
             Path(s["file"]).unlink(missing_ok=True)
-    # 曲の音量は会話が基準なので、見本でも、全体から求めた会話の大きさを使う
-    talk = scene_tracks(project, list(scenes.values()), signals)["talk"]
+    # 音量は全体で決めるので、見本でも同じ値を使う
+    balance = scene_tracks(project, list(scenes.values()), signals)["balance"]
     try:
         for sid, t in places:
             for speed in speeds or [scenes[sid]["speed"]]:
-                _sample_place(project, plan, scenes[sid], t, speed, signals, variants or [], length, folder, made, talk)
+                _sample_place(project, plan, scenes[sid], t, speed, signals, variants or [], length, folder, made, balance)
     except BaseException:
         # 記録に残らない見本があると、次の聞き比べに古いものが混ざる
         for m in made:
@@ -348,7 +378,7 @@ def _check_variant(change: dict) -> None:
 
 
 def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: float, signals: dict, variants: list, length: int, folder: Path, made: list,
-                  talk: float) -> None:
+                  balance: dict) -> None:
     """1 か所の見本を、処理の前、後、設定を変えた案の順に作る。"""
     source, fps, fast = scene["file"], Fraction(scene["fps"]), scene["kind"] == "fast"
     frames = sample_frames(scene, t, speed, length)
@@ -369,17 +399,15 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
         whole = {**(widened(plan, scene)[0] if inside else clip), "params": params}
         fix = measure_fix(project, whole, signals[scene["source"]]["proxy"])
         picture = render_scene(project, clip, project.data["output"], fix, offset=first - whole["first"], mbps=40, share=True)
-        [wav] = scene_tracks(project, [{**clip, "params": params}], signals, talk)["wavs"]
+        [wav] = scene_tracks(project, [{**clip, "params": params}], signals, balance)["wavs"]
         label = f"x{speed:g}-{name}" if fast else name
         out, raw = folder / f"scene{scene['id']:03d}-{int(t):05d}s-{label}.mp4", project.cache / "sample-joined.mkv"
         made.append({"scene": scene["id"], "at": hms(t), "case": label, "file": str(out), "settings": {k: params[k] for k in ("audio", "stabilize")},
                      "stabilized": stable_table([scene], [fix])})
         run(["ffmpeg", "-v", "error", "-y", "-i", picture, "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-t", f"{seconds:.6f}", raw], timeout=300)
         if fast:
-            # この場面だけを目標の音量に合わせると、環境音や曲が大きくなりすぎる。本番と同じ幅だけ上げる
-            lift = max(-30.0, min(30.0, params["audio"]["target_lufs"] - talk))
-            run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-map", "0", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k",
-                 "-af", f"volume={lift:.2f}dB,alimiter=limit=0.8:level=false", out], timeout=300)
+            # この場面だけを目標の音量に合わせると、環境音や曲が大きくなりすぎるので、本番と同じ大きさのまま渡す
+            run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-map", "0", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", out], timeout=300)
         else:
             master(raw, out, params["audio"]["target_lufs"], ["-c:v", "copy"])
         raw.unlink()
@@ -461,7 +489,7 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     size = (output["width"], output["height"])
     verify(rendered[0], seconds, size, sound, track=True)
     ready = work / "draft.mp4"
-    master(rendered[0], ready, plan["params"]["audio"]["target_lufs"], ["-c:v", "copy"])
+    master(rendered[0], ready, None, ["-c:v", "copy"])
     checked = verify(ready, seconds, size, sound, clean=True, track=True)
     check_unchanged([s["file"] for s in scenes])
     folder.mkdir(parents=True, exist_ok=True)

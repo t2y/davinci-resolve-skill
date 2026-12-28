@@ -243,7 +243,7 @@ def cmd_audio(a):
         joined, ready = project.cache / "single.mkv", project.cache / "single.mp4"
         run(["ffmpeg", "-v", "error", "-y", "-i", source["path"], "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
                    "-t", f"{source['duration']:.6f}", joined], timeout=1800)
-        build.master(joined, ready, params["audio"]["target_lufs"], ["-c:v", "copy"])
+        build.master(joined, ready, None, ["-c:v", "copy"])
         checked = verify(ready, source["duration"], clean=True, sound=audible, track=True)
         place(ready, out)
         write_json(settings, {"params": {"audio": params["audio"]}, "result": checked})
