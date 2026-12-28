@@ -77,7 +77,8 @@ class E2ETest(unittest.TestCase):
         (work / "brief.json").write_text(json.dumps(brief))
         ids = {Path(s["path"]).name: s["id"] for s in json.loads((work / "project.json").read_text())["sources"]}
         edit = {"title": "e2e", "profile": "hiking", "scenes": [
-            {"id": 1, "source": ids["shaky.mp4"], "start": 0, "end": 5, "kind": "normal", "params": {"audio": {"normal": "original"}}},
+            {"id": 1, "source": ids["shaky.mp4"], "start": 0, "end": 5, "kind": "normal", "params": {
+                "audio": {"normal": "original"}, "blur": {"add": [{"points": [[2, 0, 0, 1, 1]], "from": 2, "to": 3}]}}},
             {"id": 2, "source": ids["shaky.mp4"], "start": 5, "end": 16, "kind": "fast"},
             {"id": 3, "source": ids["fast.mp4"], "start": 2, "end": 7, "kind": "normal", "params": {"audio": {"normal": "original"}}},
             {"id": 4, "source": ids["shaky.mp4"], "start": 17, "end": 21, "kind": "normal", "params": {"stabilize": {"method": "resolve"}}}]}
@@ -104,6 +105,21 @@ class E2ETest(unittest.TestCase):
                "smooth_seconds": 0.5, "max_zoom": 1.2, "out": str(self.tmp / "m.npz")}
         self.assertLess(worker("motion.py", "fix", job, 120)["before"], last["roll_before"] * 0.8)
         self.assertIn("すでにあります", self.command("build", "-w", work, ok=False))
+        # 場所を指定したぼかしが、その時刻にだけ、Resolve で書き出したあとの動画に残る
+        self.assertLess(self.detail(made["file"], 2.5), self.detail(made["file"], 1) * 0.1)
+        self.assertLess(self.detail(made["file"], 2.5), self.detail(made["file"], 4) * 0.1)
+        self.assertGreaterEqual(made["review"]["sheets"], 1)
+        self.assertTrue((work / "review" / "sheet-001.jpg").is_file())
+        shown = self.command("look", "-w", work, "--time", "2.5", "-o", self.tmp / "look.jpg")
+        self.assertEqual((shown["scene"], shown["shows_blur"]), (1, True))
+        self.command("approve", "-w", work, "draft", "--quote", "テスト")
+        self.assertTrue(Path(self.command("finish", "-w", work)["file"]).is_file())
+
+    def detail(self, path, at):
+        """はっきりした輪郭の画素の数。"""
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(at), "-i", str(path), "-frames:v", "1", "-vf", "crop=3000:1200", "-f", "rawvideo",
+                              "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+        return sum(abs(a - b) > 40 for a, b in zip(raw, raw[1:]))
 
     def test_揺れを_単独で抑える(self):
         out = self.tmp / "steady.mp4"

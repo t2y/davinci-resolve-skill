@@ -123,12 +123,44 @@ def matrix(fix, zoom, width, height, unit):
     return np.array([[cos, -sin, cx - cos * cx + sin * cy + dx * unit * zoom], [sin, cos, cy - sin * cx - cos * cy + dy * unit * zoom]])
 
 
-def warp_frame(raw, fix, zoom, width, height):
-    """10bit のまま (P010) 1 コマを動かす。"""
+def hide(plane, areas, scale, cells):
+    """範囲 (中心 x, y, 半径 x, y。5 つ目が真なら長方形、無ければ楕円) の中を、粗いモザイクにしてからぼかす。モザイクだけより、元の形を推し量りにくい。"""
+    import cv2
+
+    height, width = plane.shape[:2]
+    for cx, cy, rx, ry, *square in areas:
+        cx, cy, rx, ry = cx * scale, cy * scale, max(3.0, rx * scale), max(3.0, ry * scale)
+        x0, y0, x1, y1 = max(0, int(cx - rx)), max(0, int(cy - ry)), min(width, int(cx + rx) + 2), min(height, int(cy + ry) + 2)
+        if x1 - x0 < 2 or y1 - y0 < 2:
+            continue
+        part = plane[y0:y1, x0:x1]
+        size = max(2.0, 2 * max(rx, ry) / cells)
+        small = cv2.resize(part, (max(1, round((x1 - x0) / size)), max(1, round((y1 - y0) / size))), interpolation=cv2.INTER_AREA)
+        # 引き伸ばしてからぼかすと、大きく写る人で遅くなるので、モザイクの 1 つを 8 画素にした小さい画像で計算する
+        flat = cv2.resize(small, (small.shape[1] * 8, small.shape[0] * 8), interpolation=cv2.INTER_NEAREST)
+        flat = cv2.GaussianBlur(flat, (0, 0), 3.5)
+        flat = cv2.resize(flat, (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR).reshape(part.shape)
+        if square and square[0]:
+            part[:] = flat
+            continue
+        mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.ellipse(mask, ((cx - x0, cy - y0), (2 * rx, 2 * ry), 0), 255, -1)
+        inside = mask > 0
+        part[inside] = flat[inside]
+
+
+def warp_frame(raw, fix, zoom, width, height, areas=(), cells=6):
+    """10bit のまま (P010) 1 コマをぼかし、動かす。fix が None なら動かさない。"""
     import cv2
 
     luma = np.frombuffer(raw, np.uint16, width * height).reshape(height, width)
     chroma = np.frombuffer(raw, np.uint16, width * height // 2, width * height * 2).reshape(height // 2, width // 2, 2)
+    if areas:
+        luma, chroma = luma.copy(), chroma.copy()
+        hide(luma, areas, width, cells)
+        hide(chroma, areas, width // 2, cells)
+    if fix is None:
+        return luma.tobytes() + chroma.tobytes()
     y = cv2.warpAffine(luma, matrix(fix, zoom, width, height, width), (width, height), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
     c = cv2.warpAffine(chroma, matrix(fix, zoom, width // 2, height // 2, width // 2), (width // 2, height // 2), flags=cv2.INTER_LINEAR,
                        borderMode=cv2.BORDER_REPLICATE)
@@ -136,12 +168,17 @@ def warp_frame(raw, fix, zoom, width, height):
 
 
 def render(job):
-    """選んだコマを読み、補正をかけて書く。indexes は、読むコマが補正の何番目に当たるか。"""
+    """選んだコマを読み、ぼかしと補正をかけて書く。indexes は、読むコマが場面の何番目に当たるか。"""
     import cv2
 
     cv2.setNumThreads(1)
-    data = np.load(job["fix"])
-    fix, zoom, indexes = data["fix"], float(data["zoom"]), job["indexes"]
+    indexes, offset, fix, zoom, areas = job["indexes"], job.get("offset", 0), None, 1.0, None
+    if job["fix"]:
+        data = np.load(job["fix"])
+        fix, zoom = data["fix"], float(data["zoom"])
+    if job.get("areas"):
+        # 範囲の無いコマは、人がいないのではなく、調べ漏れである。空とみなさずに KeyError で止める
+        areas = dict(json.loads(Path(job["areas"]).read_text(encoding="utf-8"))["areas"])
     width, height = job["width"], job["height"]
     size = width * height * 3
     reader = subprocess.Popen(job["read"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
@@ -160,7 +197,8 @@ def render(job):
                 raw, at = reader.stdout.read(size), index
             if len(raw) < size:
                 break
-            waiting.append(pool.submit(warp_frame, raw, fix[min(index + job.get("offset", 0), len(fix) - 1)], zoom, width, height))
+            move = None if fix is None else fix[min(index + offset, len(fix) - 1)]
+            waiting.append(pool.submit(warp_frame, raw, move, zoom, width, height, areas[index] if areas else (), job.get("cells", 6)))
             done += 1
             while len(waiting) > job["threads"] + 2:
                 flush()
@@ -188,7 +226,7 @@ def fix_scene(job):
     lead, count = job["first"] - job["from"], job["end"] - job["first"]
     steps = measure(job["video"], job["from"], job["to"] - job["from"], job["fps"], job["aspect"])
     if len(steps) < 2:
-        np.savez(job["out"], fix=np.zeros((max(1, count), 3)), zoom=1.0)
+        np.savez(job["out"], fix=np.zeros((max(1, count), 3)), zoom=1.0, steps=np.zeros((max(0, count - 1), 3)))
         return {"shake": 0.0, "zoom": 1.0, "before": 0.0, "after": 0.0}
     pace = job["fps"] * job["speed"]
     fix, _, _ = plan_fix(steps, pace, job["smooth_seconds"], job["max_zoom"], job["aspect"])
@@ -196,7 +234,7 @@ def fix_scene(job):
     raw = np.stack([spread(path[:, i], job["smooth_seconds"] * pace) for i in range(3)], 1) - path
     part = fix[lead:lead + count]
     zoom = float(min(job["max_zoom"], max(1.0, needed_zoom(part, job["aspect"]).max())))
-    np.savez(job["out"], fix=part, zoom=zoom)
+    np.savez(job["out"], fix=part, zoom=zoom, steps=steps[lead:lead + max(0, count - 1)])
     # 完成品の 1 コマごとの回転で、補正の前と後を比べる
     keep = np.arange(0, len(part) - 1e-9, job["step"]).astype(int)
     turn = lambda p: float(np.degrees(np.sqrt(np.mean(np.diff(p[keep]) ** 2)))) if len(keep) > 1 else 0.0

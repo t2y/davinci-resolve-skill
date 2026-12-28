@@ -88,7 +88,7 @@ class FrameTest(TempCase):
                 with self.subTest(speed=speed, source=source_fps, out=out_fps, first=first), mock.patch.object(video, "gpu", lambda: False):
                     scene = {"speed": speed, "file": {"fps": source_fps}, "fps": out_fps}
                     indexes = video.frame_indexes(24, speed, source_fps, out_fps)
-                    read = video._reader(self.numbered(source_fps), first, source_fps, indexes, video.step_of(scene), 64, 36, "", False)
+                    read = video.frame_reader(self.numbered(source_fps), first, source_fps, len(set(indexes)), video.step_of(scene), 64, 36, "", False)
                     read[read.index("-vf") + 1] = read[read.index("-vf") + 1].replace("format=p010le", "format=gray")
                     raw = subprocess.run([*read, "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
                     got = [raw[i * 64 * 36 + 64 * 18 + 32] for i in range(len(raw) // (64 * 36))]

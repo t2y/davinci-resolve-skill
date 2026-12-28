@@ -53,12 +53,12 @@ def dsp(command: str, payload: dict, timeout: float) -> dict:
     return worker("dsp.py", command, payload, timeout)
 
 
-def worker(script: str, command: str, payload: dict, timeout: float) -> dict:
+def worker(script: str, command: str, payload: dict, timeout: float, python: Path | None = None) -> dict:
     """numpy の要る処理を、専用の Python の別プロセスで動かす。"""
     with tempfile.TemporaryDirectory(prefix="drs-") as tmp:
         job, result = Path(tmp) / "job.json", Path(tmp) / "result.json"
         write_json(job, {**payload, "result": str(result)})
-        run([require_python(), Path(__file__).with_name(script), command, job], timeout=timeout, nice=True)
+        run([python or require_python(), Path(__file__).with_name(script), command, job], timeout=timeout, nice=True)
         return json.loads(result.read_text(encoding="utf-8"))
 
 

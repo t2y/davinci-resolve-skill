@@ -7,7 +7,7 @@ import tempfile
 from fractions import Fraction
 from pathlib import Path
 
-from . import __version__, build, environment, session
+from . import __version__, blur, build, environment, session
 from .analyze import analyze, gpu, load_signals, voice_only
 from .editplan import check_brief
 from .media import last_frame, probe, scan, scene_frames
@@ -17,7 +17,7 @@ from .params import load_profile, parse_set, resolve_params
 from .project import STAGES, Project, need_space
 from .util import SkillError, cache_root, hms, info, parse_time, place, private_dir, read_json, run, write_json
 from .verify import verify
-from .video import measure_fix, render_scene
+from .video import measure_fix, motion_file, render_scene
 
 
 def show(value) -> None:
@@ -35,7 +35,7 @@ def cmd_doctor(a):
 
 
 def cmd_setup(a):
-    environment.setup(a.yes)
+    environment.setup(a.yes, a.gpu)
 
 
 def cmd_ops(a):
@@ -150,13 +150,26 @@ def cmd_sample(a):
     show(build.sample(Project(a.work), _places(a.at), [parse_set(v.split(",")) for v in a.variant or []], a.length, a.speed))
 
 
+def cmd_look(a):
+    if bool(a.at) == (a.time is not None):
+        raise SkillError("--at 場面@素材の中の時刻 か --time 完成品の時刻 の、どちらか 1 つを指定してください")
+    out = Path(a.output).expanduser().resolve()
+    if out.suffix.lower() != ".jpg":
+        raise SkillError("出力の名前は .jpg にしてください")
+    if out.exists() and not a.overwrite:
+        raise SkillError(f"{out} がすでにあります。置き換えてよければ --overwrite を付けてください")
+    places = _places([a.at]) if a.at else [None]
+    show(build.look(Project(a.work), out, places[0], None if a.time is None else parse_time(a.time), a.count, a.every))
+
+
 def cmd_build(a):
     show(build.build(Project(a.work), a.output, a.overwrite, a.drp))
 
 
 def cmd_finish(a):
-    if "blur" not in REGISTRY:
-        info("注意: この版には、ぼかしの機能がありません。人の顔などが写っていれば、公開しないでください")
+    bare = [str(s["id"]) for s in Project(a.work).plan()["scenes"] if s["params"]["blur"]["target"] == "off"]
+    if bare:
+        info(f"注意: 人をぼかしていない場面があります ({', '.join(bare)})。人の顔などが写っていれば、公開しないでください")
     show(build.finish(Project(a.work), a.overwrite))
 
 
@@ -173,12 +186,15 @@ def cmd_verify(a):
     show(verify(Path(a.file), a.seconds))
 
 
-def single_seconds(op: str, source: dict, target: float) -> float:
+def single_seconds(op: str, source: dict, target: float, params: dict | None = None) -> float:
     """単独の実行にかかる時間の見込み。解析を始める前に、動画の長さだけから求める。"""
     length = source["duration"]
     if op == "audio":
         # 全体を一度にメモリーへ読むので、長い動画は時間が短くても断る
         return 10 + length / 6
+    if op == "blur":
+        look = blur.look_seconds({"first": 0, "end": length * 30, "speed": 1, "fps": "30", "file": {"fps": "30"}, "params": params})
+        return 20 + look + build.job_seconds(length, length, True, True, True)
     if op == "stabilize":
         return 10 + build.job_seconds(length, length, True, True, True)
     return 60 + (length / 7 if gpu() else length) + build.job_seconds(length, min(target, length), True, True, True)
@@ -204,10 +220,12 @@ def _single(a, op):
     if set(changes) - {op}:
         raise SkillError(f"このコマンドで指定できるのは {op} だけです")
     params = resolve_params(REGISTRY, load_profile(a.profile)["params"], changes)
-    if op != "stabilize":
+    if op == "blur" and "target" not in changes.get("blur", {}) and params["blur"]["target"] == "off":
+        params["blur"]["target"] = "head"
+    if op in ("audio", "condense"):
         build.check_music([(kind, params["audio"]) for kind in (("normal",) if op == "audio" else ("normal", "fast"))])
     source, target = probe(Path(a.file).expanduser()), params["condense"]["target_seconds"]
-    seconds = single_seconds(op, source, target)
+    seconds = single_seconds(op, source, target, params)
     if seconds > build.SHORT_JOB:
         raise SkillError(f"{hms(source['duration'])} の動画なので、{hms(seconds)} かかる見込みです。"
                          "`resolve-skill new` から始めて、段階ごとに確かめながら作ってください")
@@ -222,7 +240,7 @@ def _single(a, op):
     project = Project(work / "work")
     try:
         project.create([a.file], a.profile)
-        if op != "stabilize":
+        if op in ("audio", "condense"):
             (voice_only if op == "audio" else analyze)(project)
         return project, changes, params, out, settings, work
     except BaseException:
@@ -260,28 +278,62 @@ def cmd_stabilize(a):
     try:
         if params["stabilize"]["method"] != "auto":
             raise SkillError("単独で使えるのは method=auto だけです。Resolve の補正は `resolve-skill new` から始めて使ってください")
-        source = project.sources()[0]
-        n = scene_frames({"start": 0, "end": source["duration"], "speed": 1}, source["fps"], source["fps"])["out"]
-        n = min(n, last_frame(source))
-        scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end": n, "out": n, "fps": source["fps"], "file": source, "params": params}
-        fix = measure_fix(project, scene, source["path"])
+        scene = _whole(project, params)
+        fix = measure_fix(project, scene, scene["file"]["path"])
         if not fix:
             raise SkillError(f"揺れが小さいので、補正しませんでした。それでも補正するなら --set from_shake=0 を付けてください (今は {params['stabilize']['from_shake']:g})")
-        size = {k: source[k] // 2 * 2 for k in ("width", "height")}
-        picture, ready = render_scene(project, scene, size, fix, mbps=45, share=True), project.cache / "single.mp4"
-        sound = ["-i", source["path"], "-map", "0:v:0", "-map", "1:a:0"] if source["audio"] else ["-map", "0:v:0"]
-        keep = [] if (source["audio"] or {}).get("codec") in COPYABLE_AUDIO else ["-c:a", "aac", "-b:a", "320k"]
-        run(["ffmpeg", "-v", "error", "-y", "-i", picture, *sound, "-c", "copy", *keep, "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
-             "-write_tmcd", "0", "-movflags", "+faststart", ready], timeout=1800)
-        checked = verify(ready, float(n / Fraction(source["fps"])), tuple(size.values()), clean=True, sound=False, track=bool(source["audio"]),
-                         audio_seconds=(source["audio"] or {}).get("duration"))
-        place(ready, out)
+        checked = _picture(project, scene, out, fix=fix)
         [stable] = build.stable_table([scene], [fix])
         write_json(settings, {"params": {"stabilize": params["stabilize"]}, "result": checked, "stabilized": stable})
         show({"file": str(out), "settings": str(settings), **checked, "stabilized": stable})
     finally:
         project.clean()
         shutil.rmtree(work, ignore_errors=True)
+
+
+def cmd_blur(a):
+    project, _, params, out, settings, work = _single(a, "blur")
+    try:
+        scene = _whole(project, params)
+        if not blur.wanted(scene):
+            raise SkillError("blur.target が off で、blur.add もないので、ぼかす所がありません")
+        for area in params["blur"]["add"]:
+            if area["points"][-1][0] > scene["file"]["duration"]:
+                raise SkillError(f"blur.add の時刻が、動画の長さを超えています: {area['points']}")
+        found = blur.hidden(project, scene, motion_file(project, scene, scene["file"]["path"]))
+        blur.check(found, out)
+        checked = _picture(project, scene, out, hide=found)
+        rows = blur.table([scene], [found])
+        folder = out.with_name(f"{out.stem}-review")
+        checks = blur.review(project, out, folder, [scene], [scene], [found])
+        write_json(settings, {"params": {"blur": params["blur"]}, "result": checked, "blurred": rows})
+        show({"file": str(out), "settings": str(settings), **checked, "blurred": rows, "review": checks})
+    finally:
+        project.clean()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _whole(project, params):
+    """1 本の動画の全体を、1 つの場面として扱う。"""
+    source = project.sources()[0]
+    n = min(scene_frames({"start": 0, "end": source["duration"], "speed": 1}, source["fps"], source["fps"])["out"], last_frame(source))
+    return {"id": 1, "kind": "normal", "speed": 1, "start": 0, "stop": source["duration"], "at": 0, "first": 0, "end": n, "out": n,
+            "fps": source["fps"], "file": source, "params": params}
+
+
+def _picture(project, scene, out, fix=None, hide=None) -> dict:
+    """映像だけを作り直し、元の音声を付けて置く。"""
+    source, n = scene["file"], scene["out"]
+    size = {k: source[k] // 2 * 2 for k in ("width", "height")}
+    picture, ready = render_scene(project, scene, size, fix, mbps=45, share=True, hide=hide), project.cache / "single.mp4"
+    sound = ["-i", source["path"], "-map", "0:v:0", "-map", "1:a:0"] if source["audio"] else ["-map", "0:v:0"]
+    keep = [] if (source["audio"] or {}).get("codec") in COPYABLE_AUDIO else ["-c:a", "aac", "-b:a", "320k"]
+    run(["ffmpeg", "-v", "error", "-y", "-i", picture, *sound, "-c", "copy", *keep, "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
+         "-write_tmcd", "0", "-movflags", "+faststart", ready], timeout=1800)
+    checked = verify(ready, float(n / Fraction(source["fps"])), tuple(size.values()), clean=True, sound=False, track=bool(source["audio"]),
+                     audio_seconds=(source["audio"] or {}).get("duration"))
+    place(ready, out)
+    return checked
 
 
 def cmd_condense(a):
@@ -313,7 +365,9 @@ def parser():
         return q
 
     add("doctor", cmd_doctor, "前提の道具と版を確かめる")
-    add("setup", cmd_setup, "追加の道具を専用の場所に入れる").add_argument("--yes", action="store_true", help="利用者の同意を得たあとに付ける")
+    q = add("setup", cmd_setup, "追加の道具を専用の場所に入れる")
+    q.add_argument("--yes", action="store_true", help="利用者の同意を得たあとに付ける")
+    q.add_argument("--gpu", action="store_true", help="ぼかす人を NVIDIA の GPU で探すためのパッケージも入れる")
     add("ops", cmd_ops, "機能とパラメーターの一覧")
     add("scan", cmd_scan, "動画の形式、続きのファイル、重複を調べる").add_argument("paths", nargs="+")
     q = add("new", cmd_new, "作業フォルダーを作る", True)
@@ -336,6 +390,13 @@ def parser():
     q.add_argument("--variant", action="append", metavar="機能.名前=値,…", help="設定を変えた案を足す")
     q.add_argument("--speed", action="append", type=float, metavar="倍", help="早送りの場面で比べる速さ")
     q.add_argument("--length", type=int, default=15, choices=range(5, 31), metavar="5-30")
+    q = add("look", cmd_look, "ぼかす場所を決めるために、目盛りを付けたコマを見る", True)
+    q.add_argument("--at", metavar="場面@時刻", help="素材の中の時刻")
+    q.add_argument("--time", help="完成品の時刻")
+    q.add_argument("--count", type=int, default=4, choices=range(1, 13), metavar="1-12")
+    q.add_argument("--every", type=float, default=0.5, metavar="秒")
+    q.add_argument("-o", "--output", required=True)
+    q.add_argument("--overwrite", action="store_true")
     q = add("build", cmd_build, "本番の draft を作る", True)
     q.add_argument("-o", "--output", help="書き出すフォルダー")
     q.add_argument("--overwrite", action="store_true")
@@ -347,6 +408,7 @@ def parser():
     q.add_argument("file")
     q.add_argument("--seconds", type=float)
     for name, func, text in (("audio", cmd_audio, "1 本の動画の音声を整える"), ("stabilize", cmd_stabilize, "1 本の動画の揺れを抑える"),
+                             ("blur", cmd_blur, "1 本の動画に写る人をぼかす"),
                              ("condense", cmd_condense, "1 本の動画を短くする")):
         q = add(name, func, text)
         q.add_argument("file")

@@ -44,6 +44,8 @@ def check_plan(plan: dict, sources: list) -> dict:
     profile = load_profile(plan.get("profile") or "default")
     layers = [profile["params"], plan.get("params") or {}]
     base = resolve_params(REGISTRY, *layers)
+    if base["blur"]["add"]:
+        raise SkillError("blur.add は、その場面の params に書いてください。全体に書くと、どの素材の時刻か決まりません")
     scenes, seen = [], set()
     for i, raw in enumerate(plan["scenes"], 1):
         where = f"{i} 番目の場面"
@@ -81,6 +83,10 @@ def check_plan(plan: dict, sources: list) -> dict:
                 # 外れた指定を黙って無視すると、消したつもりの声が残る
                 if parse_time(b) <= start or parse_time(a) >= end:
                     raise SkillError(f"{where}の audio.{name} の {a} から {b} は、場面の外です。素材の中の時刻で指定してください")
+        for area in params["blur"]["add"]:
+            # 外れた指定を黙って無視すると、隠したつもりの物が写る
+            if area["points"][0][0] < start or area["points"][-1][0] > end:
+                raise SkillError(f"{where}の blur.add の時刻が、場面の外です。素材の中の時刻で指定してください: {area['points']}")
         scenes.append({"id": sid, "source": raw["source"], "start": start, "end": min(end, limit), "kind": kind,
                        "speed": speed, "params": params, "reason": raw.get("reason", "")})
     fill_speeds(scenes, base["condense"]["target_seconds"], base["condense"]["max_speed"])

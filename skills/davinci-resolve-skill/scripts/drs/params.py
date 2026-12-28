@@ -12,7 +12,7 @@ STAGES = ("before", "resolve", "after")
 
 @dataclass(frozen=True)
 class Param:
-    type: str  # number / integer / boolean / choice / ranges / path
+    type: str  # number / integer / boolean / choice / ranges / path / areas
     default: object
     help: str
     min: float | None = None
@@ -51,7 +51,35 @@ class Param:
                     raise SkillError(f"{name} の開始は終了より前にしてください: {item!r}")
                 out.append([a, b])
             return out
+        if self.type == "areas":
+            if not isinstance(value, list):
+                raise SkillError(f'{name} は [{{"points": [[時刻, 左, 上, 幅, 高さ], …]}}, …] で指定してください: {value!r}')
+            return [_area(name, item) for item in value]
         raise AssertionError(self.type)
+
+
+def _area(name: str, item) -> dict:
+    """場所を指定したぼかし。隠したつもりの所が残らないように、読み取れない指定は断る。"""
+    if not isinstance(item, dict) or set(item) - {"points", "from", "to"} or not isinstance(item.get("points"), list) or not item["points"]:
+        raise SkillError(f"{name} の項目に書けるのは points (必須)、from、to です: {item!r}")
+    points = []
+    for p in item["points"]:
+        if not isinstance(p, (list, tuple)) or len(p) != 5:
+            raise SkillError(f"{name} の points は [時刻, 左, 上, 幅, 高さ] の並びにしてください: {p!r}")
+        at, box = parse_time(p[0]), p[1:]
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in box):
+            raise SkillError(f"{name} の位置と大きさは数値にしてください: {p!r}")
+        x, y, w, h = box
+        if not (0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 and 0 < h <= 1 and x + w <= 1.001 and y + h <= 1.001):
+            raise SkillError(f"{name} の位置と大きさは、画面に収まる 0 から 1 の割合にしてください: {p!r}")
+        points.append([at, x, y, w, h])
+    times = [p[0] for p in points]
+    if times != sorted(set(times)):
+        raise SkillError(f"{name} の points は、重ならない時刻の順に並べてください: {item!r}")
+    start, end = (parse_time(item[k]) if k in item else t for k, t in (("from", times[0]), ("to", times[-1])))
+    if start > times[0] or end < times[-1] or start >= end:
+        raise SkillError(f"{name} の from から to は、points の時刻をすべて含む、長さのある範囲にしてください。points が 1 つなら from と to が要ります: {item!r}")
+    return {"points": points, "from": start, "to": end}
 
 
 @dataclass(frozen=True)

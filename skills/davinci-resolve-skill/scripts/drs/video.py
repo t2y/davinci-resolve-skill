@@ -21,7 +21,10 @@ def threads() -> int:
 
 def frame_indexes(count: int, speed: float, source_fps: str, output_fps: str) -> list:
     """完成品の各コマに使う、場面の始めから数えた素材のコマの番号。"""
-    step = frame_step(speed, source_fps, output_fps)
+    return stepped(count, frame_step(speed, source_fps, output_fps))
+
+
+def stepped(count: int, step: Fraction) -> list:
     # ffmpeg の round と同じく、半分は切り上げる。1 コマでも違うと、補正がずれて細かく震える
     return [int(i * step + Fraction(1, 2)) for i in range(count)]
 
@@ -32,7 +35,7 @@ def fitted(source: dict, width: int, height: int) -> tuple:
     return int(source["width"] * scale) // 2 * 2, int(source["height"] * scale) // 2 * 2
 
 
-def _reader(path, first: int, fps: str, indexes: list, step: Fraction, width: int, height: int, level: str, onboard: bool) -> list:
+def frame_reader(path, first: int, fps: str, count: int, step: Fraction, width: int, height: int, level: str, onboard: bool, tail: str = "") -> list:
     """必要なコマだけを、指定の大きさで読む ffmpeg の引数。"""
     start = max(0.0, (first - 0.5) / float(Fraction(fps)))
     # 間引くコマを先に捨て、4K の画像を GPU から取り出す量を減らす
@@ -42,8 +45,8 @@ def _reader(path, first: int, fps: str, indexes: list, step: Fraction, width: in
         graph = f"{pick},scale_cuda={width}:{height}:format=p010le,hwdownload,format=p010le,{level}format=p010le,setsar=1"
     else:
         head, graph = [], f"{pick},{level}scale={width}:{height},format=p010le,setsar=1"
-    return ["ffmpeg", "-v", "error", *head, "-ss", f"{start:.6f}", "-i", str(path), "-map", "0:v:0", "-an", "-dn", "-vf", graph,
-            "-fps_mode", "passthrough", "-frames:v", str(len(set(indexes)))]
+    return ["ffmpeg", "-v", "error", *head, "-ss", f"{start:.6f}", "-i", str(path), "-map", "0:v:0", "-an", "-dn", "-vf", graph + tail,
+            "-fps_mode", "passthrough", "-frames:v", str(count)]
 
 
 def encoder(mbps: float, share: bool, width: int, height: int) -> list:
@@ -86,11 +89,9 @@ def with_handles(scene: dict, before: int, after: int) -> dict:
     return {**scene, "first": first, "out": out, "end": first + max(1, round(out * step))}
 
 
-def measure_fix(project: Project, scene: dict, video) -> dict | None:
-    """揺れを測り、補正が要る場面なら、補正の値のファイルと大きさを返す。"""
+def motion_file(project: Project, scene: dict, video) -> Path:
+    """コマごとのカメラの動きと、揺れの補正の値のファイル。補正をしなくても、ぼかす人を追うために使う。"""
     p, source = scene["params"]["stabilize"], scene["file"]
-    if p["method"] == "off":
-        return None
     margin = math.ceil(MARGIN * p["smooth_seconds"] * scene["speed"] * Fraction(source["fps"]))
     job = {"first": scene["first"], "end": scene["end"], "from": max(0, scene["first"] - margin), "to": min(last_frame(source), scene["end"] + margin),
            "fps": float(Fraction(source["fps"])), "aspect": source["width"] / source["height"], "speed": scene["speed"], "step": float(step_of(scene)),
@@ -100,7 +101,15 @@ def measure_fix(project: Project, scene: dict, video) -> dict | None:
         found = worker("motion.py", "fix", {**job, "video": str(video), "out": str(out)}, timeout=max(300, (job["to"] - job["from"]) / 10))
         write_json(out.with_name(out.name.removeprefix("part-")).with_suffix(".json"), found)
 
-    path = project.cached("motion", [fingerprint(source), job], ".npz", make)
+    return project.cached("motion", [fingerprint(source), job], ".npz", make)
+
+
+def measure_fix(project: Project, scene: dict, video) -> dict | None:
+    """揺れを測り、補正が要る場面なら、補正の値のファイルと大きさを返す。"""
+    p = scene["params"]["stabilize"]
+    if p["method"] == "off":
+        return None
+    path = motion_file(project, scene, video)
     data = read_json(path.with_suffix(".json"))
     return None if data["shake"] < p["from_shake"] else {**data, "file": str(path), "method": p["method"]}
 
@@ -123,8 +132,8 @@ def warp_proxy(project: Project, scene: dict, proxy, width: int, height: int, fi
 
 
 def render_scene(project: Project, scene: dict, output: dict, fix: dict | None, offset: int = 0, mbps: float = INTERMEDIATE_MBPS,
-                 share: bool = False) -> Path:
-    """場面を中間ファイルにする。fix があれば、補正もかける。offset は、fix を測った始まりから場面までのコマ数。"""
+                 share: bool = False, hide: dict | None = None) -> Path:
+    """場面を中間ファイルにする。fix があれば補正を、hide があればぼかしもかける。offset は、fix を測った始まりから場面までのコマ数。"""
     source, count = scene["file"], scene["out"]
     size = {"width": output["width"], "height": output["height"]}
     width, height = fitted(source, **size)
@@ -132,20 +141,23 @@ def render_scene(project: Project, scene: dict, output: dict, fix: dict | None, 
     level, marks = color_filters(source)
     pad = f"{marks},pad={size['width']}:{size['height']}:-1:-1,setsar=1"
     warp = fix if fix and fix["method"] == "auto" else None
+    blur = hide if hide and hide["any"] else None
     onboard = gpu_reads(source)
     key = [fingerprint(source), scene["first"], scene["end"], scene["speed"], count, scene["fps"], size, mbps, share, gpu(), onboard,
-           [Path(warp["file"]).name, offset] if warp else None]
+           [Path(warp["file"]).name, offset] if warp else None,
+           [Path(blur["file"]).name, blur["cells"]] if blur else None]
     indexes = frame_indexes(count, scene["speed"], source["fps"], scene["fps"])
     step = step_of(scene)
-    read = _reader(source["path"], scene["first"], source["fps"], indexes, step, width, height, level, onboard)
+    read = frame_reader(source["path"], scene["first"], source["fps"], len(set(indexes)), step, width, height, level, onboard)
     limit = max(900, count)
 
     def make(out):
-        if warp:
+        if warp or blur:
             write = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "p010le", "-s", f"{width}x{height}", "-r", scene["fps"],
                      "-i", "-", "-vf", pad, *encoder(mbps, share, **size), "-map_metadata", "-1", str(out)]
-            worker("motion.py", "render", {"fix": warp["file"], "offset": offset, "indexes": indexes, "width": width, "height": height,
-                                           "read": [*read, "-f", "rawvideo", "-"], "write": write, "threads": threads()}, timeout=limit)
+            job = {"fix": warp["file"] if warp else None, "offset": offset, "areas": blur["file"] if blur else None, "cells": blur["cells"] if blur else 6,
+                   "indexes": indexes, "width": width, "height": height, "read": [*read, "-f", "rawvideo", "-"], "write": write, "threads": threads()}
+            worker("motion.py", "render", job, timeout=limit)
             return
         graph = read[read.index("-vf") + 1]
         even = f"setpts=N/({scene['fps']})/TB" if step >= 1 else f"setpts=PTS-STARTPTS,fps={scene['fps']}"

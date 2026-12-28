@@ -19,6 +19,9 @@
     },
     "stabilize": {
       "max_zoom": 1.3
+    },
+    "blur": {
+      "target": "head"
     }
   }
 }

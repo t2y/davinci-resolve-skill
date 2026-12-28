@@ -1,0 +1,401 @@
+"""人の検出、追跡、ぼかす範囲の決定。numpy、OpenCV、ONNX Runtime が要るので、別プロセスとして動かす。
+
+位置と大きさは、画面の幅を 1 とする割合で表す。検出は小さくした画像で行うが、結果はそのまま 4K に使える。
+"""
+
+import json
+import subprocess
+import sys
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+WIDTH = 1920  # 検出に使う画像の幅。4K の遠くの人を落とさず、読み取りの量を減らせる大きさ
+TILE = 640
+POSE_MEAN, POSE_STD = np.array([123.675, 116.28, 103.53], np.float32), np.array([58.395, 57.12, 57.375], np.float32)
+SURE = 0.5  # これに届かない追跡は、確認用の一覧に載せる
+
+
+def grid():
+    cells, strides = [], []
+    for s in (8, 16, 32):
+        n = TILE // s
+        y, x = np.mgrid[:n, :n]
+        cells.append(np.stack([x, y], -1).reshape(-1, 2))
+        strides.append(np.full((n * n, 1), s))
+    return np.concatenate(cells).astype(np.float32), np.concatenate(strides).astype(np.float32)
+
+
+CELLS, STRIDES = grid()
+
+
+def starts(length):
+    """重なりのあるタイルの始まり。境目の人も、どれかのタイルに丸ごと入るようにする。"""
+    if length <= TILE:
+        return [0]
+    count = -(-(length - TILE) // int(TILE * 0.75)) + 1
+    return [round(i * (length - TILE) / (count - 1)) for i in range(count)]
+
+
+class People:
+    def __init__(self, person, pose, gpu, threads, score):
+        import onnxruntime as ort
+
+        self.score = score
+        if gpu and hasattr(ort, "preload_dlls"):
+            ort.preload_dlls()
+        options = ort.SessionOptions()
+        options.log_severity_level, options.intra_op_num_threads = 3, 2 if gpu else threads
+        wanted = ["CUDAExecutionProvider", "CPUExecutionProvider"] if gpu else ["CPUExecutionProvider"]
+        self.session, self.pose = (ort.InferenceSession(str(m), options, providers=wanted) for m in (person, pose))
+        self.name, self.pose_name = self.session.get_inputs()[0].name, self.pose.get_inputs()[0].name
+        self.on_gpu = self.session.get_providers()[0].startswith("CUDA")
+
+    def _one(self, image):
+        blob = image.transpose(2, 0, 1)[None].astype(np.float32)
+        out = self.session.run(None, {self.name: blob})[0][0]
+        score = out[:, 4] * out[:, 5]  # 0 番目の種類が人
+        keep = score > self.score
+        if not keep.any():
+            return np.zeros((0, 5), np.float32)
+        centre = (out[keep, :2] + CELLS[keep]) * STRIDES[keep]
+        size = np.exp(out[keep, 2:4]) * STRIDES[keep]
+        return np.concatenate([centre - size / 2, size, score[keep, None]], 1)
+
+    def __call__(self, image, heads=True):
+        """BGR の画像から、人の (x, y, 幅, 高さ, 点数, 頭) を返す。単位は画素。頭は (中心 x, y, 半径)。"""
+        import cv2
+
+        height, width = image.shape[:2]
+        scale = TILE / max(width, height)
+        whole = np.full((TILE, TILE, 3), 114, np.uint8)
+        small = cv2.resize(image, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
+        whole[:small.shape[0], :small.shape[1]] = small
+        found = self._one(whole)
+        found[:, :4] /= scale
+        boxes, cut = [found], [np.zeros(len(found), bool)]
+        for y in starts(height):
+            for x in starts(width):
+                tile = np.full((TILE, TILE, 3), 114, np.uint8)
+                part = image[y:y + TILE, x:x + TILE]
+                tile[:part.shape[0], :part.shape[1]] = part
+                got = self._one(tile)
+                # 画面の端ではなく、タイルの境目に接する枠は、途中で切れた人である
+                left, top, right, bottom = got[:, 0], got[:, 1], got[:, 0] + got[:, 2], got[:, 1] + got[:, 3]
+                cut.append((x > 0) & (left < 4) | (y > 0) & (top < 4) | (x + TILE < width) & (right > TILE - 4) | (y + TILE < height) & (bottom > TILE - 4))
+                got[:, 0] += x
+                got[:, 1] += y
+                boxes.append(got)
+        boxes = tidy(whole_only(np.concatenate(boxes), np.concatenate(cut)), width, height)
+        return merge([[*b, self._head(image, b)] for b in boxes]) if heads else boxes
+
+    def _head(self, image, box):
+        """体の関節の位置から、頭の中心と半径を求める。後ろ向き、横向き、かがんだ人、端で切れた人にも使える。"""
+        import cv2
+
+        x, y, w, h, _ = box
+        width, height = 192, 256
+        across = max(w, h * width / height) * 1.25
+        scale, cx, cy = width / across, x + w / 2, y + h / 2
+        part = cv2.warpAffine(image, np.array([[scale, 0, width / 2 - scale * cx], [0, scale, height / 2 - scale * cy]]), (width, height))
+        blob = ((part[:, :, ::-1].astype(np.float32) - POSE_MEAN) / POSE_STD).transpose(2, 0, 1)[None]
+        out_x, out_y = (o[0] for o in self.pose.run(None, {self.pose_name: blob}))
+        sure = np.minimum(out_x.max(1), out_y.max(1))
+        # 見つからない関節の位置は、切り出した画像の縁に張り付く。その点を使うと、範囲が大きく外れる
+        for out in (out_x, out_y):
+            where, last = out.argmax(1), out.shape[1] - 1
+            sure = np.where((where < 4) | (where > last - 4), 0, sure)
+        # 出力は、入力の 2 倍の細かさの位置ごとの点数
+        at = np.stack([(out_x.argmax(1) / 2 - width / 2) / scale + cx, (out_y.argmax(1) / 2 - height / 2) / scale + cy], 1)
+        return head_from(at, sure, h)
+
+
+def head_from(at, sure, tall):
+    """鼻、目、耳 (0-4) と肩 (5, 6) から、髪や帽子まで入る円を決める。頭がはっきりしなければ None。"""
+    seen = sure[:5] > 0.3
+    if seen.sum() < 2:
+        return None
+    face = at[:5][seen].mean(0)
+    reach = [0.05 * tall, 1.5 * np.linalg.norm(at[:5][seen] - face, axis=1).max()]
+    up = np.array([0.0, -1.0])
+    shoulders = at[5:7][sure[5:7] > 0.3]
+    if len(shoulders):
+        neck = shoulders.mean(0) - face
+        long = np.linalg.norm(neck)
+        # 肩が見当外れの所に出ることがあるので、体の大きさに合う長さだけを信じる
+        if long < 0.45 * tall:
+            reach.append(0.75 * long)
+            up = -neck / max(long, 1e-6)
+    radius = max(reach)
+    centre = face + up * 0.25 * radius
+    return [float(centre[0]), float(centre[1]), float(radius)]
+
+
+def overlap(a, b):
+    """(重なり / 合わせた広さ, 重なり / a の広さ)"""
+    w = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    h = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0, 0.0
+    area = w * h
+    return area / (a[2] * a[3] + b[2] * b[3] - area), area / (a[2] * a[3])
+
+
+def whole_only(boxes, cut):
+    """タイルで切れた枠のうち、同じ人の切れていない枠があるものを除く。"""
+    full = boxes[~cut]
+    keep = [not c or not any(o[2] * o[3] >= b[2] * b[3] and overlap(b, o)[1] > 0.3 for o in full) for b, c in zip(boxes, cut)]
+    return boxes[np.array(keep, bool)]
+
+
+def tidy(boxes, width, height):
+    """同じ人の重なった枠をまとめる。"""
+    kept = []
+    for box in sorted((list(map(float, b)) for b in boxes), key=lambda b: -b[4]):
+        x0, y0 = max(0.0, box[0]), max(0.0, box[1])
+        box[2], box[3] = min(width, box[0] + box[2]) - x0, min(height, box[1] + box[3]) - y0
+        box[0], box[1] = x0, y0
+        if box[2] < 4 or box[3] < 6:
+            continue
+        if all(overlap(box, other)[0] <= 0.5 for other in kept):
+            kept.append(box)
+    # 大きな枠の下の方に収まる枠は、タイルで切れた脚などである。上の方なら、後ろにいる別の人かもしれないので残す
+    return [b for b in kept if not any(o is not b and overlap(b, o)[1] > 0.75 and b[1] > o[1] + 0.25 * o[3] for o in kept)]
+
+
+def merge(people):
+    """タイルの境目で切れて 2 つになった同じ人を、頭の位置から 1 つにまとめる。"""
+    kept = []
+    for p in sorted(people, key=lambda p: (p[5] is None, -p[4])):
+        same = False
+        for o in kept:
+            if p[5] and o[5]:
+                apart = np.hypot(p[5][0] - o[5][0], p[5][1] - o[5][1])
+                size = max(p[5][2], o[5][2]) / max(1e-9, min(p[5][2], o[5][2]))
+                same |= bool(apart < 0.5 * min(p[5][2], o[5][2]) and size < 2)
+            elif not p[5] and o[5]:
+                # 頭が見えず、別の人の枠に収まる同じくらいの幅の枠は、その人の胴や脚である。細い枠は後ろの人かもしれないので残す
+                shared = overlap(p, o)[1]
+                same |= shared > 0.6 and p[2] > 0.5 * o[2]
+                # 腕の分だけはみ出した胴の枠と、何人かをまたぐ横長の枠
+                x, y, _ = o[5]
+                if p[0] < x < p[0] + p[2]:
+                    same |= shared > 0.4 and p[1] > y and p[2] > 0.5 * o[2]
+                    same |= p[1] <= y < p[1] + p[3] and p[2] > p[3]
+        if not same:
+            kept.append(p)
+    return kept
+
+
+def detect(job):
+    """選んだコマで人を探す。read は、そのコマだけを BGR で書き出す ffmpeg の引数。"""
+    width, height = job["width"], job["height"]
+    finder = People(job["person"], job["pose"], job["gpu"], job["threads"], job["score"])
+    size, found, waiting = width * height * 3, [], deque()
+    reader = subprocess.Popen(job["read"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+
+    def one(raw):
+        image = np.frombuffer(raw, np.uint8).reshape(height, width, 3)
+        return [[v / width for v in p[:4]] + [round(p[4], 3), p[5] and [v / width for v in p[5]]] for p in finder(image)]
+
+    with ThreadPoolExecutor(1) as pool:  # 読み取りと検出を並べる
+        for _ in job["indexes"]:
+            raw = reader.stdout.read(size)
+            if len(raw) < size:
+                break
+            waiting.append(pool.submit(one, raw))
+            while len(waiting) > 6:
+                found.append(waiting.popleft().result())
+        found += [w.result() for w in waiting]
+    reader.stdout.close()
+    reader.terminate()
+    reader.wait()
+    if len(job["indexes"]) - len(found) > 2 or not found:
+        raise RuntimeError(f"{len(job['indexes'])} コマのうち {len(found)} コマしか読めませんでした")
+    found += [found[-1]] * (len(job["indexes"]) - len(found))
+    return {"on_gpu": finder.on_gpu, "frames": [[i, boxes] for i, boxes in zip(job["indexes"], found)]}
+
+
+def crowds(job):
+    """縮小画像ごとに、写っている人の数を数える。見本に向く所を選ぶためだけに使う。"""
+    import cv2
+
+    finder = People(job["person"], job["pose"], job["gpu"], job["threads"], 0.4)
+    return {"counts": [len(finder(cv2.imread(f), heads=False)) for f in job["files"]]}
+
+
+def camera(centre, steps, count):
+    """始めのコマの座標から、各コマの座標へ移す行列。カメラの揺れを除いて人の動きを追うために使う。"""
+    out = [np.eye(3)]
+    for dx, dy, angle in steps[:count - 1]:
+        cos, sin = np.cos(angle), np.sin(angle)
+        x, y = centre
+        out.append(np.array([[cos, -sin, x - cos * x + sin * y + dx], [sin, cos, y - sin * x - cos * y + dy], [0, 0, 1]]) @ out[-1])
+    return out + [out[-1]] * (count - len(out))
+
+
+def carry(box, start, end):
+    """枠の中心を、あるコマの座標から別のコマの座標へ移す。"""
+    x, y, _ = end @ np.linalg.solve(start, np.array([box[0] + box[2] / 2, box[1] + box[3] / 2, 1.0]))
+    return [x - box[2] / 2, y - box[3] / 2, box[2], box[3], *box[4:]]
+
+
+def near(a, b, lost=False):
+    """同じ人の続きらしさ。0 なら別の人とみなす。lost は、しばらく見失っていたとき。"""
+    both, _ = overlap(a, b)
+    size = max(a[2] * a[3], b[2] * b[3]) / max(1e-9, min(a[2] * a[3], b[2] * b[3]))
+    apart = np.hypot(a[0] + a[2] / 2 - b[0] - b[2] / 2, a[1] + a[3] / 2 - b[1] - b[3] / 2) / max(a[2], a[3], b[2], b[3])
+    if size > (2 if lost else 4) or (both < 0.1 and apart > (0.5 if lost else 0.8)) or (lost and both < 0.3):
+        return 0.0
+    return both + max(0.0, 1 - apart) * 0.5
+
+
+def link(frames, views, patience, every):
+    """コマごとの枠を、人ごとにつなぐ。patience コマまでは、見えなくなっても続きを待つ。
+
+    見失ったあとは条件を厳しくする。去った人と別の人をつなぐと、間を補うぼかしが、誰もいない所を横切る。
+    """
+    done, live = [], []
+    for index, boxes in frames:
+        done += [t for t in live if index - t[-1][0] > patience]
+        live = [t for t in live if index - t[-1][0] <= patience]
+        pairs = []
+        for j, t in enumerate(live):
+            last, box = t[-1]
+            moved, lost = carry(box, views[last], views[index]), index - last > 3 * every
+            if len(t) > 1 and not lost:
+                # すれ違う人は速く動くので、直前の動きが続くものとして探す
+                before, old = t[-2]
+                here, pace = carry(old, views[before], views[last]), min(1.0, (index - last) / (last - before))
+                moved[0] += (box[0] + box[2] / 2 - here[0] - here[2] / 2) * pace
+                moved[1] += (box[1] + box[3] / 2 - here[1] - here[3] / 2) * pace
+            pairs += [(near(moved, b, lost), j, k) for k, b in enumerate(boxes)]
+        pairs.sort(reverse=True)
+        used, taken = set(), set()
+        for score, j, k in pairs:
+            if score > 0 and j not in used and k not in taken:
+                live[j].append((index, boxes[k]))
+                used.add(j)
+                taken.add(k)
+        live += [[(index, b)] for k, b in enumerate(boxes) if k not in taken]
+    return done + live
+
+
+def area_of(box, target, margin, ratio):
+    """1 人の枠から、ぼかす楕円 (中心 x, y, 半径 x, y) を決める。ratio は画面の高さ (幅を 1 とする)。"""
+    x, y, w, h, _, head = box
+    if target == "body" or h < 0.05 * ratio:
+        rx, ry, cx, cy = w / 2 * 1.2, h / 2 * 1.15, x + w / 2, y + h / 2
+    elif head:
+        cx, cy, size = head
+        rx, ry = (size * 0.8, size * 0.95) if target == "face" else (size * 1.05, size * 1.2)
+    else:
+        # 頭の位置が分からない人は、枠の上の部分を、幅いっぱいにぼかす
+        tall = min(h, max(0.24 * h, 0.5 * w))
+        rx, ry, cx, cy = w / 2 * 1.1, tall / 2 * 1.3, x + w / 2, y + tall / 2
+    return [cx, cy, rx * (1 + margin), ry * (1 + margin)]
+
+
+def regions(job):
+    """検出を人ごとにつなぎ、使うコマのすべてについて、ぼかす楕円を決める。"""
+    frames, count, indexes = job["frames"], job["count"], job["indexes"]
+    offset = job["offset"]
+    views = camera((0.5, job["ratio"] / 2), np.load(job["motion"])["steps"][offset:offset + count - 1], count)
+    wanted, areas = set(indexes), {i: [] for i in indexes}
+    tracks, notes = link(frames, views, job["patience"], job["every"]), []
+    for track in tracks:
+        best = max(b[4] for _, b in track)
+        # 前後の検出の中央の値と自分の大きい方に合わせ、端がのぞくのも、1 コマだけの外れた値が広がるのも防ぐ
+        shapes = [(i, area_of(b, job["target"], job["margin"], job["ratio"])) for i, b in track]
+        around = [np.median([s[1][2:] for s in shapes[max(0, k - 2):k + 3]], axis=0) for k in range(len(shapes))]
+        shapes = [(i, [a[0], a[1], min(max(a[2], m[0]), 1.5 * m[0]), min(max(a[3], m[1]), 1.5 * m[1])]) for (i, a), m in zip(shapes, around)]
+        first, last = shapes[0][0], shapes[-1][0]
+        # 画面の端から入り、端へ出ていく人は、見えなくなったあとまでぼかさない
+        edge = lambda b: min(b[0], 1 - b[0] - b[2]) < 0.01 or b[1] + b[3] > job["ratio"] - 0.01
+        lead, tail = (int(np.ceil(job["every"] if edge(track[k][1]) else job["hold"])) for k in (0, -1))
+        for i in range(max(0, first - lead), min(count, last + tail + 1)):
+            if i not in wanted:
+                continue
+            areas[i].append(_at(shapes, i, views, job["patience"]))
+        longest = max((b[0] - a[0] for a, b in zip(track, track[1:])), default=0)
+        reasons = [name for name, bad in (("点数が低い", best < SURE), ("短い間だけ", len(track) < 3), ("途中で見失った", longest > job["every"] * 3)) if bad]
+        middle = track[len(track) // 2]
+        notes.append({"from": first, "to": last, "score": round(best, 2), "seen": len(track), "reasons": reasons, "at": middle[0], "box": [round(v, 4) for v in middle[1][:4]]})
+    for a in job["add"]:
+        shapes = [(i, box) for i, *box in a["points"]]
+        for i in indexes:
+            if a["from"] <= i <= a["to"]:
+                areas[i].append([*_at(shapes, i, views, job["patience"], sure=True), 1])
+    return {"areas": [[i, areas[i]] for i in indexes], "people": notes}
+
+
+def _at(shapes, i, views, patience, sure=False):
+    """コマ i での範囲。検出したコマの間は、カメラの動きを除いて補う。sure は、人が決めた範囲なので広げないとき。"""
+    after = next((k for k, (j, _) in enumerate(shapes) if j >= i), None)
+    if after is None or after == 0:
+        j, a = shapes[-1] if after is None else shapes[0]
+        # 見えていない間は、位置が不確かな分だけ広げる
+        grow = 1.0 if j == i or sure else 1.2
+        got = _move(a, views[j], views[i])
+    else:
+        (k, b), (j, a) = shapes[after - 1], shapes[after]
+        part = (i - k) / (j - k)
+        p, q = _move(b, views[k], views[i]), _move(a, views[j], views[i])
+        grow = 1.0 if j == i or sure else 1 + min(0.3, (j - k) / max(1, patience) * 0.3)
+        got = q if j == i else [p[0] * (1 - part) + q[0] * part, p[1] * (1 - part) + q[1] * part, max(p[2], q[2]), max(p[3], q[3])]
+    return [round(float(v), 5) for v in (got[0], got[1], got[2] * grow, got[3] * grow)]
+
+
+def _move(area, start, end):
+    x, y, _ = end @ np.linalg.solve(start, np.array([area[0], area[1], 1.0]))
+    return [x, y, area[2], area[3]]
+
+
+def look(job):
+    """ぼかす場所を決めるための、目盛り付きの画像。今ぼかしている範囲を、枠で重ねる。"""
+    import cv2
+
+    width, height, size = job["width"], job["height"], job["width"] * job["height"] * 3
+    areas = dict(json.loads(Path(job["areas"]).read_text(encoding="utf-8"))["areas"]) if job["areas"] else {}
+    tiles = []
+    for index, label, read in job["frames"]:
+        raw = subprocess.run(read, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout
+        if len(raw) < size:
+            raise RuntimeError(f"{label} のコマを読めませんでした")
+        image = np.frombuffer(raw, np.uint8, size).reshape(height, width, 3).copy()
+        lines = image.copy()
+        for i in range(1, 10):
+            cv2.line(lines, (width * i // 10, 0), (width * i // 10, height), (255, 255, 255), 1)
+            cv2.line(lines, (0, height * i // 10), (width, height * i // 10), (255, 255, 255), 1)
+        image = cv2.addWeighted(image, 0.6, lines, 0.4, 0)
+        for cx, cy, rx, ry, *square in areas.get(index, []):
+            cx, cy, rx, ry = (v * width for v in (cx, cy, rx, ry))
+            if square and square[0]:
+                cv2.rectangle(image, (int(cx - rx), int(cy - ry)), (int(cx + rx), int(cy + ry)), (0, 255, 255), 2)
+            else:
+                cv2.ellipse(image, ((cx, cy), (2 * rx, 2 * ry), 0), (0, 255, 255), 2)
+        texts = [(f".{i}", width * i // 10 + 2, height - 6) for i in range(1, 10)] + [(f".{i}", 2, height * i // 10 - 3) for i in range(1, 10)]
+        for text, x, y in [*texts, (label, 30, 24)]:
+            cv2.putText(image, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.putText(image, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
+        tiles.append(image)
+    if len(tiles) % 2:
+        tiles.append(np.zeros_like(tiles[0]))
+    if not cv2.imwrite(job["out"], np.vstack([np.hstack(tiles[i:i + 2]) for i in range(0, len(tiles), 2)]), [cv2.IMWRITE_JPEG_QUALITY, 90]):
+        raise RuntimeError(f"{job['out']} に書けませんでした")
+    return {}
+
+
+def main():
+    command, job = sys.argv[1], json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+    try:
+        result = {"detect": detect, "regions": regions, "crowds": crowds, "look": look}[command](job)
+    except RuntimeError as e:
+        raise SystemExit(str(e)) from None
+    Path(job["result"]).write_text(json.dumps(result), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

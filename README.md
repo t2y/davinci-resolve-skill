@@ -12,13 +12,14 @@ Blackmagic Design が提供するものではありません。
 | `condense` | 長い動画を目標の長さにする。見せ場を等速で残し、つなぎを早送りにする | 使える |
 | `audio` | 2 人の声の大きさをそろえ、声の無い間の息切れや風を下げる。用意した曲を、会話に合わせた音量で流す | 使える |
 | `stabilize` | カメラの回転と揺れを抑える。早送りの区間にも使える | 使える |
-| `blur` | 顔などをぼかす | 開発中 |
+| `blur` | 写っている人を探し、顔、頭、全身のどれかをぼかす。場所と時刻も指定できる | 使える |
 
 各機能は、動画の種別に依存しません。
 違いはパラメーターで与え、よく使う値の組はプロファイルにまとめます。
 登山の動画用に `hiking` を同梱しています。
 
-**ぼかしの機能ができるまでは、他人の顔などが写った動画を、この skill の出力のまま公開しないでください。**
+**自動のぼかしには見落としがあります。公開する前に、必ず動画を最後まで見て確かめてください。**
+確かめ方は [ぼかしと、公開前の確認](skills/davinci-resolve-skill/references/privacy.md) にあります。
 
 ## 進め方
 
@@ -51,6 +52,8 @@ npx skills add <このリポジトリ> -g -a claude-code
 ~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill doctor
 ```
 
+NVIDIA の GPU があれば、`setup --gpu --yes` にすると、ぼかす人を探す処理が 10 倍ほど速くなります（取得 1.5 GB）。
+
 ## 使い方
 
 エージェントに、普通の言葉で頼みます。
@@ -64,6 +67,7 @@ npx skills add <このリポジトリ> -g -a claude-code
 ```bash
 resolve-skill audio in.mp4 -o out.mp4 --set gate_db=20
 resolve-skill stabilize in.mp4 -o out.mp4 --set max_zoom=1.3
+resolve-skill blur in.mp4 -o out.mp4 --set target=face
 resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60
 ```
 
@@ -73,7 +77,10 @@ resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60
 |---|---|---|
 | [Silero VAD](https://github.com/snakers4/silero-vad) | MIT | 声の有無の判定 |
 | [ONNX Runtime](https://onnxruntime.ai) | MIT | モデルの実行 |
-| [OpenCV](https://opencv.org) | Apache-2.0 | 揺れの測定と補正 |
+| [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX)（[OpenCV Zoo](https://github.com/opencv/opencv_zoo) の配布版） | Apache-2.0 | 人の検出 |
+| [RTMPose](https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose) | Apache-2.0 | 頭の位置の推定 |
+| [OpenCV](https://opencv.org) | Apache-2.0 | 揺れの測定と補正、ぼかし |
+| NVIDIA の CUDA のライブラリー（`setup --gpu` だけ） | NVIDIA の利用許諾 | GPU での検出 |
 | [NumPy](https://numpy.org) | BSD-3-Clause | 音声と揺れの計算 |
 
 これらは同梱せず、`setup` が公式の配布元から取ります。

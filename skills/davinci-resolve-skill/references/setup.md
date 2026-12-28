@@ -11,7 +11,7 @@
 | ffmpeg | 8.0.1 | 変換、下見、検証 |
 | Python | 3.14.4（3.12 以上） | コマンドの本体 |
 | Node.js | 26 | skill のインストールだけに使う |
-| NVIDIA のドライバー | 580 | 任意。変換が速くなる |
+| NVIDIA のドライバー | 580 | 任意。変換と、ぼかす人を探す処理が速くなる |
 
 macOS と Windows は未対応である。
 
@@ -45,6 +45,14 @@ MTS などは、画質を変えずに MKV へ入れ替えるコマンドを表�
    ~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill setup --yes
    ```
 
+   NVIDIA の GPU があり、ぼかしを使うなら、`--gpu` も付ける。
+   人を探す処理が 10 倍ほど速くなるが、1.5 GB を取得し、2.6 GB のディスクを使う。
+   Linux の x86_64 と、CUDA 13 に対応したドライバー（580 以上）が要る。
+
+   ```bash
+   ~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill setup --gpu --yes
+   ```
+
 5. **確認** する。すべてが `ok` か `warn` なら使える。
 
    ```bash
@@ -55,7 +63,7 @@ MTS などは、画質を変えずに MKV へ入れ替えるコマンドを表�
 
 | 場所 | 中身 | 消してよいか |
 |---|---|---|
-| `~/.local/share/davinci-resolve-skill/` | Python のパッケージ、モデル | よい。`setup --yes` で元に戻る |
+| `~/.local/share/davinci-resolve-skill/` | Python のパッケージ、モデル | よい。`setup --yes`（GPU も使うなら `setup --gpu --yes`）で元に戻る |
 | `~/.cache/davinci-resolve-skill/work/` | 軽い写し、中間ファイル | よい。次の実行で作り直すので時間がかかる。`--drp` で渡したプロジェクトは、ここのファイルを使う |
 | `~/.cache/davinci-resolve-skill/resolve/` | 隔離した Resolve の設定とプロジェクト | よい。次の起動が遅くなる |
 | 利用者が選んだ作業フォルダー | 要望書、構成案、同意の記録、下見、完成品 | 残す。作り直しに要る |
@@ -65,14 +73,16 @@ OS のパッケージ以外で管理者権限が要るものは無い。
 
 ## 固定した版の更新
 
-Python のパッケージは `scripts/requirements.txt` に、モデルは `scripts/models.json` に、版とハッシュを固定している。
+Python のパッケージは `scripts/requirements.txt` と `scripts/requirements-gpu.txt` に、モデルは `scripts/models.json` に、版とハッシュを固定している。
 
 1. PyPI の JSON（`https://pypi.org/pypi/<名前>/<版>/json`）から、wheel の SHA-256 を取り、`requirements.txt` を書き換える。
+   `requirements-gpu.txt` にも同じパッケージがあるので、版をそろえる。`onnxruntime` だけは `onnxruntime-gpu` に替わる。
 2. モデルは、配布元のタグを URL に入れ、取得したファイルの SHA-256 と大きさを `models.json` に書く。
+   zip で配られるものは、zip の SHA-256 を `archive_sha256` に、中のファイルの場所を `member` に書く。
 3. `DRS_DATA` を空のフォルダーに向けて `setup --yes` を実行し、テストを通す。
 
-入れているパッケージは、NumPy と ONNX Runtime（声の判定と音声の計算）、OpenCV（揺れの測定と補正）と、それらが使うものである。
-skill を更新して `doctor` の `追加の道具` が `ng` になったら、`setup --yes` をやり直す。
+入れているパッケージは、NumPy と ONNX Runtime（声の判定、人の検出、音声の計算）、OpenCV（揺れの測定と補正、ぼかし）と、それらが使うものである。
+skill を更新して `doctor` の `追加の道具` か `モデル` が `ng` になったら、`setup --yes` をやり直す。
 
 Resolve を更新したら、[pitfalls.md](pitfalls.md) の「版が変わったとき」に従う。
 
@@ -82,4 +92,5 @@ Resolve を更新したら、[pitfalls.md](pitfalls.md) の「版が変わった
 |---|---|
 | `追加の道具` が `ng` | `setup --yes` をやり直す。直らなければ `~/.local/share/davinci-resolve-skill/` を消してからやり直す |
 | Resolve に接続できない | 画面で起動し、ライセンスと最初の設定が済んでいるかを見る。`~/.cache/davinci-resolve-skill/resolve.log` も見る |
+| 人を探す処理が遅い | `doctor` の `ぼかしの GPU` を見る。`setup --gpu --yes` で GPU を使える |
 | 解析が遅い | `doctor` の `NVENC` を見る。GPU が使えないと CPU で変換する |

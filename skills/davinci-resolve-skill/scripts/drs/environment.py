@@ -1,10 +1,12 @@
 """追加の道具の導入と、前提の確認。利用者のシステムには触れず、専用の場所だけに入れる。"""
 
+import platform
 import re
 import shutil
 import sys
 import tempfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from . import VERIFIED_RESOLVE
@@ -15,6 +17,11 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 
 def venv_python() -> Path:
     return data_root() / "venv" / "bin" / "python"
+
+
+def gpu_python() -> Path:
+    """人の検出を GPU で行うための Python。`setup --gpu` を使ったときだけある。"""
+    return data_root() / "venv-gpu" / "bin" / "python"
 
 
 def model_path(name: str) -> Path:
@@ -42,31 +49,52 @@ def fetch_model(name: str, spec: dict) -> None:
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
-        part = Path(tmp.name)
+        part, inner = Path(tmp.name), Path(tmp.name + ".inner")
         try:
             with urllib.request.urlopen(spec["url"], timeout=60) as response:
                 shutil.copyfileobj(response, tmp)
             tmp.flush()
-            if file_sha256(part) != spec["sha256"]:
-                raise SkillError(f"取得したモデル {name} の SHA-256 が合わないので使いません: {spec['url']}")
-            part.replace(target)
+            check = lambda path, want: file_sha256(path) == want or _refuse(name, spec)
+            check(part, spec.get("archive_sha256", spec["sha256"]))
+            if "member" in spec:
+                with zipfile.ZipFile(part) as archive, archive.open(spec["member"]) as packed, open(inner, "wb") as out:
+                    shutil.copyfileobj(packed, out)
+                check(inner, spec["sha256"])
+                inner.replace(target)
+            else:
+                part.replace(target)
         finally:
             part.unlink(missing_ok=True)
+            inner.unlink(missing_ok=True)
 
 
-def setup(yes: bool) -> None:
+def _refuse(name: str, spec: dict):
+    raise SkillError(f"取得したモデル {name} の SHA-256 が合わないので使いません: {spec['url']}")
+
+
+def _install(folder: Path, wanted: str, timeout: float) -> None:
+    if not (folder / "bin" / "python").is_file():
+        data_root().mkdir(parents=True, exist_ok=True)
+        run([sys.executable, "-m", "venv", folder], timeout=120)
+    run([folder / "bin" / "python", "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--require-hashes",
+         "--only-binary", ":all:", "-r", SCRIPTS / wanted], timeout=timeout)
+
+
+def setup(yes: bool, gpu: bool = False) -> None:
     models = read_json(SCRIPTS / "models.json")
     info(f"次のものを {data_root()} だけに入れます。")
     info(f"  Python のパッケージ: {SCRIPTS / 'requirements.txt'} に書いた版")
     for name, m in models.items():
         info(f"  モデル {name}: {m['bytes'] / 1e6:.1f} MB、{m['license']}、{m['url']}")
+    if gpu:
+        if platform.machine() != "x86_64":
+            raise SkillError("GPU 用のパッケージは x86_64 だけにあります。--gpu を付けずに実行してください")
+        info(f"  GPU で人を探すためのパッケージ: {SCRIPTS / 'requirements-gpu.txt'} に書いた版 (取得 1.5 GB、展開後 2.6 GB)")
     if not yes:
-        raise SkillError("内容を利用者に示し、同意を得てから `resolve-skill setup --yes` を実行してください")
-    if not venv_python().is_file():
-        data_root().mkdir(parents=True, exist_ok=True)
-        run([sys.executable, "-m", "venv", data_root() / "venv"], timeout=120)
-    run([venv_python(), "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--require-hashes",
-         "--only-binary", ":all:", "-r", SCRIPTS / "requirements.txt"], timeout=900)
+        raise SkillError("内容を利用者に示し、同意を得てから `resolve-skill setup --yes` を実行してください" + ("。--gpu も付けてください" if gpu else ""))
+    _install(data_root() / "venv", "requirements.txt", 900)
+    if gpu:
+        _install(data_root() / "venv-gpu", "requirements-gpu.txt", 3600)
     for name, m in models.items():
         fetch_model(name, m)
     info("追加の道具を入れました。")
@@ -111,6 +139,14 @@ def doctor() -> list:
         add("ok" if ok else "ng", "追加の道具", str(data_root()) if ok else "壊れています。`resolve-skill setup` をやり直してください")
     else:
         add("ng", "追加の道具", "`resolve-skill setup` を実行してください")
+    lacking = [n for n in read_json(SCRIPTS / "models.json") if not model_path(n).is_file()]
+    add("ng" if lacking else "ok", "モデル", f"{', '.join(lacking)} がありません。`resolve-skill setup` を実行してください" if lacking else "あります")
+    if gpu_python().is_file():
+        code = "import onnxruntime as o; o.preload_dlls(); import sys; sys.exit('CUDAExecutionProvider' not in o.get_available_providers())"
+        ok = run([gpu_python(), "-c", code], check=False, timeout=120).returncode == 0
+        add("ok" if ok else "warn", "ぼかしの GPU", "使えます" if ok else "動きません。`resolve-skill setup --gpu` をやり直してください")
+    else:
+        add("warn", "ぼかしの GPU", "無いので、人を探す処理が CPU になり、10 倍以上かかります。NVIDIA の GPU があれば `resolve-skill setup --gpu` で入れられます")
     busy = other_resolve()
     add("warn" if busy else "ok", "起動中の Resolve", f"PID {busy}。使う工程では止まります" if busy else "ありません")
     add("warn" if port_in_use() and not busy else "ok", "ポート 1144", "使われています" if port_in_use() else "空いています")

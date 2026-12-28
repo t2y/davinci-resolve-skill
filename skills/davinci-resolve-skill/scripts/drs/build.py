@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 
-from . import music, session
+from . import blur, music, session
 from .analyze import dsp, font, gpu, load_signals
 from .media import check_unchanged, fingerprint, frame_step, last_frame, probe, scene_frames
 from .ops import REGISTRY
@@ -14,7 +14,7 @@ from .params import resolve_params
 from .project import RECORDS, Project, need_space
 from .util import SkillError, digest, hms, info, place, private_dir, read_json, run, write_json
 from .verify import verify
-from .video import INTERMEDIATE_MBPS, handles, measure_fix, render_scene, step_of, threads, warp_proxy, with_handles
+from .video import INTERMEDIATE_MBPS, handles, measure_fix, motion_file, render_scene, step_of, threads, warp_proxy, with_handles
 
 RATE = 48000
 AUDIBLE_DB = -55  # 最も大きい音がこれより小さければ、無音とみなす
@@ -43,7 +43,7 @@ def compile_scenes(project: Project, plan: dict) -> list:
             if keep < 1:
                 raise SkillError(f"場面 {scene['id']} が短すぎます")
             f |= {"out": keep, "end": f["first"] + round(keep * step)}
-        out.append({**scene, **f, "file": source, "at": at, "seconds": float(f["out"] / Fraction(fps))})
+        out.append({**scene, "stop": scene["end"], **f, "file": source, "at": at, "seconds": float(f["out"] / Fraction(fps))})
         at += f["out"]
     return out
 
@@ -185,7 +185,7 @@ def finishing(source: Path, lufs: float) -> tuple:
     """目標の音量にするための増幅と、そのときの音量。"""
     gain, measured = 0.0, music.loudness(source)
     # 音割れを防ぐ処理は音量も下げるので、かけたあとの音量を測って合わせ直す
-    for _ in range(4):
+    for _ in range(7):
         if not math.isfinite(measured) or abs(lufs - measured) <= 0.3 or gain >= 40:
             break
         gain = max(-40.0, min(40.0, gain + lufs - measured))
@@ -262,7 +262,8 @@ def preview(project: Project) -> dict:
     ready.unlink()
     project.mark("preview.json", {"plan": digest(plan), "file": str(out)})
     write_json(project.folder / "other_voices.json", others)
-    return {"file": str(out), **checked, "scenes": len(scenes), "stabilized": stable_table(scenes, fixes), "music": tracks["music"], "other_voices": others}
+    return {"file": str(out), **checked, "scenes": len(scenes), "stabilized": stable_table(scenes, fixes), "music": tracks["music"], "other_voices": others,
+            "blurred": False}
 
 
 def _stable_proxy(project: Project, scene: dict, wide: dict, fix: dict | None, signals: dict) -> Path | None:
@@ -291,6 +292,17 @@ def _fixes(project: Project, plan: dict, scenes: list, signals: dict) -> tuple:
         return wide, list(pool.map(lambda s: measure_fix(project, s, signals[s["source"]]["proxy"]), wide))
 
 
+def _hidden(project: Project, scenes: list, wide: list, signals: dict) -> list:
+    """つなぎの分を含む場面ごとの、ぼかす範囲。"""
+    todo = [w for w in wide if blur.wanted(w)]
+    if not todo:
+        return [None] * len(scenes)
+    with ThreadPoolExecutor(threads()) as pool:
+        motions = list(pool.map(lambda w: motion_file(project, w, signals[w["source"]]["proxy"]), todo))
+    found = iter(blur.hide_all(project, todo, motions))
+    return [next(found) if blur.wanted(w) else None for w in wide]
+
+
 def stable_table(scenes: list, fixes: list) -> list:
     """補正した場面の、1 コマごとの回転 (度) の補正前と補正後。"""
     return [{"scene": s["id"], "method": f["method"], "zoom": f["zoom"], "roll_before": f["before"],
@@ -304,8 +316,21 @@ def _concat(parts: list, out: Path) -> None:
     listing.unlink()
 
 
-def pick_samples(scenes: list, signals: dict, count: int = 2, length: int = 15) -> list:
-    """処理の良し悪しが出やすい所を選ぶ。声と動きがともにある所と、最も揺れる所。"""
+def look(project: Project, out: Path, at=None, time=None, count: int = 4, every: float = 0.5) -> dict:
+    """ぼかす場所を決めるための、目盛り付きの画像。at は (場面, 素材の時刻)、time は完成品の時刻。"""
+    plan = project.plan()
+    scenes = _prepare(project, plan)
+    if time is not None:
+        scene, t = blur.at_output(scenes, time)
+    else:
+        scene, t = next((s for s in scenes if s["id"] == at[0]), None), at[1]
+        if not scene or not scene["start"] <= t <= scene["stop"]:
+            raise SkillError(f"場面 {at[0]} に、素材の時刻 {hms(t)} はありません")
+    return blur.look(project, scene, widened(plan, scene)[0], t, count, every, out)
+
+
+def pick_samples(scenes: list, signals: dict, count: int = 2, length: int = 15, crowd=()) -> list:
+    """処理の良し悪しが出やすい所を選ぶ。声と動きがともにある所、最も揺れる所、人が多く写る所。"""
     talk, shake = [], []
     for s in scenes:
         sig, a, b = signals[s["source"]], math.ceil(s["start"]), int(s["end"] / float(Fraction(s["file"]["fps"])))
@@ -318,7 +343,7 @@ def pick_samples(scenes: list, signals: dict, count: int = 2, length: int = 15) 
             if s["params"]["stabilize"]["method"] != "off":
                 shake.append((motion, s["id"], t))
     chosen = []
-    for found, limit in ((talk, count), (shake, 1)):
+    for found, limit in ((talk, count), (shake, 1), (crowd, 2)):
         added = 0
         for score, sid, t in sorted(found, reverse=True):
             if added < limit and score > 0 and all(sid != c[0] for c in chosen):
@@ -341,7 +366,7 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
     plan, signals = project.plan(), load_signals(project)
     scenes = {s["id"]: s for s in _prepare(project, plan)}
     folder, made = private_dir(project.folder / "samples"), []
-    places = at or pick_samples(list(scenes.values()), signals, length=length)
+    places = at or pick_samples(list(scenes.values()), signals, length=length, crowd=blur.crowded(project, list(scenes.values()), length))
     if not places:
         raise SkillError("見本に向く場面を選べません。`--at 場面の番号@素材の中の時刻` で指定してください (例: --at 3@0:12:30)")
     for speed in speeds or []:
@@ -391,8 +416,8 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
 
 def _check_variant(change: dict) -> None:
     """見本の映像や音に表れない指定は、違いが無いと誤って判断されないように断る。"""
-    if set(change) - {"audio", "stabilize"}:
-        raise SkillError("見本の案で比べられるのは audio と stabilize だけです。早送りの速さは --speed で比べてください")
+    if set(change) - {"audio", "stabilize", "blur"}:
+        raise SkillError("見本の案で比べられるのは audio、stabilize、blur だけです。早送りの速さは --speed で比べてください")
     if {"target_lufs", "music", "music_fade"} & set(change.get("audio", {})):
         raise SkillError("audio の target_lufs、music、music_fade は全体で決まるので、見本では比べられません。構成案を変えて、下見で確かめてください")
     if change.get("stabilize", {}).get("method") == "resolve":
@@ -408,7 +433,7 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
     clip = {**scene, "speed": speed, "start": t, "out": frames, "first": first}
     clip["end"] = first + max(1, round(frames * step_of(clip)))
     now = scene["params"]
-    before = {**now, "stabilize": {**now["stabilize"], "method": "off"}}
+    before = {**now, "stabilize": {**now["stabilize"], "method": "off"}, "blur": {**now["blur"], "target": "off", "add": []}}
     if not fast:
         before["audio"] = {**now["audio"], "normal": "original", "mute": [], "music": None, "music_under_db": music.OFF}
     if now["stabilize"]["method"] == "resolve":
@@ -420,12 +445,15 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
         # 本番と同じ拡大率になるように、場面の全体で測った補正から、見本の分を使う
         whole = {**(widened(plan, scene)[0] if inside else clip), "params": params}
         fix = measure_fix(project, whole, signals[scene["source"]]["proxy"])
-        picture = render_scene(project, clip, project.data["output"], fix, offset=first - whole["first"], mbps=40, share=True)
+        proxy, shift = signals[scene["source"]]["proxy"], first - whole["first"]
+        shown = {**clip, "params": params}
+        hide = blur.hidden(project, shown, motion_file(project, whole, proxy), shift) if blur.wanted(shown) else None
+        picture = render_scene(project, clip, project.data["output"], fix, offset=shift, mbps=40, share=True, hide=hide)
         [wav] = scene_tracks(project, [{**clip, "params": params}], signals, balance)["wavs"]
         label = f"x{speed:g}-{name}" if fast else name
         out, raw = folder / f"scene{scene['id']:03d}-{int(t):05d}s-{label}.mp4", project.cache / "sample-joined.mkv"
-        made.append({"scene": scene["id"], "at": hms(t), "case": label, "file": str(out), "settings": {k: params[k] for k in ("audio", "stabilize")},
-                     "stabilized": stable_table([scene], [fix])})
+        made.append({"scene": scene["id"], "at": hms(t), "case": label, "file": str(out), "settings": {k: params[k] for k in ("audio", "stabilize", "blur")},
+                     "stabilized": stable_table([scene], [fix]), "blurred": blur.table([shown], [hide])})
         run(["ffmpeg", "-v", "error", "-y", "-i", picture, "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-t", f"{seconds:.6f}", raw], timeout=300)
         if fast or name != "before":
             # もう一度大きくすると、曲や環境音だけが大きくなり、本番とのつり合いが変わる
@@ -447,9 +475,10 @@ def estimate(scenes: list) -> dict:
     seconds, video = 60.0, 0.0
     for s in scenes:
         source = (s["end"] - s["first"]) / float(Fraction(s["file"]["fps"]))
-        warp = s["params"]["stabilize"]["method"] == "auto"
+        blurred, method = blur.wanted(s), s["params"]["stabilize"]["method"]
+        warp = method == "auto" or blurred
         rendered = warp or s["kind"] == "fast"
-        seconds += job_seconds(source, s["seconds"], s["params"]["stabilize"]["method"] != "off", warp, rendered)
+        seconds += blur.look_seconds(s) / (1.5 if blur.on_gpu() else 1) + job_seconds(source, s["seconds"], method != "off" or blurred, warp, rendered)
         video += s["seconds"] * INTERMEDIATE_MBPS if rendered else 0
     total = sum(s["seconds"] for s in scenes)
     return {"seconds": seconds, "bytes": (video + total * 45 * 2) * 1e6 / 8 + total * RATE * 4 * 3, "output_bytes": total * 45e6 / 8}
@@ -483,10 +512,11 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     jobs, wavs, sound = [], tracks["wavs"], tracks["audible"]
     spare = [widened(plan, s)[1:] for s in scenes]
     wide, fixes = _fixes(project, plan, scenes, signals)
-    for i, (s, whole, wav, (before, after), fix) in enumerate(zip(scenes, wide, wavs, spare, fixes), 1):
+    hides = _hidden(project, scenes, wide, signals)
+    for i, (s, whole, wav, (before, after), fix, hide) in enumerate(zip(scenes, wide, wavs, spare, fixes, hides), 1):
         video, first, end = s["file"]["path"], s["first"], s["end"]
-        if s["kind"] == "fast" or fix and fix["method"] == "auto":
-            video, first = str(render_scene(project, whole, output, fix)), before
+        if s["kind"] == "fast" or fix and fix["method"] == "auto" or hide and hide["any"]:
+            video, first = str(render_scene(project, whole, output, fix, hide=hide)), before
             end = first + s["out"]
         # 隣り合う 2 つの場面の両方に余りがあるときだけ重ねる
         room = min(after, spare[i][0]) if i < len(scenes) else 0
@@ -526,9 +556,16 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
         place(packed, package)
     rendered[0].unlink()
     stable = stable_table(scenes, fixes)
-    write_json(folder / f"{safe_name(plan['title'])}-settings.json", {"plan": plan, "output": output, "result": checked, "stabilized": stable, "music": tracks["music"]})
+    write_json(folder / f"{safe_name(plan['title'])}-settings.json", {"plan": plan, "output": output, "result": checked, "stabilized": stable, "music": tracks["music"],
+                                                                      "blurred": blur.table(scenes, hides)})
+    checks = None
+    if any(hides):
+        info("見落としを確かめるための一覧を作ります")
+        blur.remember(project, wide, hides)
+        checks = blur.review(project, final, project.folder / "review", scenes, wide, hides)
     project.mark("draft.json", {"plan": digest(plan), "file": str(final), "size": final.stat().st_size, "mtime_ns": final.stat().st_mtime_ns})
-    return {"file": str(final), **checked, "stabilized": stable, "music": tracks["music"], "dissolves": done.get("dissolves"),
+    return {"file": str(final), **checked, "stabilized": stable, "blurred": blur.table(scenes, hides), "review": checks, "music": tracks["music"],
+            "dissolves": done.get("dissolves"),
             "dissolves_planned": sum(j["dissolve"] > 0 for j in jobs), "drp": str(package) if package else None}
 
 
