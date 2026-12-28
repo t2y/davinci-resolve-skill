@@ -4,6 +4,7 @@
 
 - `audio.voice_isolation`：声に重なる息、足音、風を、Resolve の声の分離で減らす。`hiking` では 50 にし、下見と見本でも Resolve を起動する
 - `audio.denoise` を削除した。ほとんど効果が無かったためで、代わりに `audio.voice_isolation` を使う
+- `map`：撮影を止めて同じ場所で撮り直したときのように、移動していなければ、後の場面に地図を出さない
 
 ## 0.1.0
 

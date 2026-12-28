@@ -17,6 +17,7 @@ MAPS = {"gsi-pale": {
     "credit": "地図の出典：国土地理院「地理院タイル（淡色地図）」にルートと現在地を追記して作成 https://maps.gsi.go.jp/development/ichiran.html"}}
 SOURCE = "gsi-pale"
 EARTH = 6371000
+STAYED = 30  # m。GPS の位置は、止まっていても揺れる
 SHORTEST = 2.5  # 秒。これより短いと読み取れない
 PIXELS = 1100  # 4K の画面の隅に出しても粗くならない大きさ
 MARGIN = 0.12  # ルートの大きい方の辺に対する割合
@@ -51,6 +52,10 @@ def read(path: str) -> list:
 def distance(a: tuple, b: tuple) -> float:
     y = math.radians((a[1] + b[1]) / 2)
     return EARTH * math.hypot(math.radians(b[1] - a[1]), math.radians(b[2] - a[2]) * math.cos(y))
+
+
+def apart(a: dict, b: dict) -> float:
+    return distance((None, a["lat"], a["lon"]), (None, b["lat"], b["lon"]))
 
 
 class Track:
@@ -142,7 +147,7 @@ def choose(scenes: list, highlights: list = ()) -> tuple:
         return None, {}
     track, shown, last, seen = Track(p["track"]), {}, None, False
     view = View(track, p["hide_ends_m"])
-    passing = []
+    passing, left = [], None
     fit = lambda s: s["seconds"] >= SHORTEST and s["params"]["map"]["show"] != "off"
     able = [s for s in scenes if fit(s)]
     marked = {next((s["id"] for s in able if s["source"] == h["source"] and s["kind"] == "normal" and s["start"] < h["end"] and h["start"] < s["stop"]), None) for h in highlights}
@@ -159,7 +164,11 @@ def choose(scenes: list, highlights: list = ()) -> tuple:
                 raise SkillError(f"場面 {s['id']} は、map.hide_ends_m で隠した所なので、地図を出せません。show を off にするか、隠す距離を見直してください")
             continue
         far = last is None or abs(here["metres"] - last) >= s["params"]["map"]["every_km"] * 1000
-        sure = not i or s is able[-1] or s["id"] in marked or s["params"]["map"]["show"] == "on"
+        forced = s["params"]["map"]["show"] == "on"
+        # 休憩などで撮影を止め、同じ場所で撮り直すと、同じ地図が続いてしまう
+        if left and not far and not forced and apart(left, here) < STAYED:
+            continue
+        sure = not i or s is able[-1] or s["id"] in marked or forced
         if far or sure:
             if sure:
                 # 続けて出ると、うるさく感じる
@@ -169,6 +178,7 @@ def choose(scenes: list, highlights: list = ()) -> tuple:
             else:
                 passing.append((s["id"], here["metres"]))
             shown[s["id"]], last = min(s["params"]["map"]["seconds"], s["seconds"]), here["metres"]
+            left = track.at(clock_at(s, s["seconds"])) or here
     if able and not seen:
         raise SkillError(f"動画の撮影の時刻と GPX の時刻が重なりません。{_ranges(track, scenes)}")
     return track, shown

@@ -413,13 +413,13 @@ class WorkflowTest(TempCase):
     def test_地図を入れて_見本から本番まで作る(self):
         gpx, begin = self.tmp / "a.gpx", datetime(2026, 1, 1, 10, 0, 0).astimezone()
         gpx.write_text("<gpx><trk><trkseg>" + "".join(
-            f'<trkpt lat="{35 + i * 0.0001}" lon="135"><time>{(begin + timedelta(seconds=i * 5)).isoformat()}</time></trkpt>' for i in range(10)) + "</trkseg></trk></gpx>")
+            f'<trkpt lat="{35 + i * 0.001}" lon="135"><time>{(begin + timedelta(seconds=i * 5)).isoformat()}</time></trkpt>' for i in range(10)) + "</trkseg></trk></gpx>")
         for target, name, value in ((environment, "venv_python", lambda: TOOL_PYTHON),
                                     (track, "_fetch", lambda _, file: ffmpeg("-f", "lavfi", "-i", "color=0xf0f0e0:s=256x256", "-frames:v", "1", file))):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
-        self.set_plan(8, map={"track": str(gpx), "place": "top-left", "seconds": 2}, stabilize={"method": "off"})
+        self.set_plan(8, map={"track": str(gpx), "place": "top-left", "seconds": 2, "every_km": 0.1}, stabilize={"method": "off"})
         self.approve("brief", "plan")
         preview.preview(self.project)
         self.approve("preview")
