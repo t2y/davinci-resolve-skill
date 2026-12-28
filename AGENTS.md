@@ -24,6 +24,10 @@ mise run test
 mise run check-public
 ```
 
+`mise run test` は、テストを 1 件ずつ、空いているプロセスに渡して並べて実行する。
+作業中は `python3 -m test 名前の一部` で関係するテストだけを流し、コミットする前に全部を流す。
+テストを足すときは、確かめることに関係のない重い処理（揺れの測定など）を省き、動画は必要な長さだけにする。
+
 `mise run test` には ffmpeg と numpy が要る。
 揺れの補正とぼかしのテストは OpenCV も使う。無ければ `resolve-skill setup --yes` が入れた Python を使い、それも無ければ飛ばす。
 Resolve の中の処理（`inside_resolve.py`、`session.py`）か、書き出しの流れを変えたら、`mise run e2e` も通す。

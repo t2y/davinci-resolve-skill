@@ -10,7 +10,7 @@ run = """ruff check --line-length 180 --target-version py312 --select E,F,I,B,UP
 
 [tasks.test]
 description = "Resolve を起動せずに動くテスト"
-run = "python3 -m unittest discover -s test -t . -v"
+run = "python3 -m test"
 
 [tasks.check-public]
 description = "公開してはいけない情報が無いかを調べる"

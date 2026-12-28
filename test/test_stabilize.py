@@ -12,10 +12,10 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, cli, environment, media, motion, video
+from drs import analyze, cli, environment, motion, video
 from drs.media import probe
 
-from .helpers import SCRIPTS, TOOL_PYTHON, TempCase, ffmpeg
+from .helpers import SCRIPTS, TOOL_PYTHON, TempCase, ffmpeg, make_video
 
 ASPECT = 16 / 9
 
@@ -171,16 +171,33 @@ class StabilizeTest(TempCase):
                "-c:a", "aac", out)
         return out
 
+    def still(self, **extra):
+        """測定を省き、動かさない補正を返す。音声や形式だけを確かめるテストで使う。測定そのものは、ほかのテストで確かめている。"""
+        def fix(project, scene, _video):
+            file = self.tmp / f"still-{scene['end']}.npz"
+            np.savez(file, fix=np.zeros((scene["end"] - scene["first"], 3)), zoom=1.0, steps=np.zeros((scene["end"] - scene["first"] - 1, 3)))
+            return {"file": str(file), "method": "auto", "zoom": 1.0, "shake": 9.0, "before": 0.0, "after": 0.0}
+
+        for module in (cli, video):
+            patch = mock.patch.object(module, "measure_fix", fix)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def plain(self, seconds=4):
+        """中身を問わないテストで使う、小さい動画。"""
+        return make_video(self.tmp / f"plain{seconds}.mp4", seconds)
+
     def turning(self, path):
         info = probe(path)
-        job = {"video": str(path), "first": 0, "end": 110, "from": 0, "to": 110, "fps": 30.0, "aspect": 16 / 9, "speed": 1, "step": 1.0,
+        job = {"video": str(path), "first": 0, "end": 60, "from": 0, "to": 60, "fps": 30.0, "aspect": 16 / 9, "speed": 1, "step": 1.0,
                "smooth_seconds": 0.5, "max_zoom": 1.3, "out": str(self.tmp / "m.npz")}
         self.assertEqual(info["fps"], "30/1")
         return analyze.worker("motion.py", "fix", job, 120)["before"]
 
     def test_できた動画の回転が_半分より小さい(self):
-        source = self.shaky()
-        want = float(np.degrees(np.sqrt(np.mean(np.diff(np.radians(3) * np.sin(2 * np.pi * np.arange(110) / 30)) ** 2))))
+        # 測定に時間がかかるので、揺れ 2 周期分だけの動画にする
+        source = self.shaky(seconds=2)
+        want = float(np.degrees(np.sqrt(np.mean(np.diff(np.radians(3) * np.sin(2 * np.pi * np.arange(60) / 30)) ** 2))))
         self.assertAlmostEqual(self.turning(source), want, delta=want * 0.1)
         with redirect_stdout(StringIO()) as shown:
             self.assertEqual(cli.main(["stabilize", str(source), "-o", str(self.tmp / "out.mp4"), "--set", "max_zoom=1.3"]), 0)
@@ -190,33 +207,40 @@ class StabilizeTest(TempCase):
         self.assertAlmostEqual(after, report["roll_after"], delta=want * 0.1)
         self.assertLessEqual(report["zoom"], 1.3)
         made = probe(self.tmp / "out.mp4")
-        self.assertEqual((made["width"], made["height"], made["duration"], made["audio"]["codec"]), (960, 540, 4.0, "aac"))
+        self.assertEqual((made["width"], made["height"], made["duration"], made["audio"]["codec"]), (960, 540, 2.0, "aac"))
 
     def test_揺れない動画は_作り直さずに知らせる(self):
-        self.assertEqual(cli.main(["stabilize", str(self.shaky(degrees=0)), "-o", str(self.tmp / "out.mp4")]), 1)
+        self.assertEqual(cli.main(["stabilize", str(self.shaky(degrees=0, seconds=1)), "-o", str(self.tmp / "out.mp4")]), 1)
         self.assertFalse((self.tmp / "out.mp4").exists())
 
     def test_早送りでも_間引く前の動きで補正する(self):
         from drs.project import Project
 
-        path = self.shaky(seconds=9)
+        path = self.shaky(seconds=5)
         project = Project(self.tmp / "work")
         project.create([path], "default")
         [source] = project.sources()
         params = {"stabilize": {"method": "auto", "from_shake": 0.5, "max_zoom": 1.3, "smooth_seconds": 0.5, "fast_max_zoom": 1.3, "fast_smooth_seconds": 0.5}}
-        scene = {"id": 1, "kind": "fast", "speed": 3, "first": 30, "end": 210, "out": 60, "fps": "30/1", "file": source, "params": params}
+        scene = {"id": 1, "kind": "fast", "speed": 3, "first": 15, "end": 135, "out": 40, "fps": "30/1", "file": source, "params": params}
         fix = video.measure_fix(project, scene, path)
         out = video.render_scene(project, scene, {"width": 960, "height": 540}, fix)
-        self.assertEqual(probe(out)["duration"], 2.0)
+        self.assertAlmostEqual(probe(out)["duration"], 40 / 30, delta=0.01)
         self.assertLess(fix["after"], fix["before"] * 0.5)
         # 拡大の上限だけを変えたときは、動きを測り直さない
         with mock.patch.object(video, "worker", side_effect=analyze.worker) as called:
             video.measure_fix(project, {**scene, "params": {"stabilize": {**params["stabilize"], "fast_max_zoom": 1.5}}}, path)
         self.assertEqual([c.args[1] for c in called.call_args_list], ["fix"])
 
-    def test_音声の長さが映像と違う動画も_そのまま補正できる(self):
-        shaky = self.shaky()
-        for seconds, kind in [(s, k) for s in (3.4, 4.13, 5.0) for k in ("mp4", "mkv")]:
+    def test_音声の長さが映像と違うmp4も_そのまま補正できる(self):
+        self.lengths("mp4")
+
+    def test_音声の長さが映像と違うmkvも_そのまま補正できる(self):
+        self.lengths("mkv")
+
+    def lengths(self, kind):
+        self.still()
+        shaky = self.plain()
+        for seconds in (3.4, 4.13, 5.0):
             with self.subTest(seconds=seconds, kind=kind):
                 source, out = self.tmp / f"a{seconds}.{kind}", self.tmp / f"b{seconds}{kind}.mp4"
                 ffmpeg("-i", shaky, "-f", "lavfi", "-i", f"sine=d={seconds}", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", source)
@@ -226,7 +250,8 @@ class StabilizeTest(TempCase):
                 self.assertAlmostEqual(probe(out)["duration"], 4, delta=0.04)
 
     def test_音声が遅れて始まる動画でも_遅れを残す(self):
-        shaky = self.shaky()
+        self.still()
+        shaky = self.plain()
         for kind in ("mp4", "mov", "mkv"):
             with self.subTest(kind):
                 source, out = self.tmp / f"late.{kind}", self.tmp / f"late-{kind}.mp4"
@@ -237,16 +262,29 @@ class StabilizeTest(TempCase):
                                               capture_output=True, text=True, check=True).stdout.strip().strip(",")) for kind_ in ("v:0", "a:0")]
                 self.assertAlmostEqual(begin[1] - begin[0], 1, delta=0.05)
 
-    def test_GPUで読めない形式でも_同じように扱える(self):
+    def test_GPUで読めないproresも_同じように扱える(self):
+        self.unusual("prores")
+
+    def test_GPUで読めない422も_同じように扱える(self):
+        self.unusual("hevc422")
+
+    def test_RGBの動画も_同じように扱える(self):
+        self.unusual("rgb")
+
+    def test_とても小さい動画も_同じように扱える(self):
+        self.unusual("tiny")
+
+    def unusual(self, name):
         """GPU の無い PC では、CPU の処理だけを確かめる。"""
         from drs.project import Project
 
         kinds = {"prores": ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"],
                  "hevc422": ["-c:v", "libx265", "-x265-params", "log-level=none", "-pix_fmt", "yuv422p10le"],
                  "rgb": ["-c:v", "libx264rgb", "-pix_fmt", "rgb24"], "tiny": ["-vf", "scale=128:72", "-c:v", "libx264", "-pix_fmt", "yuv420p"]}
-        base, real_gpu = self.shaky(seconds=2), analyze.gpu()
+        self.still()
+        base, real_gpu = self.plain(seconds=2), analyze.gpu()
         params = {"stabilize": {"method": "auto", "from_shake": 0, "max_zoom": 1.3, "smooth_seconds": 0.5, "fast_max_zoom": 1.3, "fast_smooth_seconds": 0.5}}
-        for name, encode in kinds.items():
+        for encode in [kinds[name]]:
             path = self.tmp / f"{name}.mov"
             ffmpeg("-i", base, "-an", *encode, path)
             for module in (analyze, video, cli):
@@ -267,14 +305,27 @@ class StabilizeTest(TempCase):
                     self.assertNotEqual(got["matrix"], "gbr")
 
     def test_無音の音声がある動画も_補正できる(self):
-        shaky, silent = self.shaky(), self.tmp / "silent.mov"
+        self.still()
+        shaky, silent = self.plain(), self.tmp / "silent.mov"
         ffmpeg("-i", shaky, "-f", "lavfi", "-i", "anullsrc", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "pcm_s16le", "-shortest", silent)
         with redirect_stdout(StringIO()):
             self.assertEqual(cli.main(["stabilize", str(silent), "-o", str(self.tmp / "out.mp4")]), 0)
         # LPCM は mp4 では再生できないソフトが多いので、AAC にする
         self.assertEqual(probe(self.tmp / "out.mp4")["audio"]["codec"], "aac")
 
-    def test_補正しても_明るさと色の印が変わらない(self):
+    def test_狭い範囲のBT709の_明るさと色の印が変わらない(self):
+        self.colours("狭い範囲の BT.709")
+
+    def test_全範囲の8bitの_明るさと色の印が変わらない(self):
+        self.colours("全範囲の 8bit")
+
+    def test_全範囲のHLGの_明るさと色の印が変わらない(self):
+        self.colours("全範囲の HLG")
+
+    def test_狭い範囲のHLGの_明るさと色の印が変わらない(self):
+        self.colours("狭い範囲の HLG")
+
+    def colours(self, only):
         from drs.project import Project
 
         cases = {"狭い範囲の BT.709": ("tv", "bt709", "bt709", "bt709", "yuv420p"), "全範囲の 8bit": ("pc", "bt709", "bt709", "bt709", "yuvj420p"),
@@ -287,8 +338,9 @@ class StabilizeTest(TempCase):
                                  capture_output=True, check=True).stdout
             return np.frombuffer(raw, np.uint8).mean()
 
+        self.still()
         real_gpu = analyze.gpu()
-        for i, (name, (level, matrix, primaries, transfer, pixels)) in enumerate(cases.items()):
+        for i, (name, (level, matrix, primaries, transfer, pixels)) in enumerate([(only, cases[only])]):
             path = self.tmp / f"c{i}.mp4"
             encode = ["-c:v", "libx265", "-x265-params", "log-level=none"] if pixels.endswith("10le") else ["-c:v", "libx264"]
             ffmpeg("-f", "lavfi", "-i", "color=c=0xB0B0B0:s=320x180:r=30:d=1", "-vf",
@@ -299,12 +351,12 @@ class StabilizeTest(TempCase):
             [source] = project.sources()
             self.assertEqual(source["full_range"], level == "pc")
             scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end": 30, "out": 30, "fps": "30/1", "file": source, "params": params}
-            fix = video.measure_fix(project, scene, path)
+            fix, want = video.measure_fix(project, scene, path), light(path)
             for gpu in {False, real_gpu}:
                 for made in (fix, None):
                     with self.subTest(name, gpu=gpu, 補正=bool(made)), mock.patch.object(video, "gpu", lambda gpu=gpu: gpu):
                         out = video.render_scene(project, scene, {"width": 320, "height": 180}, made)
-                        self.assertAlmostEqual(light(out), light(path), delta=1.5)
+                        self.assertAlmostEqual(light(out), want, delta=1.5)
                         got = probe(out)
                         self.assertEqual((got["matrix"], got["primaries"], got["transfer"], got["full_range"]), (matrix, primaries, transfer, False))
 
@@ -312,7 +364,8 @@ class StabilizeTest(TempCase):
         from drs.project import Project
 
         project = Project(self.tmp / "work")
-        project.create([self.shaky()], "default")
+        self.still()
+        project.create([make_video(self.tmp / "wide.mp4", 2, size="960x540")], "default")
         [source] = project.sources()
         params = {"stabilize": {"method": "auto", "from_shake": 0.5, "max_zoom": 1.3, "smooth_seconds": 0.5, "fast_max_zoom": 1.3, "fast_smooth_seconds": 0.5}}
         scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end": 60, "out": 60, "fps": "30/1", "file": source, "params": params}
@@ -327,13 +380,9 @@ class StabilizeTest(TempCase):
         self.assertGreater(frames[:, 64:-64].mean(axis=(1, 2)).min(), 60)
 
     def test_10bitのまま処理する(self):
-        source = self.shaky()
-        project_file = media.probe(source)
-        self.assertEqual(project_file["pix_fmt"], "yuv420p")
         ramp = (np.arange(64 * 36, dtype=np.uint16) % 1024) << 6
         raw = np.concatenate([ramp, np.full(64 * 18, 512 << 6, np.uint16)]).tobytes()
         code = ("import sys; sys.path.insert(0, sys.argv[1]); from drs import motion; "
                 "sys.stdout.buffer.write(motion.warp_frame(sys.stdin.buffer.read(), (0, 0, 0), 1.0, 64, 36))")
         got = subprocess.run([str(TOOL_PYTHON), "-c", code, str(SCRIPTS)], input=raw, capture_output=True, check=True, env=dict(os.environ)).stdout
         self.assertEqual(got, raw)
-        self.assertTrue(Path(source).exists())
