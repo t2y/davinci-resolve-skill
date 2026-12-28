@@ -298,6 +298,18 @@ class WorkflowTest(TempCase):
             with self.assertRaisesRegex(SkillError, "^別の失敗$"):
                 build.build(self.project)
 
+    def test_単独の実行で書き出しに失敗したら_最初からのやり直しを知らせる(self):
+        def fake_analyze(project):
+            write_json(project.cache / "signals.json", json.loads((self.project.cache / "signals.json").read_text()))
+
+        said = []
+        with mock.patch.object(cli, "analyze", fake_analyze), mock.patch.object(cli, "info", said.append), \
+                mock.patch.object(session, "call", side_effect=SkillError("{'JobStatus': 'Render Failed'}")):
+            self.assertEqual(self.single("condense", "--set", "target_seconds=6", "--set", "min_scene=1"), 1)
+        self.assertIn("最初からやり直して", said[-1])
+        self.assertNotIn("`build`", said[-1])
+        self.assertEqual(list((self.tmp / "cache").glob("single-*")), [])
+
     def test_単独で短くするとき_tmpに完成品を書かない(self):
         used = []
 
@@ -342,7 +354,7 @@ class WorkflowTest(TempCase):
 
         profile = self.tmp / "mine.json"
         write_json(profile, {"params": {"blur": {"target": "head"}}})
-        nobody = lambda project, scene: project.cached("people", [scene["id"]], ".json", lambda out: write_json(out, {"frames": [[0, []]]}))
+        nobody = lambda project, scene: project.cached("people", [scene["id"]], ".json", lambda out: write_json(out, {"frames": [[0, []]], "ignored": []}))
         with mock.patch.object(cli, "analyze", fake_analyze), mock.patch.object(blur, "_detect", nobody), mock.patch.object(blur, "on_gpu", lambda: True), \
                 mock.patch.object(environment, "venv_python", lambda: TOOL_PYTHON):
             self.assertEqual(self.single("condense", "--set", "target_seconds=6", "--set", "min_scene=1", "--profile", str(profile)), 0)

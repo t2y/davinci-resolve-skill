@@ -36,7 +36,7 @@ class RegionTest(TempCase):
         path = self.tmp / "motion.npz"
         np.savez(path, steps=np.asarray(steps, float))
         job = {"frames": frames, "count": count, "indexes": list(range(count)), "motion": str(path), "offset": 0, "ratio": RATIO, "every": 3, "hold": 8,
-               "patience": 30, "target": "head", "margin": 0, "add": [], **extra}
+               "patience": 30, "target": "head", "margin": 0, "add": [], "ignored": [], **extra}
         found = people.regions(job)
         return dict(found["areas"]), found["people"]
 
@@ -71,6 +71,10 @@ class RegionTest(TempCase):
     def test_頭の場所が分からない人は_上の部分を幅いっぱいに隠す(self):
         areas, _ = self.regions([[0, [person(0.5, head=False)]]], 1)
         self.assertTrue(all(self.covers(areas[0], x, 0.25) for x in (0.46, 0.5, 0.54)))
+
+    def test_人か分からず除いた所は_ぼかさずに怪しい所へ載せる(self):
+        areas, notes = self.regions([[0, []]], 1, ignored=[[0, [0.1, 0.1, 0.4, 0.4, 0.5]]])
+        self.assertEqual((areas[0], notes[0]["reasons"], notes[0]["at"]), ([], ["人か分からないのでぼかしていない"], 0))
 
     def test_範囲の指定で_大きさが変わる(self):
         size = {}
@@ -182,7 +186,7 @@ class RenderTest(TempCase):
             w = job["width"]
             box = [xs.min() / w, ys.min() / w, (np.ptp(xs) + 1) / w, (np.ptp(ys) + 1) / w] if len(xs) else None
             found.append([i, [[float(v) for v in box] + [0.9, None]] if box else []])
-        return {"on_gpu": False, "frames": found}
+        return {"on_gpu": False, "frames": found, "ignored": []}
 
     def moving(self, fps="30000/1001", seconds=5):
         path = self.tmp / "moving.mp4"

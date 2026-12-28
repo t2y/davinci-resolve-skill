@@ -91,8 +91,9 @@ def hidden(project: Project, scene: dict, motion: Path, whole: dict | None = Non
            "target": p["target"], "margin": p["margin"], "add": [_fixed(a, whole, ratio) for a in p["add"]]}
 
     def make(out):
-        found = read_json(frames)["frames"] if frames else []
-        write_json(out, worker("people.py", "regions", {**job, "frames": found, "motion": str(motion)}, timeout=max(600, scene["out"], span)))
+        found = read_json(frames) if frames else {"frames": [], "ignored": []}
+        full = {**job, "frames": found["frames"], "ignored": found["ignored"], "motion": str(motion)}
+        write_json(out, worker("people.py", "regions", full, timeout=max(600, scene["out"], span)))
 
     path = project.cached("areas", [frames.name if frames else None, motion.name, job], ".json", make)
     found = read_json(path)
@@ -149,7 +150,8 @@ def crowded(project: Project, scenes: list, length: int) -> list:
 
 
 def table(scenes: list, found: list) -> list:
-    return [{"scene": s["id"], "people": len(f["people"]), "doubtful": sum(bool(p["reasons"]) for p in f["people"]), "added": len(s["params"]["blur"]["add"])}
+    return [{"scene": s["id"], "people": sum(not p.get("ignored") for p in f["people"]), "doubtful": sum(bool(p["reasons"]) for p in f["people"]),
+             "added": len(s["params"]["blur"]["add"])}
             for s, f in zip(scenes, found) if f]
 
 

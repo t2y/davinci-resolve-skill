@@ -548,7 +548,7 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     private_dir(work)
     packed = work / "project.drp"
     packed.unlink(missing_ok=True)
-    with session.session(), _explained():
+    with session.session(), _explained(single):
         done = session.call("build", {"project": name, "scenes": jobs, "width": output["width"], "height": output["height"],
                                "frame_rate": frame_rate_name(output["fps"]), "preset": PRESET, "target_dir": str(work), "name": "master",
                                "drp": str(packed) if package else None}, timeout=300 + seconds * 4)
@@ -584,14 +584,16 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
 
 
 @contextmanager
-def _explained():
-    """Resolve の書き出しの失敗に、試すことを添える。"""
+def _explained(single: bool):
+    """Resolve の書き出しの失敗に、試すことを添える。単独の実行では、中間ファイルを消すので続きからは作れない。"""
     try:
         yield
     except SkillError as e:
         if "Render Failed" not in str(e):
             raise
-        raise SkillError(f"{e}\n中間ファイルは残っているので、もう一度 `build` を実行すると、書き出しから続けられます。"
+        again = "単独の実行の中間ファイルは消えるので、同じコマンドを最初からやり直してください。" if single else \
+            "中間ファイルは残っているので、もう一度 `build` を実行すると、書き出しから続けられます。"
+        raise SkillError(f"{e}\n{again}"
                          "4K の書き出しは GPU のメモリーを 6 GB ほど使います。足りないおそれがあれば、ほかに GPU を使うものを終了してから試してください") from e
 
 

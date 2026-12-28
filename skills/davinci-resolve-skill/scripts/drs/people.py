@@ -69,6 +69,7 @@ class People:
 
         height, width = image.shape[:2]
         scale = TILE / max(width, height)
+        self.ignored = []
         whole = np.full((TILE, TILE, 3), 114, np.uint8)
         small = cv2.resize(image, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
         whole[:small.shape[0], :small.shape[1]] = small
@@ -85,6 +86,7 @@ class People:
                 got[:, 0] += x
                 got[:, 1] += y
                 real = ~unfounded(got, found)
+                self.ignored += [list(map(float, b)) for b in got[~real]]
                 boxes.append(got[real])
                 cut[-1] = cut[-1][real]
         found = tidy(np.concatenate(boxes), np.concatenate(cut), width, height)
@@ -155,7 +157,8 @@ def at_seam(boxes, left, top, right, bottom):
 def unfounded(boxes, whole):
     """タイルをほぼ覆うのに、点数が低く、画面全体の検出 (whole) にも裏付けの無い枠。木立や空を人と誤ったものが多い。
 
-    本当にそれほど大きく写る人は、画面全体を縮めた画像でも見つかる。
+    それほど大きく写る人は、ほとんどの場合、画面全体を縮めた画像でも見つかる。
+    ぼけや暗さで見つからないこともあるので、除いた所は「怪しい所」に載せる。
     """
     large = (boxes[:, 2] > 0.9 * TILE) & (boxes[:, 3] > 0.9 * TILE) & (boxes[:, 4] < 0.7)
     return np.array([bool(big) and not any(overlap(b, w)[1] > 0.1 for w in whole) for b, big in zip(boxes, large)], bool)
@@ -225,7 +228,8 @@ def detect(job):
 
     def one(raw):
         image = np.frombuffer(raw, np.uint8).reshape(height, width, 3)
-        return [[v / width for v in p[:4]] + [round(p[4], 3), p[5] and [v / width for v in p[5]]] for p in finder(image)]
+        people = [[v / width for v in p[:4]] + [round(p[4], 3), p[5] and [v / width for v in p[5]]] for p in finder(image)]
+        return people, [[v / width for v in b[:4]] + [round(b[4], 3)] for b in finder.ignored]
 
     with ThreadPoolExecutor(1) as pool:  # 読み取りと検出を並べる
         for _ in job["indexes"]:
@@ -242,7 +246,8 @@ def detect(job):
     if len(job["indexes"]) - len(found) > 2 or not found:
         raise RuntimeError(f"{len(job['indexes'])} コマのうち {len(found)} コマしか読めませんでした")
     found += [found[-1]] * (len(job["indexes"]) - len(found))
-    return {"on_gpu": finder.on_gpu, "frames": [[i, boxes] for i, boxes in zip(job["indexes"], found)]}
+    return {"on_gpu": finder.on_gpu, "frames": [[i, people] for i, (people, _) in zip(job["indexes"], found)],
+            "ignored": [[i, box] for i, (_, boxes) in zip(job["indexes"], found) for box in boxes]}
 
 
 def crowds(job):
@@ -352,6 +357,9 @@ def regions(job):
                                        ("途中で見失った", longest > job["every"] * 3)) if bad]
         middle = track[len(track) // 2]
         notes.append({"from": first, "to": last, "score": round(best, 2), "seen": len(track), "reasons": reasons, "at": middle[0], "box": [round(v, 4) for v in middle[1][:4]]})
+    for i, box in job["ignored"]:
+        notes.append({"from": i, "to": i, "score": box[4], "seen": 1, "reasons": ["人か分からないのでぼかしていない"], "at": i,
+                      "box": [round(v, 4) for v in box[:4]], "ignored": True})
     for a in job["add"]:
         # 見本のように一部だけを使うときも、場面の全体で位置を決める。点が範囲の外にあると、間の位置が変わるためである
         shapes, whole = [(i, box) for i, *box in a["points"]], camera(centre, steps, max(len(steps) + 1, offset + count))
