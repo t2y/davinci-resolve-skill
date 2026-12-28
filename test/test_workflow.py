@@ -373,7 +373,23 @@ class WorkflowTest(TempCase):
         with mock.patch.object(cli, "gpu", lambda: True):
             steady, still = ask(stabilize={"method": "auto"}), ask(stabilize={"method": "off"})
         # 早送りが 1 つにつながると、動きを 1 秒につき約 1.1 秒かけて測る
-        self.assertGreater(steady - still, 60 * 0.4 * 8 * 1.1)
+        self.assertAlmostEqual(steady - still, 260 * 1.1)
+
+    def test_短い目標で全体が早送りになっても_測定の見積もりが足りる(self):
+        # 声も動きも同じで、等速の場面が選ばれない動画。前後も含めて測る長さを、場面から求める
+        n = 264
+        signal = {"source": "s01", "duration": n, "voice": [0.0] * n, "motion": [1.0] * n, "change": [0.5] * n, "light": [90] * n}
+        for target in (8, 14, 30, 60, 118):
+            with self.subTest(target=target):
+                p = resolve_params(REGISTRY, {"condense": {"target_seconds": target}})
+                scenes = cli.suggest([signal], p["condense"])
+                editplan.fill_speeds(scenes, target, p["condense"]["max_speed"])
+                around = lambda s: 2 * video.MARGIN * p["stabilize"]["fast_smooth_seconds" if s["kind"] == "fast" else "smooth_seconds"] * s["speed"]
+                longest = max(min(n, s["end"] - s["start"] + around(s)) for s in scenes)
+                off = {**p, "stabilize": {**p["stabilize"], "method": "off"}}
+                with mock.patch.object(cli, "gpu", lambda: True):
+                    ask = lambda q, target=target: cli.single_seconds("condense", {"duration": float(n)}, target, q)
+                    self.assertGreaterEqual(ask(p) - ask(off), longest * 1.1 - 0.01)
 
     def test_長い動画の単独の実行は_解析を始めずに断る(self):
         long = {**probe(self.video), "duration": 7200.0}

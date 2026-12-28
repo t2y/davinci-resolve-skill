@@ -224,9 +224,9 @@ def single_seconds(op: str, source: dict, target: float, params: dict | None = N
     if not params or params["stabilize"]["method"] == "off" and not blur.wanted({"params": params}):
         moves = 0
     else:
-        # 1 つにつながった早送りは、並べて測れない。最も長くなる場合で見積もる
-        c, wide = params["condense"], params["stabilize"]["fast_smooth_seconds"]
-        moves = 1.1 * min(length, target * (1 - c["normal_ratio"]) * c["max_speed"] + 2 * MARGIN * wide * c["max_speed"])
+        # 1 つにつながった早送りは、並べて測れない。等速の場面が選ばれず、全体が 1 つの早送りになる、最も長い場合で見積もる
+        fastest, wide = params["condense"]["max_speed"], params["stabilize"]["fast_smooth_seconds"]
+        moves = 1.1 * min(length, (target + 2 * MARGIN * wide) * fastest)
     return 60 + look + moves + (length / 7 if gpu() else length) + build.job_seconds(length, min(target, length), True, True, True)
 
 
