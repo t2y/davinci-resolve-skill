@@ -1,6 +1,6 @@
 ---
 name: davinci-resolve-skill
-description: 画面なしの DaVinci Resolve Studio と ffmpeg を使って、動画を編集するときに使う。長い動画を目標の長さに短縮する（ダイジェスト、見せ場の切り出し、早送り）、カメラの揺れを抑える、写っている人の顔や頭をぼかす、2 人の声の音量をそろえる、息切れや風などの雑音を下げる、動画をつないで書き出す。解析、ヒアリング、下見、見本、本番の順に、利用者の同意を得ながら進める。Edit long videos with DaVinci Resolve Studio in headless mode, such as condensing, highlight reels, speed-up, stabilization, blurring faces and people, voice leveling and noise reduction. 利用者の Resolve のプロジェクトや設定には触れない。
+description: 画面なしの DaVinci Resolve Studio と ffmpeg を使って、動画を編集するときに使う。長い動画を目標の長さに短縮する（ダイジェスト、見せ場の切り出し、早送り）、カメラの揺れを抑える、写っている人の顔や頭をぼかす、GPX の記録からルートと現在地の地図を出す、2 人の声の音量をそろえる、息切れや風などの雑音を下げる、動画をつないで書き出す。解析、ヒアリング、下見、見本、本番の順に、利用者の同意を得ながら進める。Edit long videos with DaVinci Resolve Studio in headless mode, such as condensing, highlight reels, speed-up, stabilization, blurring faces and people, GPX route map overlay, voice leveling and noise reduction. 利用者の Resolve のプロジェクトや設定には触れない。
 license: MIT
 compatibility: Linux、DaVinci Resolve Studio 21.2.2、ffmpeg、Python 3.12 以上が必要。
 metadata:
@@ -37,6 +37,7 @@ metadata:
 | 1 本の動画の音を整える | `resolve-skill audio in.mp4 -o out.mp4` |
 | 1 本の動画の揺れを抑える | `resolve-skill stabilize in.mp4 -o out.mp4` |
 | 1 本の動画に写る人をぼかす | `resolve-skill blur in.mp4 -o out.mp4`。`out-review/` の画像を見て、[references/privacy.md](references/privacy.md) に従って見落としを直す |
+| 1 本の動画に、GPX のルートと現在地の地図を出す | `resolve-skill map in.mp4 -o out.mp4 --set track=track.gpx`。[references/map.md](references/map.md) に従う |
 | 数分の動画を短くする | `resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60` |
 | 長い動画、複数の動画、内容を相談しながら作るもの | 次の「段階を踏む編集」 |
 

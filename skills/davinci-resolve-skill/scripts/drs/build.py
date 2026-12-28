@@ -7,16 +7,16 @@ from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 
-from . import blur, music, session
+from . import blur, music, overlay, session, track
 from .analyze import dsp, font, gpu, load_signals
 from .editplan import check_areas
-from .media import check_unchanged, fingerprint, frame_step, last_frame, probe, scene_frames
+from .media import check_unchanged, fingerprint, frame_count, frame_step, last_frame, probe, scene_frames
 from .ops import REGISTRY
 from .params import resolve_params
 from .project import RECORDS, Project, need_space
 from .util import SkillError, digest, hms, info, place, private_dir, read_json, run, write_json
 from .verify import verify
-from .video import INTERMEDIATE_MBPS, MARGIN, handles, measure_fix, motion_file, render_scene, step_of, strength, threads, warp_proxy, with_handles
+from .video import INTERMEDIATE_MBPS, MARGIN, handles, layer, measure_fix, motion_file, render_scene, step_of, strength, threads, warp_proxy, with_handles
 
 RATE = 48000
 AUDIBLE_DB = -55  # 最も大きい音がこれより小さければ、無音とみなす
@@ -167,7 +167,20 @@ def _render_audio(job: dict, out: Path) -> None:
 def _prepare(project: Project, plan: dict) -> list:
     check_music([(s["kind"], s["params"]["audio"]) for s in plan["scenes"]])
     fps = project.data["output"]["fps"]
-    return [{**s, "fps": fps} for s in compile_scenes(project, plan)]
+    scenes = [{**s, "fps": fps} for s in compile_scenes(project, plan)]
+    route, shown = track.choose(scenes, plan["highlights"])
+    return [{**s, "track": route, "map": shown.get(s["id"])} for s in scenes]
+
+
+def _card(project: Project, scene: dict, size: dict, signals: dict) -> dict | None:
+    """場面に出す地図。出さない場面では None。"""
+    return overlay.card(project, scene, scene["track"], scene["map"], size, signals[scene["source"]]["proxy"]) if scene.get("map") else None
+
+
+def map_table(scenes: list, cards: list) -> dict | None:
+    """地図を出した場面と、動画の説明に書く出典。"""
+    rows = [{"scene": s["id"], "place": c["place"], "seconds": round(c["seconds"], 1)} for s, c in zip(scenes, cards) if c]
+    return {"scenes": rows, "credit": track.MAPS[track.SOURCE]["credit"]} if rows else None
 
 
 def check_music(uses: list) -> None:
@@ -238,6 +251,7 @@ def preview(project: Project) -> dict:
     wide, fixes = _fixes(project, plan, scenes, signals)
     with ThreadPoolExecutor(max(1, threads() // 3)) as pool:
         stable = list(pool.map(lambda three: _stable_proxy(project, *three, signals), zip(scenes, wide, fixes)))
+    cards = []
     for s, wav, fix, steady in zip(scenes, wavs, fixes, stable):
         proxy = signals[s["source"]]["proxy"]
         start = seek = s["first"] / float(Fraction(s["file"]["fps"]))
@@ -249,10 +263,14 @@ def preview(project: Project) -> dict:
                  f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:-1:-1,setsar=1")
         span = (s["end"] - s["first"]) / float(Fraction(s["file"]["fps"]))
         encode = ["-c:v", "h264_nvenc", "-preset", "p2", "-b:v", "2M"] if gpu() else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"]
-        key = [fingerprint(s["file"]), graph, s["out"], wav.name, Path(fix["file"]).name if fix else None]
+        shown = _card(project, s, {"width": width, "height": height}, signals)
+        cards.append(shown)
+        extra, over = layer(shown) if shown else ([], "")
+        draw = ["-filter_complex", f"[0:v]{graph}[v];[2:v]{over}", "-map", "[o]"] if shown else ["-map", "0:v:0", "-vf", graph]
+        key = [fingerprint(s["file"]), graph, s["out"], wav.name, Path(fix["file"]).name if fix else None, [Path(shown["file"]).name, over] if shown else None]
         parts.append(project.cached("preview", key, ".mkv", lambda out: run(
-            ["ffmpeg", "-v", "error", "-y", "-ss", f"{seek:.6f}", "-t", f"{span:.6f}", "-i", proxy, "-i", wav, "-map", "0:v:0", "-map", "1:a:0",
-             "-vf", graph, *encode, "-g", "30", "-frames:v", s["out"], "-c:a", "pcm_s16le", "-t", f"{s['seconds']:.6f}", out], timeout=1800, nice=True)))
+            ["ffmpeg", "-v", "error", "-y", "-ss", f"{seek:.6f}", "-t", f"{span:.6f}", "-i", proxy, "-i", wav, *extra, *draw, "-map", "1:a:0",
+             *encode, "-pix_fmt", "yuv420p", "-g", "30", "-frames:v", s["out"], "-c:a", "pcm_s16le", "-t", f"{s['seconds']:.6f}", out], timeout=1800, nice=True)))
     joined = project.cache / "preview-joined.mkv"
     _concat(parts, joined)
     out = project.folder / "preview.mp4"
@@ -266,7 +284,7 @@ def preview(project: Project) -> dict:
     project.mark("preview.json", {"plan": digest(plan), "file": str(out)})
     write_json(project.folder / "other_voices.json", others)
     return {"file": str(out), **checked, "scenes": len(scenes), "stabilized": stable_table(scenes, fixes), "music": tracks["music"], "other_voices": others,
-            "blurred": False}
+            "blurred": False, "map": map_table(scenes, cards)}
 
 
 def _stable_proxy(project: Project, scene: dict, wide: dict, fix: dict | None, signals: dict) -> Path | None:
@@ -421,8 +439,8 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
 
 def _check_variant(change: dict) -> None:
     """見本の映像や音に表れない指定は、違いが無いと誤って判断されないように断る。"""
-    if set(change) - {"audio", "stabilize", "blur"}:
-        raise SkillError("見本の案で比べられるのは audio、stabilize、blur だけです。早送りの速さは --speed で比べてください")
+    if set(change) - {"audio", "stabilize", "blur", "map"}:
+        raise SkillError("見本の案で比べられるのは audio、stabilize、blur、map だけです。早送りの速さは --speed で比べてください")
     if {"target_lufs", "music", "music_fade"} & set(change.get("audio", {})):
         raise SkillError("audio の target_lufs、music、music_fade は全体で決まるので、見本では比べられません。構成案を変えて、下見で確かめてください")
     if change.get("stabilize", {}).get("method") == "resolve":
@@ -438,7 +456,8 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
     clip = {**scene, "speed": speed, "start": t, "out": frames, "first": first}
     clip["end"] = first + max(1, round(frames * step_of(clip)))
     now = scene["params"]
-    before = {**now, "stabilize": {**now["stabilize"], "method": "off"}, "blur": {**now["blur"], "target": "off", "add": []}}
+    before = {**now, "stabilize": {**now["stabilize"], "method": "off"}, "blur": {**now["blur"], "target": "off", "add": []},
+              "map": {**now["map"], "show": "off"}}
     if not fast:
         before["audio"] = {**now["audio"], "normal": "original", "mute": [], "music": None, "music_under_db": music.OFF}
     if now["stabilize"]["method"] == "resolve":
@@ -460,11 +479,12 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
                 wide = widened(plan, scene)[0]
                 span = {**wide, "speed": speed, "params": params, "end": max(wide["end"], clip["end"])}
             hide = blur.hidden(project, shown, motion_file(project, span, proxy), span)
-        picture = render_scene(project, clip, project.data["output"], fix, offset=shift, mbps=40, share=True, hide=hide)
+        picture = render_scene(project, clip, project.data["output"], fix, offset=shift, mbps=40, share=True, hide=hide,
+                               card=_sample_card(project, shown, seconds, signals))
         [wav] = scene_tracks(project, [{**clip, "params": params}], signals, balance)["wavs"]
         label = f"x{speed:g}-{name}" if fast else name
         out, raw = folder / f"scene{scene['id']:03d}-{int(t):05d}s-{label}.mp4", project.cache / "sample-joined.mkv"
-        made.append({"scene": scene["id"], "at": hms(t), "case": label, "file": str(out), "settings": {k: params[k] for k in ("audio", "stabilize", "blur")},
+        made.append({"scene": scene["id"], "at": hms(t), "case": label, "file": str(out), "settings": {k: params[k] for k in ("audio", "stabilize", "blur", "map")},
                      "stabilized": stable_table([scene], [fix]), "blurred": blur.table([shown], [hide])})
         run(["ffmpeg", "-v", "error", "-y", "-i", picture, "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-t", f"{seconds:.6f}", raw], timeout=300)
         if fast or name != "before":
@@ -479,6 +499,14 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
         made[-1] |= verify(out, seconds, sound=False)
 
 
+def _sample_card(project: Project, scene: dict, seconds: float, signals: dict) -> dict | None:
+    """見本の地図。どの隅に、どう出るかを確かめるため、地図を出す場面では、見本の始めから出す。"""
+    p = scene["params"]["map"]
+    if not scene.get("track") or p["show"] == "off" or not (scene["map"] or p["show"] == "on"):
+        return None
+    return _card(project, {**scene, "seconds": seconds, "map": min(p["seconds"], seconds)}, project.data["output"], signals)
+
+
 def estimate(scenes: list) -> dict:
     """本番にかかる時間とディスクの見込み。GPU のある PC で測った速さを元にする。
 
@@ -491,11 +519,11 @@ def estimate(scenes: list) -> dict:
         # 揺れは、滑らかにする幅に合わせて、場面の前後も測る
         around = 2 * MARGIN * strength(s)["smooth_seconds"] * s["speed"] if method != "off" or blurred else 0
         warp = method == "auto" or blurred
-        rendered = warp or s["kind"] == "fast"
+        rendered = warp or s["kind"] == "fast" or bool(s.get("map"))
         seconds += blur.look_seconds(s) / (1.5 if blur.on_gpu() else 1) + around / 8 + job_seconds(source, s["seconds"], method != "off" or blurred, warp, rendered)
         video += s["seconds"] * INTERMEDIATE_MBPS if rendered else 0
     total = sum(s["seconds"] for s in scenes)
-    return {"seconds": seconds, "bytes": (video + total * 45 * 2) * 1e6 / 8 + total * RATE * 4 * 3, "output_bytes": total * 45e6 / 8}
+    return {"seconds": seconds, "bytes": (video * 2 + total * 45 * 2) * 1e6 / 8 + total * RATE * 4 * 3, "output_bytes": total * 45e6 / 8}
 
 
 def job_seconds(source: float, out: float, measured: bool, warp: bool, rendered: bool) -> float:
@@ -503,6 +531,25 @@ def job_seconds(source: float, out: float, measured: bool, warp: bool, rendered:
     if gpu():
         return (source / 8 if measured else 0) + (out * 1.2 if warp else source / 12 if rendered else 0) + out / 3
     return (source / 8 if measured else 0) + (source * 2 if rendered else 0) + (out * 3 if warp else 0) + out * 4
+
+
+def join_scenes(project: Project, jobs: list) -> tuple:
+    """中間ファイルを、画質を変えずに 1 本につなぐ。戻り値は (並べ方の指示, つないだファイル)。
+
+    Resolve は、素材のファイルの数だけ GPU のメモリーを使う。場面ごとに分けて渡すと、8 GB の GPU では、4K の 13 場面で足りなくなった。
+    """
+    folder = project.cache / "scene"
+    parts = [j for j in jobs if Path(j["video"]).parent == folder]
+    files = list(dict.fromkeys(j["video"] for j in parts))
+    if len(files) < 2:
+        return jobs, None
+    counts = [frame_count(Path(f)) for f in files]
+    whole = project.cached("joined", [Path(f).name for f in files], ".mov", lambda out: _concat(files, out))
+    if frame_count(whole) != sum(counts):
+        raise SkillError(f"中間ファイルをつなぐと、コマの数が変わりました: {sum(counts)} が {frame_count(whole)} になりました")
+    starts = {f: sum(counts[:i]) for i, f in enumerate(files)}
+    moved = lambda j: {**j, "video": str(whole), "first": j["first"] + starts[j["video"]], "end": j["end"] + starts[j["video"]]}
+    return [moved(j) if j["video"] in starts else j for j in jobs], whole
 
 
 def safe_name(title: str) -> str:
@@ -529,16 +576,18 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     spare = [widened(plan, s)[1:] for s in scenes]
     wide, fixes = _fixes(project, plan, scenes, signals)
     hides = _hidden(project, scenes, wide, signals)
-    for i, (s, whole, wav, (before, after), fix, hide) in enumerate(zip(scenes, wide, wavs, spare, fixes, hides), 1):
+    cards = [_card(project, s, output, signals) for s in scenes]
+    for i, (s, whole, wav, (before, after), fix, hide, shown) in enumerate(zip(scenes, wide, wavs, spare, fixes, hides, cards), 1):
         video, first, end = s["file"]["path"], s["first"], s["end"]
-        if s["kind"] == "fast" or fix and fix["method"] == "auto" or hide and hide["any"]:
-            video, first = str(render_scene(project, whole, output, fix, hide=hide)), before
+        if s["kind"] == "fast" or fix and fix["method"] == "auto" or hide and hide["any"] or shown:
+            video, first = str(render_scene(project, whole, output, fix, hide=hide, card=shown, lead=before / float(Fraction(s["fps"])))), before
             end = first + s["out"]
         # 隣り合う 2 つの場面の両方に余りがあるときだけ重ねる
         room = min(after, spare[i][0]) if i < len(scenes) else 0
         jobs.append({"id": s["id"], "video": video, "first": first, "end": end, "audio": str(wav), "out": s["out"], "dissolve": room * 2,
                      "stabilize": bool(fix and fix["method"] == "resolve")})
         info(f"  場面 {s['id']} の準備: 済み ({i}/{len(scenes)})")
+    jobs, joined = join_scenes(project, jobs)
     work = private_dir(project.cache / "render")
     for old in work.glob("master.*"):
         old.unlink()
@@ -571,16 +620,18 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     if package:
         place(packed, package)
     rendered[0].unlink()
+    if joined and not package:
+        joined.unlink()  # 場面ごとの中間ファイルから、すぐに作り直せる。渡したプロジェクトが使うときだけ残す
     stable = stable_table(scenes, fixes)
     write_json(folder / f"{safe_name(plan['title'])}-settings.json", {"plan": plan, "output": output, "result": checked, "stabilized": stable, "music": tracks["music"],
-                                                                      "blurred": blur.table(scenes, hides)})
+                                                                      "blurred": blur.table(scenes, hides), "map": map_table(scenes, cards)})
     checks = None
     if any(hides):
         info("見落としを確かめるための一覧を作ります")
         blur.remember(project, wide, hides)
         checks = blur.review(project, final, review or project.folder / "review", scenes, wide, hides)
     project.mark("draft.json", {"plan": digest(plan), "file": str(final), "size": final.stat().st_size, "mtime_ns": final.stat().st_mtime_ns})
-    return {"file": str(final), **checked, "stabilized": stable, "blurred": blur.table(scenes, hides), "review": checks, "music": tracks["music"],
+    return {"file": str(final), **checked, "stabilized": stable, "blurred": blur.table(scenes, hides), "review": checks, "map": map_table(scenes, cards), "music": tracks["music"],
             "dissolves": done.get("dissolves"),
             "dissolves_planned": sum(j["dissolve"] > 0 for j in jobs), "drp": str(package) if package else None}
 
@@ -596,7 +647,7 @@ def _explained(single: bool):
         again = "単独の実行の中間ファイルは消えるので、同じコマンドを最初からやり直してください。" if single else \
             "中間ファイルは残っているので、もう一度 `build` を実行すると、書き出しから続けられます。"
         raise SkillError(f"{e}\n{again}"
-                         "4K の書き出しは GPU のメモリーを 6 GB ほど使います。足りないおそれがあれば、ほかに GPU を使うものを終了してから試してください") from e
+                         "4K の書き出しは GPU のメモリーを 4 GB 以上使います。足りないおそれがあれば、ほかに GPU を使うものを終了してから試してください") from e
 
 
 def finish(project: Project, overwrite: bool = False) -> dict:

@@ -171,7 +171,7 @@ class RenderTest(TempCase):
     def setUp(self):
         super().setUp()
         for target, name, value in ((environment, "venv_python", lambda: TOOL_PYTHON), (analyze, "gpu", lambda: False), (video, "gpu", lambda: False),
-                                    (blur, "gpu", lambda: False), (blur, "_tools", dict), (blur, "worker", self.worker)):
+                                    (blur, "gpu", lambda: False), (blur, "detector", dict), (blur, "worker", self.worker)):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)

@@ -77,6 +77,12 @@ def color_filters(source: dict) -> tuple:
     return ("scale=in_range=pc:out_range=tv," if source.get("full_range") else ""), f"setparams=range=tv{marks}"
 
 
+def layer(shown: dict, lead: float = 0.0) -> tuple:
+    """カードを重ねるための (ffmpeg の入力の引数, 映像 [v] に重ねて [o] にするフィルター)。lead は、場面の前に余分に付けた秒数。"""
+    return (["-itsoffset", f"{shown['at'] + lead:.6f}", "-i", shown["file"]],
+            f"scale=out_color_matrix=bt709:out_range=tv,format=yuva420p10le[c];[v][c]overlay=x={shown['x']}:y={shown['y']}:eof_action=pass:format=yuv420p10[o]")
+
+
 def handles(scene: dict, wanted: int) -> tuple:
     """つなぎの重ね合わせに使う、場面の前後の余りのコマ数 (完成品のコマ)。"""
     step = step_of(scene)
@@ -143,8 +149,8 @@ def warp_proxy(project: Project, scene: dict, proxy, width: int, height: int, fi
 
 
 def render_scene(project: Project, scene: dict, output: dict, fix: dict | None, offset: int = 0, mbps: float = INTERMEDIATE_MBPS,
-                 share: bool = False, hide: dict | None = None) -> Path:
-    """場面を中間ファイルにする。fix があれば補正を、hide があればぼかしもかける。offset は、fix を測った始まりから場面までのコマ数。"""
+                 share: bool = False, hide: dict | None = None, card: dict | None = None, lead: float = 0.0) -> Path:
+    """場面を中間ファイルにする。fix があれば補正を、hide があればぼかしを、card があれば地図を加える。offset は、fix を測った始まりから場面までのコマ数。"""
     source, count = scene["file"], scene["out"]
     size = {"width": output["width"], "height": output["height"]}
     width, height = fitted(source, **size)
@@ -157,15 +163,19 @@ def render_scene(project: Project, scene: dict, output: dict, fix: dict | None, 
     key = [fingerprint(source), scene["first"], scene["end"], scene["speed"], count, scene["fps"], size, mbps, share, gpu(), onboard,
            [Path(warp["file"]).name, offset] if warp else None,
            [Path(blur["file"]).name, blur["cells"]] if blur else None]
+    extra, over = layer(card, lead) if card else ([], "")
+    if card:
+        key.append([Path(card["file"]).name, over, extra[1]])
     indexes = frame_indexes(count, scene["speed"], source["fps"], scene["fps"])
     step = step_of(scene)
     read = frame_reader(source["path"], scene["first"], source["fps"], len(set(indexes)), step, width, height, level, onboard)
     limit = max(900, count)
 
     def make(out):
-        if warp or blur:
+        if warp or blur or card:
+            draw = ["-filter_complex", f"[0:v]{pad}[v];[1:v]{over};[o]{marks}[p]", "-map", "[p]"] if card else ["-vf", pad]
             write = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "p010le", "-s", f"{width}x{height}", "-r", scene["fps"],
-                     "-i", "-", "-vf", pad, *encoder(mbps, share, **size), "-map_metadata", "-1", str(out)]
+                     "-i", "-", *extra, *draw, *encoder(mbps, share, **size), "-map_metadata", "-1", str(out)]
             job = {"fix": warp["file"] if warp else None, "offset": offset, "areas": blur["file"] if blur else None, "cells": blur["cells"] if blur else 6,
                    "indexes": indexes, "width": width, "height": height, "read": [*read, "-f", "rawvideo", "-"], "write": write, "threads": threads()}
             worker("motion.py", "render", job, timeout=limit)

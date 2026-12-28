@@ -60,11 +60,11 @@ def _stride(scene: dict) -> Fraction:
     return step * max(1, int(scene["params"]["blur"]["interval"] * Fraction(scene["file"]["fps"]) / step + 0.05))
 
 
-def _tools() -> dict:
+def detector() -> dict:
     return {"person": str(require_model("person")), "pose": str(require_model("pose")), "gpu": on_gpu(), "threads": threads()}
 
 
-def _python() -> Path | None:
+def detector_python() -> Path | None:
     return gpu_python() if on_gpu() else None
 
 
@@ -80,9 +80,9 @@ def _detect(project: Project, scene: dict) -> Path:
     key = [fingerprint(source), scene["first"], scene["end"], [stride.numerator, stride.denominator], width, scene["params"]["blur"]["score"], on_gpu()]
 
     def make(out):
-        found = worker("people.py", "detect", {**_tools(), "read": [*read, "-f", "rawvideo", "-"], "indexes": indexes, "width": width, "height": height,
+        found = worker("people.py", "detect", {**detector(), "read": [*read, "-f", "rawvideo", "-"], "indexes": indexes, "width": width, "height": height,
                                                 "score": scene["params"]["blur"]["score"]},
-                       timeout=max(900, len(indexes) * (1 if on_gpu() else 10)), python=_python())
+                       timeout=max(900, len(indexes) * (1 if on_gpu() else 10)), python=detector_python())
         if on_gpu() and not found["on_gpu"]:
             info("注意: GPU で人を探せず、CPU で処理しました。`resolve-skill doctor` で確かめてください")
         write_json(out, found)
@@ -141,7 +141,7 @@ def crowds(project: Project, source: dict) -> list:
         return []
 
     def make(out):
-        write_json(out, worker("people.py", "crowds", {**_tools(), "files": [str(s) for s in stills]}, timeout=max(600, len(stills) * 5), python=_python()))
+        write_json(out, worker("people.py", "crowds", {**detector(), "files": [str(s) for s in stills]}, timeout=max(600, len(stills) * 5), python=detector_python()))
 
     return read_json(project.cached("crowds", [fingerprint(source), len(stills)], ".json", make))["counts"]
 

@@ -65,6 +65,7 @@ MTS などは、画質を変えずに MKV へ入れ替えるコマンドを表�
 |---|---|---|
 | `~/.local/share/davinci-resolve-skill/` | Python のパッケージ、モデル | よい。`setup --yes`（GPU も使うなら `setup --gpu --yes`）で元に戻る |
 | `~/.cache/davinci-resolve-skill/work/` | 軽い写し、中間ファイル | よい。次の実行で作り直すので時間がかかる。`--drp` で渡したプロジェクトは、ここのファイルを使う |
+| `~/.cache/davinci-resolve-skill/tiles/` | 地図の画像 | よい。次に使うときに取り直す |
 | `~/.cache/davinci-resolve-skill/resolve/` | 隔離した Resolve の設定とプロジェクト | よい。次の起動が遅くなる |
 | 利用者が選んだ作業フォルダー | 要望書、構成案、同意の記録、下見、完成品 | 残す。作り直しに要る |
 
@@ -93,5 +94,5 @@ Resolve を更新したら、[pitfalls.md](pitfalls.md) の「版が変わった
 | `追加の道具` が `ng` | `setup --yes` をやり直す。直らなければ `~/.local/share/davinci-resolve-skill/` を消してからやり直す |
 | Resolve に接続できない | 画面で起動し、ライセンスと最初の設定が済んでいるかを見る。`~/.cache/davinci-resolve-skill/resolve.log` も見る |
 | 人を探す処理が遅い | `doctor` の `ぼかしの GPU` を見る。`setup --gpu --yes` で GPU を使える |
-| 書き出しが `Render Failed` で止まる | もう一度 `build` を実行すると、書き出しから続く。単独の `condense` は、同じコマンドを最初からやり直す。繰り返すなら、GPU のメモリーを使うほかのソフトを終了する。4K では Resolve だけで 6 GB ほど使う |
+| 書き出しが `Render Failed` で止まる | もう一度 `build` を実行すると、書き出しから続く。単独の `condense` は、同じコマンドを最初からやり直す。繰り返すなら、GPU のメモリーを使うほかのソフトを終了する。4K では Resolve だけで 4 GB 以上使う |
 | 解析が遅い | `doctor` の `NVENC` を見る。GPU が使えないと CPU で変換する |

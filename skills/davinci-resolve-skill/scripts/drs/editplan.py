@@ -131,6 +131,8 @@ def check_plan(plan: dict, sources: list, wanted: list = ()) -> dict:
         chosen = raw.get("params") or {}
         if "condense" in chosen or {"target_lufs", "music", "music_fade"} & set(chosen.get("audio") or {}):
             raise SkillError(f"{where}の condense と audio の target_lufs、music、music_fade は、全体に対する設定です。構成案の一番上の params に書いてください")
+        if {"track", "offset_seconds", "every_km", "width", "hide_ends_m"} & set(chosen.get("map") or {}):
+            raise SkillError(f"{where}の map に書けるのは show、seconds、place だけです。ほかは構成案の一番上の params に書いてください")
         for name in ("mute", "restore"):
             for a, b in ((raw.get("params") or {}).get("audio") or {}).get(name, []):
                 # 外れた指定を黙って無視すると、消したつもりの声が残る

@@ -8,7 +8,7 @@ import tempfile
 from fractions import Fraction
 from pathlib import Path
 
-from . import __version__, blur, build, environment, session
+from . import __version__, blur, build, environment, overlay, session, track
 from .analyze import analyze, gpu, load_signals, voice_only
 from .editplan import check_brief, find_source, highlights
 from .media import last_frame, probe, scan, scene_frames
@@ -218,6 +218,8 @@ def single_seconds(op: str, source: dict, target: float, params: dict) -> float:
         return _condense_seconds(source, target, params)
     fps = float(Fraction(source["fps"]))
     moves, warp = length * fps * MOVES, build.job_seconds(length, length, True, True, True)
+    if op == "map":
+        return 20 + build.job_seconds(length, length, False, True, True)
     if op == "stabilize":
         return 10 + moves + warp
     whole = {"first": 0, "end": math.ceil(length * fps), "speed": 1, "fps": source["fps"], "file": source, "params": params}
@@ -353,6 +355,29 @@ def cmd_blur(a):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def cmd_map(a):
+    project, _, params, out, settings, work = _single(a, "map")
+    try:
+        p = params["map"]
+        if not p["track"]:
+            raise SkillError("--set track=GPX のファイル を指定してください")
+        # 1 本の動画では、始めに出す。長く出し続けたいときは seconds を延ばす
+        scene = {**_whole(project, {**params, "map": {**p, "show": "on"}}), "kind": "normal"}
+        scene["seconds"] = scene["out"] / float(Fraction(scene["fps"]))
+        route, shown = track.choose([scene])
+        if not shown:
+            raise SkillError(f"動画が短すぎて、地図を出せません。{track.SHORTEST:g} 秒以上の動画を使ってください")
+        size = {k: scene["file"][k] // 2 * 2 for k in ("width", "height")}
+        made = overlay.card(project, scene, route, shown[1], size, scene["file"]["path"])
+        checked = _picture(project, scene, out, card=made)
+        table = build.map_table([scene], [made])
+        write_json(settings, {"params": {"map": p}, "result": checked, "map": table})
+        show({"file": str(out), "settings": str(settings), **checked, "map": table})
+    finally:
+        project.clean()
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _whole(project, params):
     """1 本の動画の全体を、1 つの場面として扱う。"""
     source = project.sources()[0]
@@ -361,11 +386,11 @@ def _whole(project, params):
             "fps": source["fps"], "file": source, "params": params}
 
 
-def _picture(project, scene, out, fix=None, hide=None) -> dict:
+def _picture(project, scene, out, fix=None, hide=None, card=None) -> dict:
     """映像だけを作り直し、元の音声を付けて置く。"""
     source, n = scene["file"], scene["out"]
     size = {k: source[k] // 2 * 2 for k in ("width", "height")}
-    picture, ready = render_scene(project, scene, size, fix, mbps=45, share=True, hide=hide), project.cache / "single.mp4"
+    picture, ready = render_scene(project, scene, size, fix, mbps=45, share=True, hide=hide, card=card), project.cache / "single.mp4"
     sound = ["-i", source["path"], "-map", "0:v:0", "-map", "1:a:0"] if source["audio"] else ["-map", "0:v:0"]
     keep = [] if (source["audio"] or {}).get("codec") in COPYABLE_AUDIO else ["-c:a", "aac", "-b:a", "320k"]
     run(["ffmpeg", "-v", "error", "-y", "-i", picture, *sound, "-c", "copy", *keep, "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
@@ -455,7 +480,7 @@ def parser():
     q.add_argument("file")
     q.add_argument("--seconds", type=float)
     for name, func, text in (("audio", cmd_audio, "1 本の動画の音声を整える"), ("stabilize", cmd_stabilize, "1 本の動画の揺れを抑える"),
-                             ("blur", cmd_blur, "1 本の動画に写る人をぼかす"),
+                             ("blur", cmd_blur, "1 本の動画に写る人をぼかす"), ("map", cmd_map, "1 本の動画に、GPX のルートと現在地の地図を出す"),
                              ("condense", cmd_condense, "1 本の動画を短くする")):
         q = add(name, func, text)
         q.add_argument("file")

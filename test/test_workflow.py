@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import time
 import unittest
@@ -56,6 +57,17 @@ class WorkflowTest(TempCase):
         signal = {"source": "s01", "duration": sec, "voice": [0.5] * sec, "motion": [1.0] * sec, "change": [0.1] * sec, "light": [90] * sec,
                   "voice_file": str(voice), "proxy": str(self.video)}
         write_json(self.project.cache / "signals.json", {"format": PIPELINE, "sources": [[s["path"], s["size"], s["mtime_ns"]]], "signals": [signal]})
+
+    def still_motion(self):
+        """カメラの動きの測定を省き、動かないものとみなす。測定そのものは test_stabilize で確かめている。"""
+        def file(project, scene, _video):
+            out = self.tmp / f"motion-{scene['first']}-{scene['end']}.npz"
+            np.savez(out, steps=np.zeros((max(0, scene["end"] - scene["first"] - 1), 3)))
+            return out
+
+        patch = mock.patch.object(build, "motion_file", file)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def set_brief(self, seconds):
         write_json(self.project.folder / "brief.json", dict.fromkeys(
@@ -292,6 +304,25 @@ class WorkflowTest(TempCase):
         with self.assertRaisesRegex(SkillError, "analyze"):
             analyze.load_signals(self.project)
 
+    def test_中間ファイルは_1本につないで渡す(self):
+        folder = private_dir(self.project.cache / "scene")
+        shades = {"a": 60, "b": 120, "c": 200}
+        light = lambda path, first, end: subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", f"select='between(n,{first},{end - 1})',scale=1:1", "-fps_mode",
+                                                         "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+        for name, shade in shades.items():
+            ffmpeg("-f", "lavfi", "-i", f"color=c=black:s=320x180:r=30000/1001,format=gray,geq=lum={shade}", "-frames:v", 37 + shade // 10,
+                   "-c:v", "prores_ks", folder / f"{name}.mov")
+        job = lambda i, video, first, end: {"id": i, "video": str(video), "first": first, "end": end}
+        # 同じ場面を 2 度使うこともある。元の動画をそのまま使う場面は、つながない
+        jobs = [job(1, folder / "a.mov", 4, 40), job(2, self.video, 10, 50), job(3, folder / "b.mov", 4, 45), job(4, folder / "c.mov", 2, 50), job(5, folder / "a.mov", 5, 9)]
+        got, whole = build.join_scenes(self.project, jobs)
+        self.assertEqual([j["video"] for j in got], [str(whole), str(self.video), str(whole), str(whole), str(whole)])
+        self.assertEqual((got[1], [j["end"] - j["first"] for j in got]), (jobs[1], [j["end"] - j["first"] for j in jobs]))
+        for j, name in ((got[0], "a"), (got[2], "b"), (got[3], "c"), (got[4], "a")):
+            got_light, want = light(whole, j["first"], j["end"]), light(folder / f"{name}.mov", 0, j["end"] - j["first"])
+            self.assertEqual(got_light, want, name)
+        self.assertEqual(build.join_scenes(self.project, jobs[:2]), (jobs[:2], None))
+
     def test_書き出しに失敗したら_続け方を知らせる(self):
         self.ready()
         with mock.patch.object(session, "call", side_effect=SkillError("{'JobStatus': 'Render Failed'}")):
@@ -329,6 +360,7 @@ class WorkflowTest(TempCase):
 
     @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
     def test_ぼかしを足した場面だけを作り直す(self):
+        self.still_motion()
         area = {"blur": {"add": [{"points": [[1, 0, 0, 1, 1]], "from": 1, "to": 2}]}}
         with mock.patch.object(environment, "venv_python", lambda: TOOL_PYTHON):
             self.ready()
@@ -352,6 +384,7 @@ class WorkflowTest(TempCase):
 
     @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
     def test_単独で短くするときも_見落としの確認用の一覧を残す(self):
+        self.still_motion()
         def fake_analyze(project):
             write_json(project.cache / "signals.json", json.loads((self.project.cache / "signals.json").read_text()))
 

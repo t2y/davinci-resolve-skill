@@ -12,6 +12,7 @@ Blackmagic Design が提供するものではありません。
 | `condense` | 長い動画を目標の長さにする。見せ場を等速で残し、つなぎを早送りにする | 使える |
 | `audio` | 2 人の声の大きさをそろえ、声の無い間の息切れや風を下げる。用意した曲を、会話に合わせた音量で流す | 使える |
 | `stabilize` | カメラの回転と揺れを抑える。早送りの区間にも使える | 使える |
+| `map` | GPX の時刻と撮影の時刻を照らし合わせ、ルートと現在地の地図を要所に出す | 使える |
 | `blur` | 写っている人を探し、顔、頭、全身のどれかをぼかす。場所と時刻も指定できる | 使える |
 
 各機能は、動画の種別に依存しません。
@@ -69,8 +70,14 @@ A.mp4 の 01:30 から 03:45 までは山頂なので、早送りにしないで
 resolve-skill audio in.mp4 -o out.mp4 --set gate_db=20
 resolve-skill stabilize in.mp4 -o out.mp4 --set max_zoom=1.3
 resolve-skill blur in.mp4 -o out.mp4 --set target=face
+resolve-skill map in.mp4 -o out.mp4 --set track=track.gpx
 resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60
 ```
+
+## 地図を使うとき
+
+地図は、国土地理院の「地理院タイル」にルートを追記したものです。
+画面には出典が必ず入ります。公開するときは、書き出しの結果に出る出典の文を、動画の説明にも載せてください。
 
 ## 使っているもの
 

@@ -70,9 +70,12 @@ class Project:
         params = plan.setdefault("params", {})
         params["condense"] = {"target_seconds": self.brief()["target_seconds"], **params.get("condense", {})}
         sources = self.sources()
-        checked = check_plan(plan, sources, highlights(self.brief(), sources))
+        wanted = highlights(self.brief(), sources)
+        checked = check_plan(plan, sources, wanted)
         # 曲を足したり替えたりしたら、もう一度聞いてもらう
-        return {**checked, "music": music.stamp(music.find(checked["params"]["audio"]["music"]))}
+        track = checked["params"]["map"]["track"]
+        return {**checked, "highlights": wanted, "music": music.stamp(music.find(checked["params"]["audio"]["music"])),
+                "track": music.stamp([Path(track).expanduser()]) if track and Path(track).expanduser().is_file() else []}
 
     # 同意
     def stage_digest(self, stage: str) -> str:

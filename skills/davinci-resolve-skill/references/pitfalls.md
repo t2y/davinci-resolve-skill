@@ -11,6 +11,7 @@ Linux の 21.2.2 で確かめた。
 | 症状 | 避け方 | 調べ直す方法 |
 |---|---|---|
 | AAC の音声が、エラーにならずに無音になる | PCM の WAV にしてから取り込む | AAC の動画を書き出し、音量を測る |
+| 素材のファイルが多いと GPU のメモリーが足りなくなり、書き出しが `Render Failed`（`Failed to encode the video frame.`）で止まる。8 GB の GPU で、4K の 13 個で起きた | 同じ形式の素材を、`ffmpeg -c copy` で 1 本につないで渡し、区間で使い分ける（13 個で 5.9 GB が、1 本で 4.0 GB になった） | 同じ場面を、別々のファイルと 1 本のファイルで書き出し、`nvidia-smi` で比べる |
 | `RippleDeleteSilence()` が `True` を返し、有音の部分も含めてクリップを消す | 使わない。残す区間を `AppendToTimeline()` で並べる | 音と無音が交互の動画で、残った長さを見る |
 | `CreateTimelineFromClips()` に複数の区間を渡しても、1 つしか並ばない | 空のタイムラインに `AppendToTimeline()` で並べる | 3 区間を渡し、長さを見る |
 | `Stabilize()` に、拡大率や強さの引数が無い | 自前の補正（`stabilize.method` の `auto`）を使う | 同じ区間を書き出し、残った回転を測る |

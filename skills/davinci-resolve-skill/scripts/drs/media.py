@@ -112,14 +112,21 @@ def check_unchanged(sources: list) -> None:
             raise SkillError(f"解析のあとに素材が変わっています: {path}。analyze からやり直してください")
 
 
-def _shot_at(source: dict):
-    """名前の中の撮影時刻。無ければ、埋め込まれた時刻を使う。"""
+def name_time(source: dict):
+    """名前の中の撮影時刻。無ければ None。"""
     m = re.search(r"(20\d{6})[_-]?(\d{6})", Path(source["path"]).name)
     if m:
         try:
             return datetime.strptime("".join(m.groups()), "%Y%m%d%H%M%S")
         except ValueError:
             pass
+    return None
+
+
+def _shot_at(source: dict):
+    """名前の中の撮影時刻。無ければ、埋め込まれた時刻を使う。"""
+    if named := name_time(source):
+        return named
     if source.get("created"):
         try:
             return datetime.fromisoformat(source["created"].replace("Z", "+00:00")).replace(tzinfo=None)
@@ -191,6 +198,12 @@ def choose_output(sources: list) -> dict:
     fps, mixed_fps = longest(lambda s: s["fps"])
     size, mixed_size = longest(lambda s: (s["width"], s["height"]))
     return {"fps": fps, "width": size[0], "height": size[1], "mixed_fps": mixed_fps, "mixed_size": mixed_size}
+
+
+def frame_count(path: Path) -> int:
+    """映像のコマの数。MOV と MP4 では、読み通さずに分かる。"""
+    text = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "default=nk=1:nw=1", path], capture=True, timeout=60).stdout
+    return int(text.split()[0])
 
 
 def frames(seconds: float, fps: str) -> int:
