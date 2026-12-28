@@ -109,6 +109,12 @@ class RegionTest(TempCase):
         self.assertEqual(people.at_seam(boxes, None, 0, None, None).tolist(), [True, False, True])
         self.assertEqual(people.at_seam(boxes, None, None, None, None).tolist(), [False] * 3)
 
+    def test_タイルを覆う枠は_点数が低く裏付けが無いときだけ除く(self):
+        boxes = np.array([[0, 0, 640, 640, 0.5], [0, 0, 640, 640, 0.8], [0, 0, 300, 640, 0.5]], float)
+        near = np.array([[200, 100, 500, 900, 0.4]], float)
+        self.assertEqual(people.unfounded(boxes, np.zeros((0, 5))).tolist(), [True, False, False])
+        self.assertEqual(people.unfounded(boxes, near).tolist(), [False] * 3)
+
     def test_大人の前に立つ子どもを残す(self):
         for size in (0.4, 0.5, 0.6):
             with self.subTest(size=size):

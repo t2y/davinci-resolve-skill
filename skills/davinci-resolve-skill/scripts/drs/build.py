@@ -3,6 +3,7 @@
 import math
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from .video import INTERMEDIATE_MBPS, handles, measure_fix, motion_file, render_
 
 RATE = 48000
 AUDIBLE_DB = -55  # 最も大きい音がこれより小さければ、無音とみなす
+ADJUST = 15  # 音量を合わせ直す回数の上限。山の鋭い音では少しずつしか近づかず、10 回を超えることがある
 TAIL = 0.2  # 秒。dsp.OVERLAP より長くする
 SHORT_JOB = 300  # 秒。これより短く終わる見込みなら、段階を分けずに実行できる
 RESOLVE_NOTE = "注意: 下見と見本では、Resolve の補正の代わりに、この skill の補正で見せます。Resolve の仕上がりは本番で確かめてください"
@@ -60,7 +62,7 @@ def _lift(project: Project, target: float, wavs: list) -> float:
     """
     def make(out):
         joined, lift = out.with_name(out.name + ".wav"), 0.0
-        for _ in range(7):
+        for _ in range(ADJUST):
             dsp("lifted", {"wavs": [str(w) for w in wavs], "lift": lift, "out": str(joined)}, timeout=1800)
             measured = music.loudness(joined)
             if not math.isfinite(measured) or abs(target - measured) <= 0.2 or lift >= 40:
@@ -186,7 +188,7 @@ def finishing(source: Path, lufs: float) -> tuple:
     """目標の音量にするための増幅と、そのときの音量。"""
     gain, measured = 0.0, music.loudness(source)
     # 音割れを防ぐ処理は音量も下げるので、かけたあとの音量を測って合わせ直す
-    for _ in range(7):
+    for _ in range(ADJUST):
         if not math.isfinite(measured) or abs(lufs - measured) <= 0.3 or gain >= 40:
             break
         gain = max(-40.0, min(40.0, gain + lufs - measured))
@@ -546,7 +548,7 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     private_dir(work)
     packed = work / "project.drp"
     packed.unlink(missing_ok=True)
-    with session.session():
+    with session.session(), _explained():
         done = session.call("build", {"project": name, "scenes": jobs, "width": output["width"], "height": output["height"],
                                "frame_rate": frame_rate_name(output["fps"]), "preset": PRESET, "target_dir": str(work), "name": "master",
                                "drp": str(packed) if package else None}, timeout=300 + seconds * 4)
@@ -579,6 +581,18 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     return {"file": str(final), **checked, "stabilized": stable, "blurred": blur.table(scenes, hides), "review": checks, "music": tracks["music"],
             "dissolves": done.get("dissolves"),
             "dissolves_planned": sum(j["dissolve"] > 0 for j in jobs), "drp": str(package) if package else None}
+
+
+@contextmanager
+def _explained():
+    """Resolve の書き出しの失敗に、試すことを添える。"""
+    try:
+        yield
+    except SkillError as e:
+        if "Render Failed" not in str(e):
+            raise
+        raise SkillError(f"{e}\n中間ファイルは残っているので、もう一度 `build` を実行すると、書き出しから続けられます。"
+                         "4K の書き出しは GPU のメモリーを 6 GB ほど使います。足りないおそれがあれば、ほかに GPU を使うものを終了してから試してください") from e
 
 
 def finish(project: Project, overwrite: bool = False) -> dict:

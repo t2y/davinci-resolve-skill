@@ -84,7 +84,9 @@ class People:
                 cut.append(at_seam(got, 0 if x else None, 0 if y else None, TILE if x + TILE < width else None, TILE if y + TILE < height else None))
                 got[:, 0] += x
                 got[:, 1] += y
-                boxes.append(got)
+                real = ~unfounded(got, found)
+                boxes.append(got[real])
+                cut[-1] = cut[-1][real]
         found = tidy(np.concatenate(boxes), np.concatenate(cut), width, height)
         return merge([[*b, self._head(image, b)] for b, _ in found], [c for _, c in found]) if heads else [b for b, _ in found]
 
@@ -148,6 +150,15 @@ def at_seam(boxes, left, top, right, bottom):
         if edge is not None:
             out |= np.abs(near_side - edge) < np.maximum(4, 0.05 * size)
     return out
+
+
+def unfounded(boxes, whole):
+    """タイルをほぼ覆うのに、点数が低く、画面全体の検出 (whole) にも裏付けの無い枠。木立や空を人と誤ったものが多い。
+
+    本当にそれほど大きく写る人は、画面全体を縮めた画像でも見つかる。
+    """
+    large = (boxes[:, 2] > 0.9 * TILE) & (boxes[:, 3] > 0.9 * TILE) & (boxes[:, 4] < 0.7)
+    return np.array([bool(big) and not any(overlap(b, w)[1] > 0.1 for w in whole) for b, big in zip(boxes, large)], bool)
 
 
 def join(box, other):

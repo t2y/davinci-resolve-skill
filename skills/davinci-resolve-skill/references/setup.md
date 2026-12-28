@@ -34,7 +34,7 @@ MTS などは、画質を変えずに MKV へ入れ替えるコマンドを表�
 3. **skill** を入れる。
 
    ```bash
-   npx skills add <この skill のリポジトリ> -g -a claude-code
+   npx skills add t2y/davinci-resolve-skill -g -a claude-code
    ```
 
 4. **追加の道具** を入れる。
@@ -93,4 +93,5 @@ Resolve を更新したら、[pitfalls.md](pitfalls.md) の「版が変わった
 | `追加の道具` が `ng` | `setup --yes` をやり直す。直らなければ `~/.local/share/davinci-resolve-skill/` を消してからやり直す |
 | Resolve に接続できない | 画面で起動し、ライセンスと最初の設定が済んでいるかを見る。`~/.cache/davinci-resolve-skill/resolve.log` も見る |
 | 人を探す処理が遅い | `doctor` の `ぼかしの GPU` を見る。`setup --gpu --yes` で GPU を使える |
+| 書き出しが `Render Failed` で止まる | もう一度 `build` を実行する。続くなら、GPU のメモリーを使うほかのソフトを終了する。4K では Resolve だけで 6 GB ほど使う |
 | 解析が遅い | `doctor` の `NVENC` を見る。GPU が使えないと CPU で変換する |

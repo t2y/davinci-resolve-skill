@@ -289,6 +289,15 @@ class WorkflowTest(TempCase):
         with self.assertRaisesRegex(SkillError, "analyze"):
             analyze.load_signals(self.project)
 
+    def test_書き出しに失敗したら_続け方を知らせる(self):
+        self.ready()
+        with mock.patch.object(session, "call", side_effect=SkillError("{'JobStatus': 'Render Failed'}")):
+            with self.assertRaisesRegex(SkillError, "Render Failed(.|\n)*もう一度 `build`"):
+                build.build(self.project)
+        with mock.patch.object(session, "call", side_effect=SkillError("別の失敗")):
+            with self.assertRaisesRegex(SkillError, "^別の失敗$"):
+                build.build(self.project)
+
     def test_単独で短くするとき_tmpに完成品を書かない(self):
         used = []
 
@@ -570,6 +579,21 @@ class WorkflowTest(TempCase):
                "-c:v", "libx264", "-c:a", "pcm_s16le", raw)
         build.master(raw, out, -14, ["-c:v", "copy"])
         self.assertAlmostEqual(music.loudness(out), -14, delta=1)
+
+    def test_山が極端に鋭くても_目標の音量まで合わせ直す(self):
+        # 0.4 秒ごとに 0.03 秒だけ、ほかより 20、26、32 dB 大きい音。多いものでは 10 回を超えて合わせ直す
+        for peak in (10, 20, 40):
+            with self.subTest(peak=peak):
+                sound = self.tmp / f"sharp{peak}.wav"
+                ffmpeg("-f", "lavfi", "-i", f"sine=f=300:r=48000:d=5,volume='if(lt(mod(t,0.4),0.03),{peak},1)*0.08':eval=frame:precision=double",
+                       "-ac", "2", "-c:a", "pcm_s16le", sound)
+                gain, measured = build.finishing(sound, -11.3)
+                self.assertAlmostEqual(measured, -11.3, delta=0.35)
+                self.assertAlmostEqual(music.loudness(sound, build._limited(gain)), measured, delta=0.01)
+                lift = build._lift(self.project, -11.3, [sound])
+                joined = self.tmp / "lifted.wav"
+                analyze.dsp("lifted", {"wavs": [str(sound)], "lift": lift, "out": str(joined)}, timeout=60)
+                self.assertAlmostEqual(music.loudness(joined), -11.3, delta=0.35)
 
     def test_映像の無い出力を不合格にする(self):
         ffmpeg("-f", "lavfi", "-i", "sine=d=2", self.tmp / "a.mp4")

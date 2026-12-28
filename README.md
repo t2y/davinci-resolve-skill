@@ -47,7 +47,7 @@ Linux、DaVinci Resolve Studio 21.2.2、ffmpeg、Python 3.12 以上が必要で�
 何も無い状態からの手順は [環境の構築と再構築](skills/davinci-resolve-skill/references/setup.md) にあります。
 
 ```bash
-npx skills add <このリポジトリ> -g -a claude-code
+npx skills add t2y/davinci-resolve-skill -g -a claude-code
 ~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill setup --yes
 ~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill doctor
 ```

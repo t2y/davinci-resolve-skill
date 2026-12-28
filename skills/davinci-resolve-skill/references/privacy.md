@@ -82,6 +82,7 @@ draft を最後まで見てもらう。次のことを伝える。
    ```bash
    resolve-skill blur in.mp4 -o out.mp4 --set 'add=[{"points": [["0:00:08", 0.6, 0.3, 0.1, 0.1]], "from": 7.8, "to": 8.4}]'
    ```
+   単独の `condense` では `add` を使えない。見落としがあれば、`resolve-skill new` から始めて作り直す。
 3. 似た見落としが続く場面では、`score` を 0.2 に下げるか、`interval` を短くする。頭からはみ出すなら `margin` を大きくする。
 
 遠くの小さい人は、次のように扱う。
