@@ -9,12 +9,13 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
+from datetime import datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, blur, build, cli, dsp, editplan, environment, music, session, video
+from drs import analyze, blur, build, cli, dsp, editplan, environment, music, session, track, video
 from drs.media import probe, scene_frames
 from drs.ops import REGISTRY
 from drs.params import load_profile, resolve_params
@@ -93,6 +94,8 @@ class WorkflowTest(TempCase):
         listing = self.tmp / "list.txt"
         listing.write_text("".join(f"file '{p}'\n" for p in parts))
         ffmpeg("-f", "concat", "-safe", "0", "-i", listing, "-c", "copy", Path(payload["target_dir"]) / "master.mov")
+        if payload["drp"]:
+            Path(payload["drp"]).write_text("drp")
         return {}
 
     def approve(self, *stages):
@@ -322,6 +325,46 @@ class WorkflowTest(TempCase):
             got_light, want = light(whole, j["first"], j["end"]), light(folder / f"{name}.mov", 0, j["end"] - j["first"])
             self.assertEqual(got_light, want, name)
         self.assertEqual(build.join_scenes(self.project, jobs[:2]), (jobs[:2], None))
+
+    @unittest.skipUnless(TOOL_PYTHON, "OpenCV がありません")
+    def test_地図を入れて_見本から本番まで作る(self):
+        gpx, begin = self.tmp / "a.gpx", datetime(2026, 1, 1, 10, 0, 0).astimezone()
+        gpx.write_text("<gpx><trk><trkseg>" + "".join(
+            f'<trkpt lat="{35 + i * 0.0001}" lon="135"><time>{(begin + timedelta(seconds=i * 5)).isoformat()}</time></trkpt>' for i in range(10)) + "</trkseg></trk></gpx>")
+        for target, name, value in ((environment, "venv_python", lambda: TOOL_PYTHON),
+                                    (track, "_fetch", lambda _, file: ffmpeg("-f", "lavfi", "-i", "color=0xf0f0e0:s=256x256", "-frames:v", "1", file))):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.set_plan(8, map={"track": str(gpx), "place": "top-left", "seconds": 2}, stabilize={"method": "off"})
+        self.approve("brief", "plan")
+        build.preview(self.project)
+        self.approve("preview")
+        # 違いの出ない案は、作る前に断る
+        for change, why in (({"track": str(gpx)}, "track と every_km"), ({"every_km": 5}, "track と every_km"), ({"show": "auto"}, "auto は全体"),
+                            ({"hide_ends_m": 20, "width": 0.4}, "隠した所")):
+            with self.subTest(change), self.assertRaisesRegex(SkillError, why):
+                build.sample(self.project, [(1, 0)], [{"map": change}], length=1)
+        with mock.patch.object(build, "pick_samples", lambda *a, **k: []):
+            made = build.sample(self.project, None, [{"map": {"width": 0.4}}], length=2)["samples"]
+        self.assertEqual([(m["scene"], m["case"]) for m in made], [(1, "before"), (1, "after"), (1, "variant1")])
+        # 0.33 の位置は、幅 0.23 の地図の外、幅 0.4 の地図の中にある
+        light = lambda file, x: subprocess.run(["ffmpeg", "-v", "error", "-ss", "1", "-i", file, "-vf", f"crop=8:8:{x}:20,scale=1:1:flags=area", "-frames:v", "1",
+                                                "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout[0]
+        inner, outer = ([light(m["file"], round(320 * x)) for m in made] for x in (0.1, 0.33))
+        self.assertGreater(min(inner[1:]), inner[0] + 20)
+        self.assertLess(abs(outer[1] - outer[0]), 8)
+        self.assertGreater(abs(outer[2] - outer[0]), 20)
+        self.approve("sample")
+        used = lambda: {Path(s["video"]) for s in self.job["scenes"]}
+        self.assertEqual([s["scene"] for s in build.build(self.project)["map"]["scenes"]], [1, 2])
+        self.assertFalse(any(f.exists() for f in used()), "渡したプロジェクトが無ければ、つないだファイルは残さない")
+        build.build(self.project, overwrite=True, drp=True)
+        given = used()
+        self.assertEqual({f.parent.name for f in given}, {"joined"})
+        build.build(self.project, overwrite=True)
+        self.assertEqual(used(), given)
+        self.assertTrue(all(f.is_file() for f in given), "前に渡したプロジェクトが使うファイルは消さない")
 
     def test_書き出しに失敗したら_続け方を知らせる(self):
         self.ready()

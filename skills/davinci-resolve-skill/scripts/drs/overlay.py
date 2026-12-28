@@ -8,7 +8,7 @@ from .analyze import font, worker
 from .blur import detector, detector_python
 from .media import fingerprint
 from .project import Project
-from .track import MAPS, SOURCE, Track, clock_at, frame, pixel, tiles
+from .track import MAPS, SOURCE, Track, View, clock_at, frame, pixel, tiles
 from .util import read_json, run, write_json
 
 START = 0.3  # 秒。場面のつなぎの重ね合わせが終わってから出す
@@ -62,9 +62,8 @@ def _place(project: Project, scene: dict, seconds: float, proxy: str, card: dict
 def card(project: Project, scene: dict, track: Track, seconds: float, size: dict, proxy: str) -> dict:
     """場面に重ねるカード。at は、場面の始めからの秒。"""
     p, spec, fps = scene["params"]["map"], MAPS[SOURCE], float(Fraction(scene["fps"]))
-    area = frame(track, p["hide_ends_m"])
-    first, last = area["first"], area["last"]
-    points = track.points[first:last + 1]
+    view = View(track, p["hide_ends_m"])
+    area, points = frame(view), view.points
     spot = lambda lat, lon: [v - o for v, o in zip(pixel(lat, lon, area["zoom"], spec["tile"]), (area["x"], area["y"]))]
     heights = [q[3] for q in points] if all(q[3] is not None for q in points) else None
     made = shape(area, p["width"], size, bool(heights))
@@ -72,14 +71,13 @@ def card(project: Project, scene: dict, track: Track, seconds: float, size: dict
     seconds = min(seconds, scene["seconds"] - at)
     places = []
     for i in range(max(1, int(seconds * fps))):
-        here = track.at(clock_at(scene, at + i / fps))
-        inside = here and track.metres[first] <= here["metres"] <= track.metres[last]
-        x, y = spot(here["lat"], here["lon"]) if inside else (0, 0)
-        places.append({"x": round(x, 2), "y": round(y, 2), "metres": round(here["metres"], 1), "ele": here["ele"], "index": here["index"] - first} if inside else None)
+        here = view.find(track.at(clock_at(scene, at + i / fps)))
+        x, y = spot(here["lat"], here["lon"]) if here else (0, 0)
+        places.append({"x": round(x, 2), "y": round(y, 2), "metres": round(here["metres"], 1), "ele": here["ele"], "index": here["index"]} if here else None)
     corner = _place(project, scene, seconds, proxy, made, size)
     words, face = (spec["shown"], f"fontfile='{font()}':") if font() else (spec["plain"], "")
     job = {"width": area["width"], "height": area["height"], "route": [[round(v, 2) for v in spot(q[1], q[2])] for q in points],
-           "metres": [round(m, 1) for m in track.metres[first:last + 1]], "heights": heights, "card": made, "places": places, "fps": fps}
+           "breaks": view.breaks, "metres": [round(m, 1) for m in view.metres], "heights": heights, "card": made, "places": places, "fps": fps}
 
     def make(out):
         text = f"drawtext={face}text='{words}':x=(w-tw)/2:y=h-{made['foot']}/2-th/2:fontsize={round(made['foot'] * 0.62)}:fontcolor=white"

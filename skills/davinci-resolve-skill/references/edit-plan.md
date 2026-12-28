@@ -131,7 +131,7 @@ resolve-skill suggest -w work --keep A.mp4=0:10:00-0:12:30 --skip s02=0:00:00-0:
 | `every_km` | `0.5` | 前に出した所から、これだけ進んだら、また出す（km） |
 | `width` | `0.23` | 地図の幅（画面の幅に対する割合） |
 | `place` | `"auto"` | 出す隅。`auto` は、人や細かい物の少ない隅を選ぶ。ほかに `top-left`、`top-right`、`bottom-left`、`bottom-right` |
-| `hide_ends_m` | `0` | ルートの始めと終わりを、この距離だけ隠す（m） |
+| `hide_ends_m` | `0` | ルートの始めと終わりから、直線でこの距離より近い所を隠す（m） |
 
 - 場面の `params` に書けるのは、`show`、`seconds`、`place` だけである。
 - 使い方、時刻のずれの直し方、出典の扱いは [map.md](map.md) にある。

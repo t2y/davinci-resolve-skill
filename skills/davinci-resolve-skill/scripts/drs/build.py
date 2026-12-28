@@ -388,6 +388,9 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
     scenes = {s["id"]: s for s in _prepare(project, plan)}
     folder, made = private_dir(project.folder / "samples"), []
     places = at or pick_samples(list(scenes.values()), signals, length=length, crowd=blur.crowded(project, list(scenes.values()), length))
+    mapped = [s for s in scenes.values() if s["map"]]
+    if not at and mapped and not {s["id"] for s in mapped} & {sid for sid, _ in places}:
+        places.append((mapped[0]["id"], mapped[0]["start"]))  # 地図の大きさと位置も、見本で確かめてもらう
     if not places:
         raise SkillError("見本に向く場面を選べません。`--at 場面の番号@素材の中の時刻` で指定してください (例: --at 3@0:12:30)")
     for speed in speeds or []:
@@ -407,6 +410,7 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
         for change in variants or []:
             _check_variant(change)
             changed = resolve_params(REGISTRY, s["params"], change)
+            _check_map(s, change, changed)
             check_music([(s["kind"], changed["audio"])])
             check_areas(f"場面 {sid} の案", changed, s["start"], s["stop"])
     if any(scenes[sid]["params"]["stabilize"]["method"] == "resolve" for sid, _ in places):
@@ -443,8 +447,25 @@ def _check_variant(change: dict) -> None:
         raise SkillError("見本の案で比べられるのは audio、stabilize、blur、map だけです。早送りの速さは --speed で比べてください")
     if {"target_lufs", "music", "music_fade"} & set(change.get("audio", {})):
         raise SkillError("audio の target_lufs、music、music_fade は全体で決まるので、見本では比べられません。構成案を変えて、下見で確かめてください")
+    if {"track", "every_km"} & set(change.get("map", {})):
+        raise SkillError("map の track と every_km は全体で決まるので、見本では比べられません。構成案を変えて、下見で確かめてください")
     if change.get("stabilize", {}).get("method") == "resolve":
         raise SkillError("Resolve の補正は、見本では作れません。構成案で stabilize.method を resolve にし、本番の draft で確かめてください")
+
+
+def _check_map(scene: dict, change: dict, changed: dict) -> None:
+    """地図の案のうち、その場面では違いが出ないものを断る。"""
+    if not change.get("map"):
+        return
+    wanted = change["map"].get("show")
+    if wanted == "auto":
+        raise SkillError("map.show の auto は全体で決まるので、見本では比べられません。構成案を変えて、下見で確かめてください")
+    seen = bool(scene["map"] or wanted == "on")
+    if seen and wanted != "off":
+        # 位置が分からない所や、案で隠れる所では、ここで理由を知らせて止まる
+        seen = bool(track.choose([{**scene, "params": {**changed, "map": {**changed["map"], "show": "on"}}}])[1])
+    if not seen:
+        raise SkillError(f"場面 {scene['id']} には地図が出ないので、地図の案を比べられません。`--at` で、地図の出る場面を指定してください")
 
 
 def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: float, signals: dict, variants: list, length: int, folder: Path, made: list,
@@ -596,6 +617,10 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     package = folder / f"{safe_name(plan['title'])}.drp" if drp else None
     if package and package.exists() and not overwrite:
         raise SkillError(f"{package} がすでにあります。置き換えてよいか利用者に確かめ、よければ --overwrite を付けてください")
+    # 渡したプロジェクトは、つないだファイルを使い続ける。あとの実行が同じファイルを使い回しても消さないように、印を残す
+    mark = joined and joined.with_suffix(".in-drp")
+    if mark and package:
+        mark.touch()
     private_dir(work)
     packed = work / "project.drp"
     packed.unlink(missing_ok=True)
@@ -620,8 +645,8 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     if package:
         place(packed, package)
     rendered[0].unlink()
-    if joined and not package:
-        joined.unlink()  # 場面ごとの中間ファイルから、すぐに作り直せる。渡したプロジェクトが使うときだけ残す
+    if joined and not mark.exists():
+        joined.unlink()  # 場面ごとの中間ファイルから、すぐに作り直せる
     stable = stable_table(scenes, fixes)
     write_json(folder / f"{safe_name(plan['title'])}-settings.json", {"plan": plan, "output": output, "result": checked, "stabilized": stable, "music": tracks["music"],
                                                                       "blurred": blur.table(scenes, hides), "map": map_table(scenes, cards)})

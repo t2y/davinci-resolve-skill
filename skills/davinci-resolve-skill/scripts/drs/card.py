@@ -11,11 +11,13 @@ DONE, AHEAD, WHITE = (52, 64, 235), (196, 120, 60), (255, 255, 255)  # BGR。歩
 FADE = 0.4  # 秒
 
 
-def _path(image, points, colour, width):
+def _path(image, points, breaks, colour, width):
+    """線を描く。breaks の点からは、前とつながずに描き始める。"""
     import cv2
 
-    if len(points) > 1:
-        cv2.polylines(image, [np.round(points * 16).astype(np.int32)], False, colour, width, cv2.LINE_AA, 4)
+    for part in np.split(points, [b for b in breaks if b < len(points)]):
+        if len(part) > 1:
+            cv2.polylines(image, [np.round(part * 16).astype(np.int32)], False, colour, width, cv2.LINE_AA, 4)
 
 
 def _dot(image, at, radius, colour):
@@ -66,8 +68,8 @@ def draw(job):
     base, route = background(job), np.array(job["route"], float)
     metres, heights = np.array(job["metres"], float), job["heights"] and np.array(job["heights"], float)
     line = max(3, round(job["width"] / 130))
-    _path(base, route, WHITE, line + 4)
-    _path(base, route, AHEAD, line)
+    _path(base, route, job["breaks"], WHITE, line + 4)
+    _path(base, route, job["breaks"], AHEAD, line)
     width, top, graph, foot = job["card"]["width"], job["card"]["map"], job["card"]["graph"], job["card"]["foot"]
     writer = subprocess.Popen(job["write"], stdin=subprocess.PIPE)
     last, made = None, None
@@ -78,8 +80,8 @@ def draw(job):
             image = base.copy()
             if now is not None:
                 walked = np.vstack([route[:now["index"]], [now["x"], now["y"]]])
-                _path(image, walked, WHITE, line + 6)
-                _path(image, walked, DONE, line + 2)
+                _path(image, walked, job["breaks"], WHITE, line + 6)
+                _path(image, walked, job["breaks"], DONE, line + 2)
                 _dot(image, (now["x"], now["y"]), line * 2.4, WHITE)
                 _dot(image, (now["x"], now["y"]), line * 1.7, DONE)
             parts = [cv2.resize(image, (width, top), interpolation=cv2.INTER_AREA)]

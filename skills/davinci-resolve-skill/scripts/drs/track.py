@@ -77,10 +77,52 @@ class Track:
         return {"index": i, "lat": mix(a[1], b[1]), "lon": mix(a[2], b[2]), "ele": mix(a[3], b[3]), "metres": mix(self.metres[i - 1], self.metres[i])}
 
 
+def _nearest(a: tuple, b: tuple, spot: tuple) -> float:
+    """点 a と b を結ぶ線と、spot との、最も近い所の距離 (m)。"""
+    flat = lambda p: (math.radians(p[2] - spot[2]) * math.cos(math.radians(spot[1])) * EARTH, math.radians(p[1] - spot[1]) * EARTH)
+    (x, y), (x2, y2) = flat(a), flat(b)
+    dx, dy = x2 - x, y2 - y
+    part = min(1.0, max(0.0, -(x * dx + y * dy) / (dx * dx + dy * dy))) if dx or dy else 0.0
+    return math.hypot(x + dx * part, y + dy * part)
+
+
+class View:
+    """軌跡のうち、地図に出してよい所。ルートの始めと終わりから、直線で hide m より近い所を除く。
+
+    歩いた距離で除くと、出発の前にとどまった分や近所を回った分も数えて、離れる前に隠し終わってしまう。
+    途中で近くに戻る所も除くので、線は途切れることがある。breaks は、線が改めて始まる点の番号である。
+    """
+
+    def __init__(self, track: Track, hide: float):
+        self.track, self.points, self.metres, self.breaks, self.index = track, [], [], [], {}
+        ends, rows = (track.points[0], track.points[-1]), track.points
+        for i in range(1, len(rows)):
+            if hide and min(_nearest(rows[i - 1], rows[i], e) for e in ends) < hide:
+                continue
+            if i - 1 not in self.index:
+                if self.points:
+                    self.breaks.append(len(self.points))
+                self.metres.append(self.metres[-1] if self.metres else 0.0)
+                self.points.append(rows[i - 1])
+            self.metres.append(self.metres[-1] + track.metres[i] - track.metres[i - 1])
+            self.points.append(rows[i])
+            self.index[i] = len(self.points) - 1
+        if not self.points:
+            raise SkillError("map.hide_ends_m が長すぎて、ルートが残りません。始めと終わりから、これより離れた所が要ります")
+
+    def find(self, here: dict | None) -> dict | None:
+        """at() で求めた位置の、出してよい所の中での番号と距離。隠す所なら None。"""
+        if here is None or here["index"] not in self.index:
+            return None
+        i = self.index[here["index"]]
+        return {**here, "index": i, "metres": self.metres[i - 1] + here["metres"] - self.track.metres[here["index"] - 1]}
+
+
 def shot_clock(source: dict) -> float | None:
     """撮影を始めた時刻 (UNIX 時間)。
 
     ファイル名の時刻は、現地の時刻のことが多い。埋め込まれた時刻 (UTC) との差から、時差を求める。
+    埋め込まれた時刻が録画の終わりの機器もあるので、始めとみなした場合と終わりとみなした場合のうち、差が 30 分の倍数に近い方を使う。
     """
     named, made = name_time(source), None
     if source.get("created"):
@@ -91,7 +133,9 @@ def shot_clock(source: dict) -> float | None:
     if not named:
         return made.timestamp() if made else None
     if made:
-        quarters = round((named - made.replace(tzinfo=None)).total_seconds() / 900)
+        gap = (named - made.replace(tzinfo=None)).total_seconds()
+        gap = min((gap, gap + (source.get("duration") or 0)), key=lambda g: abs(g - round(g / 1800) * 1800))
+        quarters = round(gap / 900)
         # 差が無いときは、埋め込まれた時刻も現地の時刻だとみなす
         if quarters and abs(quarters) <= 14 * 4:
             return named.replace(tzinfo=timezone(timedelta(minutes=15 * quarters))).timestamp()
@@ -115,7 +159,7 @@ def choose(scenes: list, highlights: list = ()) -> tuple:
     if not p["track"]:
         return None, {}
     track, shown, last, seen = Track(p["track"]), {}, None, False
-    first, last_open = shown_part(track, p["hide_ends_m"])
+    view = View(track, p["hide_ends_m"])
     passing = []  # 進んだことだけを理由に出す場面と、その位置
     fit = lambda s: s["seconds"] >= SHORTEST and s["params"]["map"]["show"] != "off"
     able = [s for s in scenes if fit(s)]
@@ -128,7 +172,7 @@ def choose(scenes: list, highlights: list = ()) -> tuple:
             if s["params"]["map"]["show"] == "on":
                 raise SkillError(f"場面 {s['id']} の撮影の時刻が GPX の範囲に入らないので、地図を出せません。{_ranges(track, scenes)}")
             continue
-        if not track.metres[first] <= here["metres"] <= track.metres[last_open]:
+        if not view.find(here):
             if s["params"]["map"]["show"] == "on":
                 raise SkillError(f"場面 {s['id']} は、map.hide_ends_m で隠した所なので、地図を出せません。show を off にするか、隠す距離を見直してください")
             continue
@@ -162,21 +206,9 @@ def pixel(lat: float, lon: float, zoom: int, tile: int = 256) -> tuple:
     return (lon + 180) / 360 * size, (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * size
 
 
-def shown_part(track: Track, hide: float) -> tuple:
-    """隠さずに出す点の範囲 (始め, 終わり)。"""
-    total = track.metres[-1]
-    first = bisect.bisect_left(track.metres, hide) if hide else 0
-    last = bisect.bisect_right(track.metres, total - hide) - 1 if hide else len(track.points) - 1
-    # 残りが少なくても、隠すように頼まれた所を出してはいけないので、止まる
-    if last <= first:
-        raise SkillError(f"map.hide_ends_m が長すぎて、ルート ({total / 1000:.1f} km) が残りません")
-    return first, last
-
-
-def frame(track: Track, hide: float) -> dict:
+def frame(view: View) -> dict:
     """地図に入れる範囲と、使う縮尺を決める。隠した所は、範囲を決めるのに使わない。"""
-    spec, (first, last) = MAPS[SOURCE], shown_part(track, hide)
-    points = track.points[first:last + 1]
+    spec, points = MAPS[SOURCE], view.points
     for zoom in range(spec["zoom"][1], spec["zoom"][0] - 1, -1):
         xs, ys = zip(*(pixel(p[1], p[2], zoom, spec["tile"]) for p in points))
         width, height = max(xs) - min(xs), max(ys) - min(ys)
@@ -186,7 +218,7 @@ def frame(track: Track, hide: float) -> dict:
         if max(w, h) <= PIXELS:
             break
     x, y = (max(xs) + min(xs) - w) / 2, (max(ys) + min(ys) - h) / 2
-    return {"zoom": zoom, "x": int(x), "y": int(y), "width": int(w), "height": int(h), "first": first, "last": last}
+    return {"zoom": zoom, "x": int(x), "y": int(y), "width": int(w), "height": int(h)}
 
 
 def tiles(area: dict) -> list:

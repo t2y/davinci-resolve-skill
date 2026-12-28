@@ -52,6 +52,45 @@ class TrackTest(Scenes, TempCase):
         self.assertIsNone(t.at(BEGIN.timestamp() - 1))
         self.assertIsNone(t.at(BEGIN.timestamp() + 3601))
 
+    def test_端は_歩いた距離ではなく_直線の距離で隠す(self):
+        rng = np.random.default_rng(0)
+        out = np.c_[np.zeros(300), np.arange(300) * 6.0]  # 5 秒ごとに 6 m ずつ、北へ 1.8 km
+        side = np.arange(0, 125, 5.0)
+        block = np.vstack([np.c_[side, side * 0], np.c_[side * 0 + 125, side], np.c_[125 - side, side * 0 + 125], np.c_[side * 0, 125 - side]])
+        trips = {"すぐに出発": out, "ぶれ 1 m で 30 分": np.vstack([rng.normal(0, 1, (360, 2)), out]), "ぶれ 2 m で 20 分": np.vstack([rng.normal(0, 2, (240, 2)), out]),
+                 "区画を 1 周": np.vstack([block, out]), "途中で戻る": np.vstack([out, out[::-1] + [40, 0], out + [80, 0]]),
+                 "点がまばらで、近くを通り抜ける": np.array([[0, 0], [900, 0], [900, 900], [-900, -880], [-900, 1800], [0, 1800]], float)}
+        for name, walk in trips.items():
+            for way, path in (("行き", walk), ("帰り", walk[::-1])):
+                with self.subTest(name, 向き=way):
+                    t = track.Track(str(self.walk(path)))
+                    view = track.View(t, 500)
+                    ends, cuts = (t.points[0], t.points[-1]), [0, *view.breaks, len(view.points)]
+                    runs = [view.points[a:b] for a, b in zip(cuts, cuts[1:])]
+                    self.assertTrue(all(len(r) > 1 for r in runs))
+                    # 線の上のどこも、始めと終わりから 500 m より近くない
+                    near = min(track.distance((0, a[1] + (b[1] - a[1]) * k / 20, a[2] + (b[2] - a[2]) * k / 20), e)
+                               for r in runs for a, b in zip(r, r[1:]) for k in range(21) for e in ends)
+                    self.assertGreater(near, 499)
+                    self.assertEqual(len(view.metres), len(view.points))
+                    # 現在地も同じ判定になる
+                    for clock in np.linspace(t.clock[0], t.clock[-1], 400):
+                        here = t.at(clock)
+                        spot = (0, here["lat"], here["lon"])
+                        if found := view.find(here):
+                            self.assertGreater(min(track.distance(spot, e) for e in ends), 499)
+                            a, b = view.metres[found["index"] - 1], view.metres[found["index"]]
+                            self.assertTrue(a - 1e-6 <= found["metres"] <= b + 1e-6)
+        self.assertEqual(len(track.View(track.Track(str(self.walk(trips["途中で戻る"]))), 500).breaks), 2, "終点の近くと、途中で戻った所で切れる")
+
+    def walk(self, metres):
+        """(東, 北) の並び (m) を、5 秒ごとの点の軌跡にする。"""
+        rows = "".join(f'<trkpt lat="{35 + y / 111195:.8f}" lon="{135 + x / 91086:.8f}"><time>{(BEGIN + timedelta(seconds=i * 5)).isoformat()}</time></trkpt>'
+                       for i, (x, y) in enumerate(metres))
+        path = self.tmp / "walk.gpx"
+        path.write_text(f"<gpx><trk><trkseg>{rows}</trkseg></trk></gpx>")
+        return path
+
     def test_使えないファイルは_理由を知らせる(self):
         (self.tmp / "bad.gpx").write_text("<gpx>")
         for path, message in ((self.tmp / "no.gpx", "ありません"), (self.tmp / "bad.gpx", "読めません"), (write_gpx(self.tmp / "t.gpx", time=False), "時刻の付いた")):
@@ -65,6 +104,11 @@ class TrackTest(Scenes, TempCase):
         self.assertEqual(clock("GX_20260502_200000.mp4", "2026-05-03T01:00:01Z"), want)
         self.assertEqual(clock("GX010001.MP4", "2026-05-03T01:00:00Z"), want)
         self.assertIsNone(clock("a.mp4", None))
+        # 埋め込まれた時刻が、録画の始まりでも終わりでも、同じ時刻になる
+        for minutes in (1, 8, 14, 20, 25, 50):
+            for made in (BEGIN, BEGIN + timedelta(minutes=minutes)):
+                with self.subTest(minutes, made=made):
+                    self.assertEqual(track.shot_clock({"path": "/v/A_20260503100000.mp4", "created": made.isoformat(), "duration": minutes * 60}), want)
         # 差が無いか、埋め込みの時刻が無ければ、このパソコンの時間帯の時刻とみなす
         local = datetime(2026, 5, 3, 10, 0, 0).astimezone().timestamp()
         self.assertEqual([clock("A_20260503_100000.mp4", c) for c in (None, "2026-05-03T10:00:00Z")], [local, local])
@@ -89,16 +133,14 @@ class TrackTest(Scenes, TempCase):
             track.choose(unnamed(self.scenes(gpx, [(0, 10)], begin=-7200)))
         self.assertEqual(track.choose(unnamed(self.scenes(gpx, [(0, 10)], begin=-7200, offset_seconds=7200)))[1], {1: 6})
 
-    def test_隠した始めと終わりは_地図の範囲にも入らない(self):
+    def test_隠した始めと終わりは_地図の範囲を決めるのに使わない(self):
         t = track.Track(str(write_gpx(self.tmp / "a.gpx")))
-        full, part = track.frame(t, 0), track.frame(t, 500)
-        self.assertEqual((full["first"], full["last"]), (0, 180))
-        self.assertTrue(all(500 <= t.metres[i] <= t.metres[-1] - 500 for i in (part["first"], part["last"])))
+        full, part = track.frame(track.View(t, 0)), track.frame(track.View(t, 500))
         y = track.pixel(*t.points[0][1:3], part["zoom"])[1]
         self.assertGreater(y, part["y"] + part["height"])
         self.assertLessEqual(max(full["width"], full["height"]), track.PIXELS)
         with self.assertRaisesRegex(SkillError, "長すぎ"):
-            track.frame(t, 5000)
+            track.View(t, 5000)
 
     def test_場面に書けるのは_出し方だけ(self):
         plan = lambda p: editplan.check_plan({"params": {"condense": {"target_seconds": 10}}, "scenes": [
@@ -188,8 +230,7 @@ class CardTest(Scenes, TempCase):
                 jobs = []
                 overlay.card(project, {**scene, "first": start * 30, "end": (start + 10) * 30}, t, 4, {"width": 1280, "height": 720}, path)
                 [job] = jobs
-                self.assertGreaterEqual(job["metres"][0], 1000)
-                self.assertLessEqual(job["metres"][-1], t.metres[-1] - 1000)
+                self.assertAlmostEqual(job["metres"][-1], t.metres[-1] - 2000, delta=50)
                 self.assertEqual((len(job["route"]), len(job["heights"])), (len(job["metres"]), len(job["metres"])))
                 self.assertEqual({p is not None for p in job["places"]}, {seen})
         # 隠した所で始まる場面には、地図そのものを出さない
@@ -199,10 +240,10 @@ class CardTest(Scenes, TempCase):
         with self.assertRaisesRegex(SkillError, "隠した所"):
             track.choose(self.scenes(self.tmp / "h.gpx", spots, hide_ends_m=1000, show="on"))
         # 残りが無いときに、隠さずにルート全体を出してはいけない
-        for hide in (t.metres[-1] / 2 - 1, t.metres[-1] / 2, 50000):
+        for hide in (t.metres[-1] / 2, 50000):
             with self.subTest(hide), self.assertRaisesRegex(SkillError, "長すぎて"):
-                track.frame(t, hide)
-        self.assertEqual(track.shown_part(t, 0), (0, len(t.points) - 1))
+                track.View(t, hide)
+        self.assertEqual((len(track.View(t, 0).points), track.View(t, 0).breaks), (len(t.points), []))
 
     def test_出典の帯がある(self):
         project, scene, path = self.scene()
@@ -216,7 +257,7 @@ class CardTest(Scenes, TempCase):
 
     def test_標高が無くても_縦に長いルートでも_画面に収まる(self):
         t = track.Track(str(write_gpx(self.tmp / "b.gpx", ele=False)))
-        area = track.frame(t, 0)
+        area = track.frame(track.View(t, 0))
         for wide in (0.1, 0.23, 0.5):
             for size in ({"width": 1920, "height": 1080}, {"width": 1080, "height": 1920}):
                 card = overlay.shape(area, wide, size, False)
