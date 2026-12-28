@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .analyze import font, worker
 from .blur import detector, detector_python
-from .media import fingerprint
+from .media import fingerprint, source_time
 from .project import Project
 from .track import MAPS, SOURCE, Track, View, clock_at, frame, pixel, tiles
 from .util import read_json, run, write_json
@@ -45,7 +45,7 @@ def _place(project: Project, scene: dict, seconds: float, proxy: str, card: dict
     # 画素の違いで選ぶ隅が変わらないように、割合を丸めて使う
     boxes = {k: [round(x / size["width"], 3), round(y / size["height"], 3), round(card["width"] / size["width"], 3), round(card["height"] / size["height"], 3)]
              for k, (x, y) in positions(card, size).items()}
-    begin = scene["first"] / float(Fraction(scene["file"]["fps"]))
+    begin = source_time(scene, scene["first"])
     times = [round(begin + (START + seconds * (i + 0.5) / LOOKS) * scene["speed"], 3) for i in range(LOOKS)]
 
     def make(out):

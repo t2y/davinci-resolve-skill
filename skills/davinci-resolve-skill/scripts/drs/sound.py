@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import music
 from .analyze import dsp
-from .media import fingerprint, probe
+from .media import fingerprint, probe, source_time
 from .ops import REGISTRY
 from .project import Project
 from .util import SkillError, info, read_json, run, write_json
@@ -118,7 +118,7 @@ def scene_audio(project: Project, scene: dict, signals: dict) -> tuple:
     sound = {k: v for k, v in scene["params"]["audio"].items() if not spec[k].whole and not k.startswith("music")}
     job = {
         "source": source["path"] if source["audio"] else None, "voice": signals[source["id"]]["voice_file"], "kind": scene["kind"],
-        "start": scene["start"], "seconds": scene["end"] / float(Fraction(source["fps"])) - scene["start"] + TAIL,
+        "start": scene["start"], "seconds": source_time(scene, scene["end_frame"]) - scene["start"] + TAIL,
         "samples": used_samples(scene) + math.ceil(TAIL * RATE), "params": sound,
     }
     key = [fingerprint(source), {k: v for k, v in job.items() if k not in ("source", "voice")}]

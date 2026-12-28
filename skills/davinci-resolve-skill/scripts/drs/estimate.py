@@ -5,6 +5,7 @@ from fractions import Fraction
 
 from . import blur
 from .analyze import gpu
+from .media import source_time
 from .sound import RATE
 from .video import INTERMEDIATE_MBPS, MARGIN, strength
 
@@ -26,7 +27,7 @@ def estimate(scenes: list) -> dict:
     """
     seconds, video = 60.0, 0.0
     for s in scenes:
-        source = (s["end"] - s["first"]) / float(Fraction(s["file"]["fps"]))
+        source = source_time(s, s["end_frame"] - s["first"])
         blurred, method = blur.wanted(s), s["params"]["stabilize"]["method"]
         # 揺れは、滑らかにする幅に合わせて、場面の前後も測る
         around = 2 * MARGIN * strength(s)["smooth_seconds"] * s["speed"] if method != "off" or blurred else 0
@@ -52,7 +53,7 @@ def single_seconds(op: str, source: dict, target: float, params: dict) -> float:
         return 20 + job_seconds(length, length, False, True, True)
     if op == "stabilize":
         return 10 + moves + warp
-    whole = {"first": 0, "end": math.ceil(length * fps), "speed": 1, "fps": source["fps"], "file": source, "params": params}
+    whole = {"first": 0, "end_frame": math.ceil(length * fps), "speed": 1, "fps": source["fps"], "file": source, "params": params}
     return 20 + blur.look_seconds(whole) + moves + warp
 
 

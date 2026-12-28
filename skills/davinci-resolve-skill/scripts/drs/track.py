@@ -7,10 +7,9 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ElementTree
 from datetime import UTC, datetime, timedelta, timezone
-from fractions import Fraction
 from pathlib import Path
 
-from .media import name_time
+from .media import name_time, source_time
 from .util import SkillError, cache_root, info, private_dir
 
 # 出典は、地図を出している間は必ず画面に出す。消す設定は作らない
@@ -150,7 +149,7 @@ def clock_at(scene: dict, seconds: float) -> float | None:
     begin = shot_clock(scene["file"])
     if begin is None:
         return None
-    return begin + scene["params"]["map"]["offset_seconds"] + scene["first"] / float(Fraction(scene["file"]["fps"])) + seconds * scene["speed"]
+    return begin + scene["params"]["map"]["offset_seconds"] + source_time(scene, scene["first"]) + seconds * scene["speed"]
 
 
 def choose(scenes: list, highlights: list = ()) -> tuple:

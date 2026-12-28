@@ -86,13 +86,13 @@ def layer(shown: dict, lead: float = 0.0) -> tuple:
 def handles(scene: dict, wanted: int) -> tuple:
     """つなぎの重ね合わせに使う、場面の前後の余りのコマ数 (完成品のコマ)。"""
     step = step_of(scene)
-    return min(wanted, int(scene["first"] / step)), min(wanted, max(0, int((last_frame(scene["file"]) - scene["end"]) / step)))
+    return min(wanted, int(scene["first"] / step)), min(wanted, max(0, int((last_frame(scene["file"]) - scene["end_frame"]) / step)))
 
 
 def with_handles(scene: dict, before: int, after: int) -> dict:
     step = step_of(scene)
     first, out = scene["first"] - round(before * step), scene["out"] + before + after
-    return {**scene, "first": first, "out": out, "end": first + max(1, round(out * step))}
+    return {**scene, "first": first, "out": out, "end_frame": first + max(1, round(out * step))}
 
 
 def strength(scene: dict) -> dict:
@@ -105,7 +105,7 @@ def motion_file(project: Project, scene: dict, video) -> Path:
     """コマごとのカメラの動きと、揺れの補正の値のファイル。補正をしなくても、ぼかす人を追うために使う。"""
     p, source = strength(scene), scene["file"]
     margin = math.ceil(MARGIN * p["smooth_seconds"] * scene["speed"] * Fraction(source["fps"]))
-    job = {"first": scene["first"], "end": scene["end"], "from": max(0, scene["first"] - margin), "to": min(last_frame(source), scene["end"] + margin),
+    job = {"first": scene["first"], "end": scene["end_frame"], "from": max(0, scene["first"] - margin), "to": min(last_frame(source), scene["end_frame"] + margin),
            "fps": float(Fraction(source["fps"])), "aspect": source["width"] / source["height"], "speed": scene["speed"], "step": float(step_of(scene)),
            "smooth_seconds": p["smooth_seconds"], "max_zoom": p["max_zoom"]}
 
@@ -133,7 +133,7 @@ def measure_fix(project: Project, scene: dict, video) -> dict | None:
 
 def warp_proxy(project: Project, scene: dict, proxy, width: int, height: int, fix: dict, offset: int) -> Path:
     """下見に使う軽い写しに、本番と同じ補正をかける。間引かずに、場面の全部のコマを残す。"""
-    count = scene["end"] - scene["first"]
+    count = scene["end_frame"] - scene["first"]
     start = max(0.0, (scene["first"] - 0.5) / float(Fraction(scene["file"]["fps"])))
     level, marks = color_filters(probe(Path(proxy)))
     read = ["ffmpeg", "-v", "error", "-ss", f"{start:.6f}", "-i", str(proxy), "-map", "0:v:0", "-frames:v", str(count), "-fps_mode", "passthrough",
@@ -145,7 +145,7 @@ def warp_proxy(project: Project, scene: dict, proxy, width: int, height: int, fi
         worker("motion.py", "render", {"fix": fix["file"], "offset": offset, "indexes": list(range(count)), "width": width, "height": height, "read": read, "write": write,
                                        "threads": 2}, timeout=max(600, count))
 
-    return project.cached("preview-stable", [fingerprint(scene["file"]), scene["first"], scene["end"], Path(fix["file"]).name, offset], ".mkv", make)
+    return project.cached("preview-stable", [fingerprint(scene["file"]), scene["first"], scene["end_frame"], Path(fix["file"]).name, offset], ".mkv", make)
 
 
 def render_scene(project: Project, scene: dict, output: dict, fix: dict | None, offset: int = 0, mbps: float = INTERMEDIATE_MBPS,
@@ -160,7 +160,7 @@ def render_scene(project: Project, scene: dict, output: dict, fix: dict | None, 
     warp = fix if fix and fix["method"] == "auto" else None
     blur = hide if hide and hide["any"] else None
     onboard = gpu_reads(source)
-    key = [fingerprint(source), scene["first"], scene["end"], scene["speed"], count, scene["fps"], size, mbps, share, gpu(), onboard,
+    key = [fingerprint(source), scene["first"], scene["end_frame"], scene["speed"], count, scene["fps"], size, mbps, share, gpu(), onboard,
            [Path(warp["file"]).name, offset] if warp else None,
            [Path(blur["file"]).name, blur["cells"]] if blur else None]
     extra, over = layer(card, lead) if card else ([], "")

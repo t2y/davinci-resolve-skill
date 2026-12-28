@@ -63,8 +63,8 @@ class WorkflowTest(TempCase):
     def still_motion(self):
         """カメラの動きの測定を省き、動かないものとみなす。測定そのものは test_stabilize で確かめている。"""
         def file(project, scene, _video):
-            out = self.tmp / f"motion-{scene['first']}-{scene['end']}.npz"
-            np.savez(out, steps=np.zeros((max(0, scene["end"] - scene["first"] - 1), 3)))
+            out = self.tmp / f"motion-{scene['first']}-{scene['end_frame']}.npz"
+            np.savez(out, steps=np.zeros((max(0, scene["end_frame"] - scene["first"] - 1), 3)))
             return out
 
         patch = mock.patch.object(scenes, "motion_file", file)
@@ -466,8 +466,8 @@ class WorkflowTest(TempCase):
                     made.append({**s, **f, "file": file, "fps": rate, "params": p, "seconds": f["out"] / fps})
                 looked = sum(blur.look_seconds(s) for s in made)
                 around = lambda s: 2 * video.MARGIN * video.strength(s)["smooth_seconds"] * s["speed"]
-                measured = max(min(n, s["end"] / fps - s["first"] / fps + around(s)) for s in made) * fps * estimate.MOVES
-                rest = sum(estimate.job_seconds((s["end"] - s["first"]) / fps, s["seconds"], True, True, True) for s in made)
+                measured = max(min(n, s["end_frame"] / fps - s["first"] / fps + around(s)) for s in made) * fps * estimate.MOVES
+                rest = sum(estimate.job_seconds((s["end_frame"] - s["first"]) / fps, s["seconds"], True, True, True) for s in made)
                 with self.subTest(n=n, target=target, fps=rate, case=case):
                     self.assertGreaterEqual(estimate.single_seconds("condense", file, target, p) + 0.5, 60 + n / 7 + looked + measured + rest)
 
@@ -533,14 +533,14 @@ class WorkflowTest(TempCase):
 
     def test_つなぎは_場面の長さの半分までにする(self):
         plan = {"params": {"condense": {"dissolve_seconds": 2}}}
-        scene = {"speed": 1, "first": 100, "end": 120, "out": 20, "fps": "30/1", "file": {"fps": "30/1", "duration": 60}}
+        scene = {"speed": 1, "first": 100, "end_frame": 120, "out": 20, "fps": "30/1", "file": {"fps": "30/1", "duration": 60}}
         self.assertEqual(scenes.widened(plan, scene)[1:], (10, 10))
 
     def test_下見と見本と本番で_同じ範囲の揺れを測る(self):
         seen = []
 
         def note(project, scene, proxy):
-            seen.append((scene["id"], scene["first"], scene["end"]))
+            seen.append((scene["id"], scene["first"], scene["end_frame"]))
 
         with mock.patch.object(scenes, "measure_fix", note), mock.patch.object(samples, "measure_fix", note):
             self.approve("brief", "plan")

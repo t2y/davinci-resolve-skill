@@ -175,7 +175,7 @@ def cmd_look(a):
         n = last_frame(source)
         if t > source["duration"]:
             raise SkillError(f"{hms(t)} は、動画の長さ {hms(source['duration'])} を超えています")
-        scene = {"id": None, "first": 0, "end": n, "out": n, "speed": 1, "fps": source["fps"], "file": source}
+        scene = {"id": None, "first": 0, "end_frame": n, "out": n, "speed": 1, "fps": source["fps"], "file": source}
         show(blur.look(None, scene, scene, t, a.count, a.every, out))
         return
     places = _places([a.at]) if a.at else [None]
@@ -280,7 +280,7 @@ def cmd_audio(a):
             raise SkillError("この動画には音声がありません")
         fps = source["fps"]
         n = scene_frames({"start": 0, "end": source["duration"], "speed": 1}, fps, fps)["out"]
-        scene = {"id": 1, "kind": "normal", "start": 0, "end": n, "out": n, "at": 0, "fps": fps, "file": source, "params": params}
+        scene = {"id": 1, "kind": "normal", "start": 0, "end_frame": n, "out": n, "at": 0, "fps": fps, "file": source, "params": params}
         tracks = sound.scene_tracks(project, [scene], load_signals(project))
         [wav], events, audible = tracks["wavs"], tracks["events"], tracks["audible"]
         joined, ready = project.cache / "single.mkv", project.cache / "single.mp4"
@@ -345,7 +345,7 @@ def _whole(project, params):
     """1 本の動画の全体を、1 つの場面として扱う。"""
     source = project.sources()[0]
     n = min(scene_frames({"start": 0, "end": source["duration"], "speed": 1}, source["fps"], source["fps"])["out"], last_frame(source))
-    return {"id": 1, "kind": "normal", "speed": 1, "start": 0, "stop": source["duration"], "at": 0, "first": 0, "end": n, "out": n,
+    return {"id": 1, "kind": "normal", "speed": 1, "start": 0, "stop": source["duration"], "at": 0, "first": 0, "end_frame": n, "out": n,
             "fps": source["fps"], "file": source, "params": params}
 
 

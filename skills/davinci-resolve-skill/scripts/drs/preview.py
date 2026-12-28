@@ -1,12 +1,11 @@
 """軽い写しで全編をつないだ下見と、ぼかす場所を決めるための画像。"""
 
 from concurrent.futures import ThreadPoolExecutor
-from fractions import Fraction
 from pathlib import Path
 
 from . import blur
 from .analyze import font, gpu, load_signals
-from .media import fingerprint, probe
+from .media import fingerprint, probe, source_time
 from .project import Project, need_space
 from .scenes import all_fixes, map_table, prepare, scene_card, stable_table, widened
 from .sound import RATE, master, scene_tracks
@@ -45,14 +44,14 @@ def preview(project: Project) -> dict:
     cards = []
     for s, wav, fix, steady in zip(scenes, wavs, fixes, stable):
         proxy = signals[s["source"]]["proxy"]
-        start = seek = s["first"] / float(Fraction(s["file"]["fps"]))
+        start = seek = source_time(s, s["first"])
         if steady:
             proxy, seek = str(steady), 0.0
         size = project.data["output"]
         width, height = 960, round(size["height"] * 960 / size["width"] / 2) * 2
         graph = (f"{_labels(project, s, start)},setpts=(PTS-STARTPTS)/{s['speed']},fps={s['fps']},tpad=stop_mode=clone:stop_duration=1,"
                  f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:-1:-1,setsar=1")
-        span = (s["end"] - s["first"]) / float(Fraction(s["file"]["fps"]))
+        span = source_time(s, s["end_frame"] - s["first"])
         encode = ["-c:v", "h264_nvenc", "-preset", "p2", "-b:v", "2M"] if gpu() else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"]
         shown = scene_card(project, s, {"width": width, "height": height}, signals)
         cards.append(shown)

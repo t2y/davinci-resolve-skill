@@ -32,7 +32,7 @@ def wanted(scene: dict) -> bool:
 def looks(scene: dict) -> int:
     """人を探すコマ数。時間の見込みに使う。"""
     p = scene["params"]["blur"]
-    return 0 if p["target"] == "off" else math.ceil((scene["end"] - scene["first"]) / _stride(scene))
+    return 0 if p["target"] == "off" else math.ceil((scene["end_frame"] - scene["first"]) / _stride(scene))
 
 
 def look_seconds(scene: dict) -> float:
@@ -70,14 +70,14 @@ def detector_python() -> Path | None:
 
 def _detect(project: Project, scene: dict) -> Path:
     source, stride = scene["file"], _stride(scene)
-    span = scene["end"] - scene["first"]
+    span = scene["end_frame"] - scene["first"]
     count = math.ceil(span / stride)
     # 映像の書き出しと同じ数え方をする。1 コマでもずれると、速く動く人からぼかしが外れる
     indexes = [i for i in stepped(count, stride) if i < span]
     width = min(LOOK_WIDTH, source["width"]) // 2 * 2
     height = round(source["height"] * width / source["width"] / 2) * 2
     read = frame_reader(source["path"], scene["first"], source["fps"], len(indexes), stride, width, height, "", gpu_reads(source), ",format=bgr24")
-    key = [fingerprint(source), scene["first"], scene["end"], [stride.numerator, stride.denominator], width, scene["params"]["blur"]["score"], on_gpu()]
+    key = [fingerprint(source), scene["first"], scene["end_frame"], [stride.numerator, stride.denominator], width, scene["params"]["blur"]["score"], on_gpu()]
 
     def make(out):
         found = worker("people.py", "detect", {**detector(), "read": [*read, "-f", "rawvideo", "-"], "indexes": indexes, "width": width, "height": height,
@@ -96,7 +96,7 @@ def hidden(project: Project, scene: dict, motion: Path, whole: dict | None = Non
     if not wanted(scene):
         return None
     p, source, fps = scene["params"]["blur"], scene["file"], Fraction(scene["file"]["fps"])
-    span, stride = scene["end"] - scene["first"], float(_stride(scene))
+    span, stride = scene["end_frame"] - scene["first"], float(_stride(scene))
     frames = _detect(project, scene) if p["target"] != "off" else None
     ratio = source["height"] / source["width"]
     job = {"count": span, "indexes": sorted(set(frame_indexes(scene["out"], scene["speed"], source["fps"], scene["fps"]))), "ratio": ratio,
@@ -116,7 +116,7 @@ def hidden(project: Project, scene: dict, motion: Path, whole: dict | None = Non
 
 def _fixed(area: dict, scene: dict, ratio: float) -> dict:
     """場所を指定したぼかしを、場面の始めから数えたコマと、画面の幅を 1 とする大きさに直す。"""
-    fps, last = Fraction(scene["file"]["fps"]), scene["end"] - scene["first"] - 1
+    fps, last = Fraction(scene["file"]["fps"]), scene["end_frame"] - scene["first"] - 1
     index = lambda t: max(0, min(last, round(Fraction(t).limit_denominator(100000) * fps) - scene["first"]))
     points = {index(t): [x + w / 2, (y + h / 2) * ratio, w / 2, h / 2 * ratio] for t, x, y, w, h in area["points"]}
     # 場面の端まで隠すときは、つなぎの重ね合わせに使う余りのコマも隠す
@@ -155,7 +155,7 @@ def crowded(project: Project, scenes: list, length: int) -> list:
         source = s["file"]
         if source["id"] not in counts:
             counts[source["id"]] = crowds(project, source)
-        end = s["end"] / float(Fraction(source["fps"]))
+        end = s["end_frame"] / float(Fraction(source["fps"]))
         for i, n in enumerate(counts[source["id"]]):
             t = max(s["start"], min(i * STILL_EVERY - length / 2, end - length))
             if n and s["start"] <= i * STILL_EVERY < end:
@@ -227,7 +227,7 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
 
 def remember(project: Project, wide: list, found: list) -> None:
     """look で今の範囲を重ねるために、使った範囲を残す。"""
-    project.mark("blur.json", {digest([fingerprint(w["file"]), w["first"], w["end"], w["speed"]]): f["file"] for w, f in zip(wide, found) if f})
+    project.mark("blur.json", {digest([fingerprint(w["file"]), w["first"], w["end_frame"], w["speed"]]): f["file"] for w, f in zip(wide, found) if f})
 
 
 def look(project: Project | None, scene: dict, wide: dict, t: float, count: int, every: float, out: Path) -> dict:
@@ -235,7 +235,7 @@ def look(project: Project | None, scene: dict, wide: dict, t: float, count: int,
     source, fps = scene["file"], Fraction(scene["file"]["fps"])
     used = sorted(set(frame_indexes(wide["out"], wide["speed"], source["fps"], wide["fps"])))
     path = project.cache / "blur.json" if project else None
-    known = read_json(path).get(digest([fingerprint(source), wide["first"], wide["end"], wide["speed"]])) if path and path.is_file() else None
+    known = read_json(path).get(digest([fingerprint(source), wide["first"], wide["end_frame"], wide["speed"]])) if path and path.is_file() else None
     if known and not Path(known).is_file():
         known = None
     picked = []

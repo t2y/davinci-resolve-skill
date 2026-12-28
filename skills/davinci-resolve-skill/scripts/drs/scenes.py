@@ -21,12 +21,14 @@ def compile_scenes(project: Project, plan: dict) -> list:
         source = sources[scene["source"]]
         f = scene_frames(scene, source["fps"], fps)
         last, step = last_frame(source), frame_step(scene["speed"], source["fps"], fps)
-        if f["end"] > last:
+        if f["end_frame"] > last:
             keep = int((last - f["first"]) / step)
             if keep < 1:
                 raise SkillError(f"場面 {scene['id']} が短すぎます")
-            f |= {"out": keep, "end": f["first"] + round(keep * step)}
-        out.append({**scene, "stop": scene["end"], **f, "file": source, "at": at, "seconds": float(f["out"] / Fraction(fps))})
+            f |= {"out": keep, "end_frame": f["first"] + round(keep * step)}
+        # 秒は start と stop、素材のコマ番号は first と end_frame で表す。構成案の end は残さず、取り違えたらエラーになるようにする
+        times = {k: v for k, v in scene.items() if k != "end"} | {"stop": scene["end"]}
+        out.append({**times, **f, "file": source, "at": at, "seconds": float(f["out"] / Fraction(fps))})
         at += f["out"]
     return out
 

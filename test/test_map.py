@@ -38,7 +38,7 @@ class Scenes:
     def scenes(self, gpx, starts, begin=0, **p):
         file = source(name="A_20260503100000.mp4", duration=3600.0, fps="30/1", created=(BEGIN + timedelta(seconds=begin)).isoformat())
         params = resolve_params(REGISTRY, {"map": {"track": str(gpx), **p}})
-        return [{"id": i, "source": "s01", "kind": "normal", "speed": 1, "start": s, "stop": s + d, "first": s * 30, "end": (s + d) * 30, "seconds": d, "fps": "30/1",
+        return [{"id": i, "source": "s01", "kind": "normal", "speed": 1, "start": s, "stop": s + d, "first": s * 30, "end_frame": (s + d) * 30, "seconds": d, "fps": "30/1",
                  "file": file, "params": params} for i, (s, d) in enumerate(starts, 1)]
 
 
@@ -234,7 +234,7 @@ class CardTest(Scenes, TempCase):
         for start, seen in ((1, False), (1800, True), (3500, False)):
             with self.subTest(start), mock.patch.object(project, "cached", side_effect=lambda kind, key, *_: jobs.append(key[-1]) or Path("card.mkv")):
                 jobs = []
-                overlay.card(project, {**scene, "first": start * 30, "end": (start + 10) * 30}, t, 4, {"width": 1280, "height": 720}, path)
+                overlay.card(project, {**scene, "first": start * 30, "end_frame": (start + 10) * 30}, t, 4, {"width": 1280, "height": 720}, path)
                 [job] = jobs
                 self.assertAlmostEqual(job["metres"][-1], t.metres[-1] - 2000, delta=50)
                 self.assertEqual((len(job["route"]), len(job["heights"])), (len(job["metres"]), len(job["metres"])))

@@ -91,7 +91,7 @@ class MusicTest(TempCase):
         np.savez(self.tmp / "voice.npz", prob=np.ones((2, n)), level=np.full((2, n), -21.0), mode="shared", bank=np.zeros((0, 0)))
         audio = {"normal": "original", "fast": "music", "music": str(folder), "music_db": -10, "music_under_db": -24, "music_fade": 1.5, "mute": [], "restore": [],
                  "ambience_db": -90, "gate_db": 0, "denoise": 0, "mics": "auto", "target_lufs": -14}
-        scenes = [{"id": i, "kind": kind, "speed": 1, "start": i * 10, "first": i * 300, "end": i * 300 + 300, "out": 300, "at": i * 300, "fps": "30/1", "file": source,
+        scenes = [{"id": i, "kind": kind, "speed": 1, "start": i * 10, "first": i * 300, "end_frame": i * 300 + 300, "out": 300, "at": i * 300, "fps": "30/1", "file": source,
                    "params": {"audio": audio}} for i, kind in enumerate(("fast", "normal", "fast"))]
         with mock.patch.object(sound, "dsp", self.direct):
             made = sound.scene_tracks(project, scenes, {"s01": {"voice_file": str(self.tmp / "voice.npz")}})
@@ -121,7 +121,7 @@ class MusicTest(TempCase):
         [source] = project.sources()
         audio = {"normal": "original", "fast": "music", "music": str(folder), "music_db": -10, "music_under_db": -60, "music_fade": 1.5, "mute": [], "restore": [],
                  "ambience_db": -90, "gate_db": 0, "denoise": 0, "mics": "auto", "target_lufs": -14}
-        scenes = [{"id": i, "kind": kind, "speed": 1, "start": i * 10, "first": i * 300, "end": i * 300 + 300, "out": 300, "at": i * 300, "fps": "30/1", "file": source,
+        scenes = [{"id": i, "kind": kind, "speed": 1, "start": i * 10, "first": i * 300, "end_frame": i * 300 + 300, "out": 300, "at": i * 300, "fps": "30/1", "file": source,
                    "params": {"audio": audio}} for i, kind in enumerate(("normal", "fast", "normal"))]
         with mock.patch.object(sound, "dsp", self.direct):
             made = sound.scene_tracks(project, scenes, {"s01": {"voice_file": "none"}})

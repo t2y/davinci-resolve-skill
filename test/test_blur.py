@@ -263,7 +263,7 @@ class RenderTest(TempCase):
         add = [{"points": [[2, 0.1, 0.2, 0.1, 0.1], [8, 0.7, 0.5, 0.1, 0.1]], "from": 2, "to": 8}, {"points": [[7, 0, 0, 0.1, 0.1]], "from": 6.9, "to": 7.1}]
         project, scene = self.scene(path, start=1, end=9, target="off", add=add)
         moves = video.motion_file(project, scene, path)
-        clip = {**scene, "first": scene["first"] + 45, "out": 60, "end": scene["first"] + 105}
+        clip = {**scene, "first": scene["first"] + 45, "out": 60, "end_frame": scene["first"] + 105}
         read = lambda found: dict(json.loads(Path(found["file"]).read_text())["areas"])
         whole, part = read(blur.hidden(project, scene, moves)), read(blur.hidden(project, clip, moves, scene))
         self.assertEqual({i: a for i, a in part.items()}, {i: whole[i + 45] for i in part})

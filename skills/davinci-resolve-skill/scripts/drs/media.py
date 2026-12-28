@@ -210,6 +210,11 @@ def frames(seconds: float, fps: str) -> int:
     return int(round(Fraction(seconds).limit_denominator(100000) * Fraction(fps)))
 
 
+def source_time(scene: dict, frame: float) -> float:
+    """場面の素材の、コマ番号に当たる時刻 (秒)。"""
+    return frame / float(Fraction(scene["file"]["fps"]))
+
+
 def frame_step(speed: float, source_fps: str, output_fps: str) -> Fraction:
     """完成品の 1 コマが、素材の何コマに当たるか。"""
     return Fraction(speed).limit_denominator(100000) * Fraction(source_fps) / Fraction(output_fps)
@@ -225,4 +230,4 @@ def scene_frames(scene: dict, source_fps: str, output_fps: str) -> dict:
     out = max(1, frames((scene["end"] - scene["start"]) / scene["speed"], output_fps))
     first = frames(scene["start"], source_fps)
     span = round(out * frame_step(scene["speed"], source_fps, output_fps))
-    return {"first": first, "end": first + max(1, span), "out": out}
+    return {"first": first, "end_frame": first + max(1, span), "out": out}

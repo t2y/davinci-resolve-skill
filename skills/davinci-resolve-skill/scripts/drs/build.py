@@ -70,7 +70,7 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     hides = all_hidden(project, scenes, wide, signals)
     cards = [scene_card(project, s, output, signals) for s in scenes]
     for i, (s, whole, wav, (before, after), fix, hide, shown) in enumerate(zip(scenes, wide, wavs, spare, fixes, hides, cards), 1):
-        video, first, end = s["file"]["path"], s["first"], s["end"]
+        video, first, end = s["file"]["path"], s["first"], s["end_frame"]
         if s["kind"] == "fast" or fix and fix["method"] == "auto" or hide and hide["any"] or shown:
             video, first = str(render_scene(project, whole, output, fix, hide=hide, card=shown, lead=before / float(Fraction(s["fps"])))), before
             end = first + s["out"]

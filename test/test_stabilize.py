@@ -146,10 +146,10 @@ class FrameTest(TempCase):
     def test_つなぎの余りは_素材の端を超えない(self):
         source = {"fps": "30/1", "duration": 10.0}
         base = {"file": source, "fps": "30/1", "speed": 1}
-        self.assertEqual(video.handles({**base, "first": 0, "end": 60, "out": 60}, 4), (0, 4))
-        self.assertEqual(video.handles({**base, "first": 200, "end": 299, "out": 99}, 4), (4, 1))
-        got = video.with_handles({**base, "speed": 3, "first": 90, "end": 180, "out": 30}, 4, 4)
-        self.assertEqual((got["first"], got["end"], got["out"]), (78, 192, 38))
+        self.assertEqual(video.handles({**base, "first": 0, "end_frame": 60, "out": 60}, 4), (0, 4))
+        self.assertEqual(video.handles({**base, "first": 200, "end_frame": 299, "out": 99}, 4), (4, 1))
+        got = video.with_handles({**base, "speed": 3, "first": 90, "end_frame": 180, "out": 30}, 4, 4)
+        self.assertEqual((got["first"], got["end_frame"], got["out"]), (78, 192, 38))
 
 
 @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません。`resolve-skill setup --yes` を実行してください")
@@ -174,8 +174,8 @@ class StabilizeTest(TempCase):
     def still(self, **extra):
         """測定を省き、動かさない補正を返す。音声や形式だけを確かめるテストで使う。測定そのものは、ほかのテストで確かめている。"""
         def fix(project, scene, _video):
-            file = self.tmp / f"still-{scene['end']}.npz"
-            np.savez(file, fix=np.zeros((scene["end"] - scene["first"], 3)), zoom=1.0, steps=np.zeros((scene["end"] - scene["first"] - 1, 3)))
+            file = self.tmp / f"still-{scene['end_frame']}.npz"
+            np.savez(file, fix=np.zeros((scene["end_frame"] - scene["first"], 3)), zoom=1.0, steps=np.zeros((scene["end_frame"] - scene["first"] - 1, 3)))
             return {"file": str(file), "method": "auto", "zoom": 1.0, "shake": 9.0, "before": 0.0, "after": 0.0}
 
         for module in (cli, video):
@@ -221,7 +221,7 @@ class StabilizeTest(TempCase):
         project.create([path], "default")
         [source] = project.sources()
         params = {"stabilize": {"method": "auto", "from_shake": 0.5, "max_zoom": 1.3, "smooth_seconds": 0.5, "fast_max_zoom": 1.3, "fast_smooth_seconds": 0.5}}
-        scene = {"id": 1, "kind": "fast", "speed": 3, "first": 15, "end": 135, "out": 40, "fps": "30/1", "file": source, "params": params}
+        scene = {"id": 1, "kind": "fast", "speed": 3, "first": 15, "end_frame": 135, "out": 40, "fps": "30/1", "file": source, "params": params}
         fix = video.measure_fix(project, scene, path)
         out = video.render_scene(project, scene, {"width": 960, "height": 540}, fix)
         self.assertAlmostEqual(probe(out)["duration"], 40 / 30, delta=0.01)
@@ -296,7 +296,7 @@ class StabilizeTest(TempCase):
                 project.create([path], "default")
                 [source] = project.sources()
                 self.assertTrue(Path(analyze._decode(project, source)["proxy"]).is_file())
-                scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end": 60, "out": 60, "fps": "30/1", "file": source, "params": params}
+                scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end_frame": 60, "out": 60, "fps": "30/1", "file": source, "params": params}
                 fix = video.measure_fix(project, scene, path)
                 size = {"width": source["width"], "height": source["height"]}
                 for made in (fix, None):
@@ -350,7 +350,7 @@ class StabilizeTest(TempCase):
             project.create([path], "default")
             [source] = project.sources()
             self.assertEqual(source["full_range"], level == "pc")
-            scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end": 30, "out": 30, "fps": "30/1", "file": source, "params": params}
+            scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end_frame": 30, "out": 30, "fps": "30/1", "file": source, "params": params}
             fix, want = video.measure_fix(project, scene, path), light(path)
             for gpu in {False, real_gpu}:
                 for made in (fix, None):
@@ -368,7 +368,7 @@ class StabilizeTest(TempCase):
         project.create([make_video(self.tmp / "wide.mp4", 2, size="960x540")], "default")
         [source] = project.sources()
         params = {"stabilize": {"method": "auto", "from_shake": 0.5, "max_zoom": 1.3, "smooth_seconds": 0.5, "fast_max_zoom": 1.3, "fast_smooth_seconds": 0.5}}
-        scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end": 60, "out": 60, "fps": "30/1", "file": source, "params": params}
+        scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end_frame": 60, "out": 60, "fps": "30/1", "file": source, "params": params}
         fix = video.measure_fix(project, scene, source["path"])
         out = video.render_scene(project, scene, {"width": 640, "height": 480}, fix)
         raw = subprocess.run(["ffmpeg", "-v", "error", "-i", out, "-vf", "format=gray", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout

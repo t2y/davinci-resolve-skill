@@ -7,6 +7,8 @@ from pathlib import Path
 from . import blur, music, track
 from .analyze import load_signals
 from .editplan import check_areas
+from .media import frames as frame_at
+from .media import source_time
 from .ops import REGISTRY
 from .params import refused, resolve_params
 from .project import RECORDS, Project, need_space
@@ -21,7 +23,7 @@ def pick_samples(scenes: list, signals: dict, count: int = 2, length: int = 15, 
     """処理の良し悪しが出やすい所を選ぶ。声と動きがともにある所、最も揺れる所、人が多く写る所。"""
     talk, shake = [], []
     for s in scenes:
-        sig, a, b = signals[s["source"]], math.ceil(s["start"]), int(s["end"] / float(Fraction(s["file"]["fps"])))
+        sig, a, b = signals[s["source"]], math.ceil(s["start"]), int(source_time(s, s["end_frame"]))
         for t in range(a, max(a + 1, b - length), 5):
             voice = sum(sig["voice"][t:t + length]) / length
             motion = sum(sig["motion"][t:t + length]) / length
@@ -45,7 +47,7 @@ def sample_frames(scene: dict, t: float, speed: float, length: int) -> int:
     src, fps = scene["file"], Fraction(scene["fps"])
     if scene["kind"] == "fast":
         return int(min(length, (src["duration"] - t) / speed - 0.1) * fps)
-    return int(min(length, scene["end"] / float(Fraction(src["fps"])) - t) * fps)
+    return int(min(length, source_time(scene, scene["end_frame"]) - t) * fps)
 
 
 def sample(project: Project, at=None, variants=None, length: int = 15, speeds=None) -> dict:
@@ -67,7 +69,7 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
         if sid not in scenes:
             raise SkillError(f"場面 {sid} がありません")
         s = scenes[sid]
-        if not s["start"] <= t < s["end"] / float(Fraction(s["file"]["fps"])):
+        if not s["start"] <= t < source_time(s, s["end_frame"]):
             raise SkillError(f"{hms(t)} は場面 {sid} の外です。素材の中の時刻で指定してください")
         if speeds and s["kind"] != "fast":
             raise SkillError(f"場面 {sid} は早送りの場面ではないので、速さを変えた見本は作れません")
@@ -136,9 +138,9 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
     """1 か所の見本を、処理の前、後、設定を変えた案の順に作る。"""
     source, fps, fast = scene["file"], Fraction(scene["fps"]), scene["kind"] == "fast"
     frames = sample_frames(scene, t, speed, length)
-    first = round(Fraction(t).limit_denominator(100000) * Fraction(source["fps"]))
+    first = frame_at(t, source["fps"])
     clip = {**scene, "speed": speed, "start": t, "out": frames, "first": first}
-    clip["end"] = first + max(1, round(frames * step_of(clip)))
+    clip["end_frame"] = first + max(1, round(frames * step_of(clip)))
     now = scene["params"]
     before = {**now, "stabilize": {**now["stabilize"], "method": "off"}, "blur": {**now["blur"], "target": "off", "add": []},
               "map": {**now["map"], "show": "off"}}
@@ -147,7 +149,7 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
     if now["stabilize"]["method"] == "resolve":
         now = {**now, "stabilize": {**now["stabilize"], "method": "auto"}}
     cases = {"before": before, "after": now} | {f"variant{i}": resolve_params(REGISTRY, now, v) for i, v in enumerate(variants, 1)}
-    inside = speed == scene["speed"] and clip["end"] <= scene["end"]
+    inside = speed == scene["speed"] and clip["end_frame"] <= scene["end_frame"]
     seconds = frames / float(fps)
     for name, params in cases.items():
         # 本番と同じ拡大率になるように、場面の全体で測った補正から、見本の分を使う
@@ -158,10 +160,10 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
         hide = None
         if blur.wanted(shown):
             # 早送りの見本は場面の外まで使うことがある。場所の指定は場面の全体で決めるので、両方が入る範囲の動きを測る
-            span = {**whole, "end": max(whole["end"], clip["end"])}
+            span = {**whole, "end_frame": max(whole["end_frame"], clip["end_frame"])}
             if not inside and params["blur"]["add"]:
                 wide = widened(plan, scene)[0]
-                span = {**wide, "speed": speed, "params": params, "end": max(wide["end"], clip["end"])}
+                span = {**wide, "speed": speed, "params": params, "end_frame": max(wide["end_frame"], clip["end_frame"])}
             hide = blur.hidden(project, shown, motion_file(project, span, proxy), span)
         picture = render_scene(project, clip, project.data["output"], fix, offset=shift, mbps=40, share=True, hide=hide,
                                card=_sample_card(project, shown, seconds, signals))
