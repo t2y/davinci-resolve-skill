@@ -151,13 +151,26 @@ def cmd_sample(a):
 
 
 def cmd_look(a):
-    if bool(a.at) == (a.time is not None):
+    if a.file:
+        if a.work or a.at or a.time is None:
+            raise SkillError("動画を直接見るときは、`resolve-skill look 動画 --time 時刻 -o 画像.jpg` の形で指定してください")
+    elif not a.work:
+        raise SkillError("動画か、-w で作業フォルダーを指定してください")
+    elif bool(a.at) == (a.time is not None):
         raise SkillError("--at 場面@素材の中の時刻 か --time 完成品の時刻 の、どちらか 1 つを指定してください")
     out = Path(a.output).expanduser().resolve()
     if out.suffix.lower() != ".jpg":
         raise SkillError("出力の名前は .jpg にしてください")
     if out.exists() and not a.overwrite:
         raise SkillError(f"{out} がすでにあります。置き換えてよければ --overwrite を付けてください")
+    if a.file:
+        source, t = probe(Path(a.file).expanduser()), parse_time(a.time)
+        n = last_frame(source)
+        if t > source["duration"]:
+            raise SkillError(f"{hms(t)} は、動画の長さ {hms(source['duration'])} を超えています")
+        scene = {"id": None, "first": 0, "end": n, "out": n, "speed": 1, "fps": source["fps"], "file": source}
+        show(blur.look(None, scene, scene, t, a.count, a.every, out))
+        return
     places = _places([a.at]) if a.at else [None]
     show(build.look(Project(a.work), out, places[0], None if a.time is None else parse_time(a.time), a.count, a.every))
 
@@ -390,9 +403,11 @@ def parser():
     q.add_argument("--variant", action="append", metavar="機能.名前=値,…", help="設定を変えた案を足す")
     q.add_argument("--speed", action="append", type=float, metavar="倍", help="早送りの場面で比べる速さ")
     q.add_argument("--length", type=int, default=15, choices=range(5, 31), metavar="5-30")
-    q = add("look", cmd_look, "ぼかす場所を決めるために、目盛りを付けたコマを見る", True)
+    q = add("look", cmd_look, "ぼかす場所を決めるために、目盛りを付けたコマを見る")
+    q.add_argument("file", nargs="?", help="段階を踏む編集では使わず、1 本の動画を見るときに指定する")
+    q.add_argument("-w", "--work", help="作業フォルダー")
     q.add_argument("--at", metavar="場面@時刻", help="素材の中の時刻")
-    q.add_argument("--time", help="完成品の時刻")
+    q.add_argument("--time", help="完成品の時刻。動画を指定したときは、その動画の時刻")
     q.add_argument("--count", type=int, default=4, choices=range(1, 13), metavar="1-12")
     q.add_argument("--every", type=float, default=0.5, metavar="秒")
     q.add_argument("-o", "--output", required=True)
@@ -414,7 +429,7 @@ def parser():
         q.add_argument("file")
         q.add_argument("-o", "--output", required=True)
         q.add_argument("--profile", default="default")
-        q.add_argument("--set", action="append", metavar="名前=値")
+        q.add_argument("--set", action="append", metavar="名前=値", help=f"{name} の設定。{name}.名前=値 と書いてもよい。一覧は ops で見られる")
         q.add_argument("--overwrite", action="store_true")
     return p
 

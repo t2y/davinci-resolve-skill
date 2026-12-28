@@ -152,6 +152,12 @@ def table(scenes: list, found: list) -> list:
 
 
 # 確認用の一覧
+def clock(seconds: float) -> str:
+    """0:12:34.5 の形。1 秒の中で写り方が変わるので、小数まで示す。"""
+    tenths = int(seconds * 10 + 1e-6)
+    return f"{hms(tenths // 10)}.{tenths % 10}"
+
+
 def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list, found: list) -> dict:
     """draft から、一定の間隔のコマと、検出が怪しい所のコマを取り出して並べる。"""
     private_dir(folder)
@@ -164,19 +170,27 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
             if p["reasons"]:
                 at = min(s["out"] - 1, max(0, round(p["at"] / step - lead)))
                 doubts.append({"seconds": (s["at"] + at) / fps, "scene": s["id"], "size": p["box"][3], "reasons": p["reasons"]})
+    # 場所を指定した所は、始まりと終わりではみ出しやすい
+    added = []
+    for s in scenes:
+        rate, step = Fraction(s["file"]["fps"]), step_of(s)
+        for a in s["params"]["blur"]["add"]:
+            for t in (a["from"], (a["from"] + a["to"]) / 2, a["to"]):
+                at = round((Fraction(t).limit_denominator(100000) * rate - s["first"]) / step)
+                added.append(((s["at"] + min(s["out"] - 1, max(0, at))) / fps, " +"))
     # 大きく写る人ほど、見落としたときに誰か分かりやすい
     kept = []
     for d in sorted(doubts, key=lambda d: -d["size"]):
         if len(kept) < REVIEW_DOUBTS and all(abs(d["seconds"] - k["seconds"]) >= 1 for k in kept):
             kept.append(d)
     total = sum(s["out"] for s in scenes) / fps
-    marks = [(t, "") for t in range(0, math.ceil(total), REVIEW_EVERY)] + [(d["seconds"], " ?") for d in kept]
+    marks = [(t, "") for t in range(0, math.ceil(total), REVIEW_EVERY)] + [(d["seconds"], " ?") for d in kept] + added
     marks = sorted((min(t, total - 1 / fps), m) for t, m in marks)
     shots = private_dir(folder / "shots")
 
     def shot(item):
         i, (t, mark) = item
-        text = f"{hms(t)}{mark}".replace(":", r"\:")
+        text = f"{clock(t)}{mark}".replace(":", r"\:")
         run(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0, t - 0.5 / fps):.6f}", "-i", draft, "-frames:v", "1", "-vf",
              f"scale=640:-2,drawtext=text='{text}':x=8:y=8:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6", "-q:v", "3", shots / f"{i:05d}.jpg"], timeout=120)
 
@@ -187,7 +201,7 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
     for f in shots.glob("*.jpg"):
         f.unlink()
     shots.rmdir()
-    rows = [{"at": hms(d["seconds"]), "scene": d["scene"], "reasons": d["reasons"]} for d in sorted(kept, key=lambda d: d["seconds"])]
+    rows = [{"at": clock(d["seconds"]), "scene": d["scene"], "reasons": d["reasons"]} for d in sorted(kept, key=lambda d: d["seconds"])]
     write_json(folder / "review.json", {"file": str(draft), "every_seconds": REVIEW_EVERY, "doubtful": rows})
     return {"folder": str(folder), "sheets": math.ceil(len(marks) / SHEET), "doubtful_shown": len(kept), "doubtful_found": len(doubts)}
 
@@ -197,12 +211,12 @@ def remember(project: Project, wide: list, found: list) -> None:
     project.mark("blur.json", {digest([fingerprint(w["file"]), w["first"], w["end"], w["speed"]]): f["file"] for w, f in zip(wide, found) if f})
 
 
-def look(project: Project, scene: dict, wide: dict, t: float, count: int, every: float, out: Path) -> dict:
+def look(project: Project | None, scene: dict, wide: dict, t: float, count: int, every: float, out: Path) -> dict:
     """場面の、素材の時刻 t の前後のコマに、位置の目盛りを付けて並べる。"""
     source, fps = scene["file"], Fraction(scene["file"]["fps"])
     used = sorted(set(frame_indexes(wide["out"], wide["speed"], source["fps"], wide["fps"])))
-    path = project.cache / "blur.json"
-    known = read_json(path).get(digest([fingerprint(source), wide["first"], wide["end"], wide["speed"]])) if path.is_file() else None
+    path = project.cache / "blur.json" if project else None
+    known = read_json(path).get(digest([fingerprint(source), wide["first"], wide["end"], wide["speed"]])) if path and path.is_file() else None
     if known and not Path(known).is_file():
         known = None
     picked = []
@@ -220,7 +234,7 @@ def look(project: Project, scene: dict, wide: dict, t: float, count: int, every:
         read = frame_reader(source["path"], wide["first"] + i, source["fps"], 1, Fraction(1), width, height, "", False, ",format=bgr24")
         frames.append([i, label, [*read, "-f", "rawvideo", "-"]])
     worker("people.py", "look", {"width": width, "height": height, "frames": frames, "areas": known, "out": str(out)}, timeout=300)
-    return {"file": str(out), "scene": scene["id"], "source": source["id"], "times": times, "shows_blur": bool(known)}
+    return {"file": str(out), "scene": scene["id"], "source": source.get("id") or source["path"], "times": times, "shows_blur": bool(known)}
 
 
 def at_output(scenes: list, seconds: float) -> tuple:

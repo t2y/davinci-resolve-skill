@@ -36,7 +36,7 @@ metadata:
 |---|---|
 | 1 本の動画の音を整える | `resolve-skill audio in.mp4 -o out.mp4` |
 | 1 本の動画の揺れを抑える | `resolve-skill stabilize in.mp4 -o out.mp4` |
-| 1 本の動画に写る人をぼかす | `resolve-skill blur in.mp4 -o out.mp4`。`out-review/` の画像を見て、見落としを確かめる |
+| 1 本の動画に写る人をぼかす | `resolve-skill blur in.mp4 -o out.mp4`。`out-review/` の画像を見て、[references/privacy.md](references/privacy.md) に従って見落としを直す |
 | 数分の動画を短くする | `resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60` |
 | 長い動画、複数の動画、内容を相談しながら作るもの | 次の「段階を踏む編集」 |
 

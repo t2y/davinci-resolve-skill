@@ -378,7 +378,8 @@ def look(job):
                 cv2.ellipse(image, ((cx, cy), (2 * rx, 2 * ry), 0), (0, 255, 255), 2)
         texts = [(f".{i}", width * i // 10 + 2, height - 6) for i in range(1, 10)] + [(f".{i}", 2, height * i // 10 - 3) for i in range(1, 10)]
         for text, x, y in [*texts, (label, 30, 24)]:
-            cv2.putText(image, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4, cv2.LINE_AA)
+            (across, up), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 1)
+            cv2.rectangle(image, (x - 2, y - up - 3), (x + across + 2, y + 4), (0, 0, 0), -1)
             cv2.putText(image, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
         tiles.append(image)
     if len(tiles) % 2:

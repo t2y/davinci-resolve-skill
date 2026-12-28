@@ -6,12 +6,13 @@ import os
 import subprocess
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, blur, build, editplan, environment, motion, people, video
+from drs import analyze, blur, build, cli, editplan, environment, motion, people, video
 from drs.media import probe
 from drs.ops import REGISTRY
 from drs.params import resolve_params
@@ -203,6 +204,16 @@ class RenderTest(TempCase):
         self.assertTrue(out.is_file())
         self.assertFalse(shown["shows_blur"])
 
+    def test_動画を直接渡して_目盛り付きのコマを見られる(self):
+        path, out = self.moving(), self.tmp / "direct.jpg"
+        with redirect_stdout(io.StringIO()) as text:
+            self.assertEqual(cli.main(["look", str(path), "--time", "2", "--count", "2", "-o", str(out)]), 0)
+        for got, want in zip(json.loads(text.getvalue())["times"], (1.75, 2.25), strict=True):
+            self.assertAlmostEqual(got, want, delta=0.02)
+        self.assertTrue(out.is_file())
+        for wrong in (["look", "--time", "2"], ["look", str(path), "--at", "1@2"], ["look", str(path), "--time", "99"]):
+            self.assertEqual(cli.main([*wrong, "-o", str(self.tmp / "no.jpg")]), 1)
+
     def test_場所の指定だけでも隠せ_別の時刻には出ない(self):
         path = self.moving()
         project, scene = self.scene(path, target="off", add=[{"points": [[2, 0.0, 0.0, 1.0, 1.0]], "from": 2, "to": 3}])
@@ -232,6 +243,9 @@ class RenderTest(TempCase):
         rows = json.loads((self.tmp / "review" / "review.json").read_text())["doubtful"]
         self.assertEqual(rows[0]["scene"], 1)
         self.assertEqual([f.name for f in (self.tmp / "review").glob("*.jpg")], ["sheet-001.jpg"])
+        # 場所を指定した所も、始まり、中ほど、終わりを載せる
+        scene["params"]["blur"]["add"] = [{"points": [[3, 0, 0, 1, 1]], "from": 2, "to": 5}] * 5
+        self.assertEqual(blur.review(project, path, self.tmp / "review", [scene], [scene], [None])["sheets"], 2)
 
 
 class ParamTest(TempCase):
