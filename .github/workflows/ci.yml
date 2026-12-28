@@ -11,16 +11,19 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    container: ubuntu:26.04
     steps:
+      # 履歴も検査するので、checkout が git を使えるように先に入れる
+      - run: apt-get update && apt-get install -y ffmpeg git python3 python3-venv curl ca-certificates
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"
       - uses: jdx/mise-action@v2
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: pip install --require-hashes --only-binary :all: -r skills/davinci-resolve-skill/scripts/requirements.txt
+      - run: |
+          python3 -m venv /opt/venv
+          /opt/venv/bin/pip install --require-hashes --only-binary :all: -r skills/davinci-resolve/scripts/requirements.txt
+          echo /opt/venv/bin >> "$GITHUB_PATH"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: mise run lint
       - run: mise run test
       - run: mise run check-public

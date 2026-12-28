@@ -20,7 +20,7 @@ Blackmagic Design が提供するものではありません。
 登山の動画用に `hiking` を同梱しています。
 
 **自動のぼかしには見落としがあります。公開する前に、必ず動画を最後まで見て確かめてください。**
-確かめ方は [ぼかしと、公開前の確認](skills/davinci-resolve-skill/references/privacy.md) にあります。
+確かめ方は [ぼかしと、公開前の確認](skills/davinci-resolve/references/privacy.md) にあります。
 
 ## 進め方
 
@@ -66,12 +66,12 @@ HTML 版：[docs/diagrams/editing-workflow.html](docs/diagrams/editing-workflow.
 ## 前提とインストール
 
 Linux、DaVinci Resolve Studio 21.2.2、ffmpeg、Python 3.12 以上が必要です。
-何も無い状態からの手順は [環境の構築と再構築](skills/davinci-resolve-skill/references/setup.md) にあります。
+何も無い状態からの手順は [環境の構築と再構築](skills/davinci-resolve/references/setup.md) にあります。
 
 ```bash
 npx skills add t2y/davinci-resolve-skill -g -a claude-code
-~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill setup --yes
-~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill doctor
+~/.claude/skills/davinci-resolve/scripts/resolve-skill setup --yes
+~/.claude/skills/davinci-resolve/scripts/resolve-skill doctor
 ```
 
 NVIDIA の GPU があれば、`setup --gpu --yes` にすると、ぼかす人を探す処理が 10 倍ほど速くなります（取得 1.5 GB）。

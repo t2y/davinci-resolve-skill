@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""davinci-resolve-skill のコマンド。使い方は SKILL.md にある。"""
 
 import sys
 from pathlib import Path

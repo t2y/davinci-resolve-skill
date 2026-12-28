@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = ROOT / "skills" / "davinci-resolve-skill"
+SKILL = ROOT / "skills" / "davinci-resolve"
 SCRIPTS = SKILL / "scripts"
 
 

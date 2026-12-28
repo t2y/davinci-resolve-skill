@@ -6,7 +6,7 @@ ruff = "0.17.8"
 description = "ruff でスクリプトを検査する"
 # E731: 短い対応表を lambda で読みやすく書く。B023: 使い回しの処理はその場で呼ばれる。UP036: 古い Python での実行を断るため
 run = """ruff check --line-length 180 --target-version py312 --select E,F,I,B,UP --ignore E731,B007,B023,B905,UP036 \\
-  --config 'extend-include=["skills/davinci-resolve-skill/scripts/resolve-skill", "scripts/check-public"]' ."""
+  --config 'extend-include=["skills/davinci-resolve/scripts/resolve-skill", "scripts/check-public"]' ."""
 
 [tasks.test]
 description = "Resolve を起動せずに動くテスト"

@@ -41,8 +41,8 @@ MTS などは、画質を変えずに MKV へ入れ替えるコマンドを表�
    まず一覧と大きさを表示して確かめ、よければ `--yes` を付ける。
 
    ```bash
-   ~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill setup
-   ~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill setup --yes
+   ~/.claude/skills/davinci-resolve/scripts/resolve-skill setup
+   ~/.claude/skills/davinci-resolve/scripts/resolve-skill setup --yes
    ```
 
    NVIDIA の GPU があり、ぼかしを使うなら、`--gpu` も付ける。
@@ -50,13 +50,13 @@ MTS などは、画質を変えずに MKV へ入れ替えるコマンドを表�
    Linux の x86_64 と、CUDA 13 に対応したドライバー（580 以上）が要る。
 
    ```bash
-   ~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill setup --gpu --yes
+   ~/.claude/skills/davinci-resolve/scripts/resolve-skill setup --gpu --yes
    ```
 
 5. **確認** する。すべてが `ok` か `warn` なら使える。
 
    ```bash
-   ~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill doctor
+   ~/.claude/skills/davinci-resolve/scripts/resolve-skill doctor
    ```
 
 ## 置き場所と消し方

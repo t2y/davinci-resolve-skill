@@ -7,15 +7,15 @@
 
 | パス | 中身 |
 |---|---|
-| `skills/davinci-resolve-skill/` | 配布物。手順（`SKILL.md`、`references/`）、値の組（`profiles/`）、コマンド（`scripts/`） |
+| `skills/davinci-resolve/` | 配布物。手順（`SKILL.md`、`references/`）、値の組（`profiles/`）、コマンド（`scripts/`） |
 | `docs/diagrams/` | archify で作った構成図。元データ（`*.archify.json`）、HTML、README 用の画像（`*.png`） |
 | `test/` | Resolve を起動しないテスト |
 | `test/e2e/` | 実際の Resolve を使うテスト |
 | `scripts/check-public` | 公開してはいけない情報の検査 |
 
-コードの構成は `skills/davinci-resolve-skill/references/adding-operations.md` の「コードの構成」にある。
+コードの構成は `skills/davinci-resolve/references/adding-operations.md` の「コードの構成」にある。
 
-`npx skills` が利用者に配るのは `skills/davinci-resolve-skill/` の中だけである。
+`npx skills` が利用者に配るのは `skills/davinci-resolve/` の中だけである。
 
 ## 確認方法
 
