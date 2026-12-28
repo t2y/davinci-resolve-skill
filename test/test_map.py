@@ -130,6 +130,33 @@ class TrackTest(Scenes, TempCase):
         self.assertEqual(track.choose(scenes)[1], {1: 6, 2: 3, 6: 6})
         self.assertEqual(track.choose(self.scenes(gpx, [(0, 10)], track=None)), (None, {}))
 
+    def test_移動していなければ_後の場面には出さない(self):
+        """100 秒から 400 秒まで休み、GPS の位置だけが 11 m 揺れる。"""
+        gpx, rows = self.tmp / "rest.gpx", []
+        for t in range(0, 1201, 10):
+            north = min(t, 100) + max(0, t - 400) + (11 if 100 < t < 400 and t // 10 % 2 else 0)
+            rows.append(f'<trkpt lat="{35 + north / 111195:.7f}" lon="135"><time>{(BEGIN + timedelta(seconds=t)).isoformat()}</time></trkpt>')
+        gpx.write_text(f"<gpx><trk><trkseg>{''.join(rows)}</trkseg></trk></gpx>")
+        marks = [{"source": "s01", "start": a, "end": a + 5} for a in (40, 390, 500)]
+        shown = lambda scenes: list(track.choose(scenes, marks)[1])
+        # 2 は、前の地図の現在地から 60 m 進んでいても、撮影を止めた所から動いていない
+        scenes = self.scenes(gpx, [(40, 60), (390, 10), (500, 10), (900, 10)])
+        self.assertEqual(shown(scenes), [1, 3, 4])
+        self.assertEqual(shown(self.scenes(gpx, [(40, 60), (390, 10)])), [1], "最後の場面でも出さない")
+        self.assertEqual(shown(self.scenes(gpx, [(40, 60), (390, 10)], every_km=0.1)), [1], "揺れだけで道のりが every_km を超えても出さない")
+        scenes[1]["params"] = resolve_params(REGISTRY, scenes[1]["params"], {"map": {"show": "on"}})
+        self.assertEqual(shown(scenes), [1, 2, 3, 4])
+
+    def test_離れてから同じ場所に戻ったら_進んだ道のりで決める(self):
+        gpx, rows = self.tmp / "back.gpx", []
+        for t in range(0, 1201, 10):
+            rows.append(f'<trkpt lat="{35 + max(0, min(t - 100, 700 - t)) / 111195:.7f}" lon="135"><time>{(BEGIN + timedelta(seconds=t)).isoformat()}</time></trkpt>')
+        gpx.write_text(f"<gpx><trk><trkseg>{''.join(rows)}</trkseg></trk></gpx>")
+        # 300 m 先まで行って戻るので、道のりは 600 m になる
+        for every, want in ((0.5, [1, 2]), (0.7, [1])):
+            with self.subTest(every):
+                self.assertEqual(list(track.choose(self.scenes(gpx, [(40, 60), (800, 10)], every_km=every))[1]), want)
+
     def test_時刻が合わなければ_両方の範囲を知らせる(self):
         gpx = write_gpx(self.tmp / "a.gpx")
         unnamed = lambda scenes: [{**s, "file": {**s["file"], "path": "/v/x.mp4"}} for s in scenes]

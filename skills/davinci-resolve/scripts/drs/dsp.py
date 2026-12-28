@@ -195,6 +195,13 @@ def ambience(bank, count, level_db):
     return np.resize(sound, count).astype(np.float32)
 
 
+def loudness_of(audio, count):
+    size = round(BLOCK * RATE)
+    padded = np.zeros((count * size, 2), np.float32)
+    padded[:len(audio)] = audio[:len(padded)]
+    return db((padded.reshape(count, size, 2) ** 2).mean(1)).T
+
+
 def render(job):
     p, count, start, seconds = job["params"], job["samples"], job["start"], job["seconds"]
     treatment = p["normal"] if job["kind"] == "normal" else p["fast"]
@@ -221,11 +228,18 @@ def render(job):
         n = prob.shape[1]
         if treatment == "ambience":
             return np.repeat(ambience(data["bank"], count, p["fast_ambience_db"])[:, None], 2, 1), events
-        clean = f"afftdn=nr={p['denoise']}" if p["denoise"] else None
-        raw = read_audio(job["source"], RATE, 2, start, seconds, clean)
+        raw = read_audio(job["source"], RATE, 2, start, seconds)
         talk = prob.max(0) > SPEECH
         raw = raw[:count]
         restore, mute = in_ranges(n, start, p["restore"]), in_ranges(n, start, p["mute"])
+        heard = level
+        if job.get("isolated"):
+            # 沢の音のように、声でないものを残す指定なので、分離する前の音に戻す
+            keep = to_samples(np.where(restore, 0.0, -80.0), len(raw))[:, None]
+            raw = raw * keep + wav_slice(job["isolated"], job["offset"], len(raw)) * (1 - keep)
+            # 声の下がり方は話者によって違うので、元の大きさで合わせると、2 人の声がそろわない
+            # 左右を別々に測ると、普通のステレオ録音で、声の左右の位置が変わってしまう
+            heard = loudness_of(np.repeat(raw.mean(1, keepdims=True), 2, 1) if str(data["mode"]) == "shared" else raw, n)
         other = np.zeros(n, bool)
         if mode == "separate":
             own, other = split_speakers(prob, level)
@@ -240,9 +254,11 @@ def render(job):
             if mode == "separate":
                 diff = (level[0] - level[1]) * (1 if c == 0 else -1)
                 open_ = widen(edge & (diff > -3), 6, 9)
-                gain = voice_gain(own[c], level[c], data["level"][c][wide_own[c]]) * np.ones(n)
+                # 発話の短い場面では素材の全体の大きさを使うので、分離で下がった分を合わせる
+                drop = np.median((heard - level)[c][own[c]]) if own[c].any() else 0.0
+                gain = voice_gain(own[c], heard[c], data["level"][c][wide_own[c]] + drop) * np.ones(n)
             else:
-                open_, gain = widen(edge, 6, 9), segment_gain(prob[c] > SPEECH, level[c])
+                open_, gain = widen(edge, 6, 9), segment_gain(prob[c] > SPEECH, heard[c])
             if not p["level_voices"]:
                 gain = np.zeros(n)
             shape = gain + np.where(open_ | restore, 0.0, -p["gate_db"])
@@ -263,6 +279,51 @@ def render(job):
 def read_wav(path):
     with wave.open(str(path), "rb") as w:
         return np.frombuffer(w.readframes(w.getnframes()), "<i2").reshape(-1, 2).astype(np.float32) / 32768
+
+
+def wav_slice(path, begin, count):
+    out = np.zeros((count, 2), np.float32)
+    with wave.open(str(path), "rb") as w:
+        w.setpos(min(begin, w.getnframes()))
+        part = np.frombuffer(w.readframes(count), "<i2").reshape(-1, 2).astype(np.float32) / 32768
+    out[:len(part)] = part
+    return out
+
+
+def gather(job):
+    """Resolve の起動を 1 回で済ませるために、1 本につなぐ。"""
+    with wave.open(job["out"], "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        for take in job["takes"]:
+            part = np.zeros((take["samples"], 2), np.float32)
+            got = read_audio(take["source"], RATE, 2, take["start"], take["samples"] / RATE)[:take["samples"]]
+            part[:len(got)] = got
+            w.writeframes((np.clip(part, -1, 1) * 32767).astype("<i2").tobytes())
+
+
+def scatter(job):
+    with wave.open(job["done"], "rb") as w:
+        found, want = w.getnframes(), sum(t["samples"] for t in job["takes"])
+    if found != want:
+        raise RuntimeError(f"声の分離のあとで、音声の長さが変わりました: {want} が {found} になりました")
+    at, before, after = 0, [], []
+    for take in job["takes"]:
+        raw, done = (wav_slice(job[k], at, take["samples"]) for k in ("raw", "done"))
+        at += take["samples"]
+        with wave.open(take["out"], "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            w.writeframes(np.rint(done * 32768).astype("<i2").tobytes())
+        prob = np.load(take["voice"])["prob"].max(0)[int(take["start"] / BLOCK):][:int(take["samples"] / RATE / BLOCK)]
+        for track, levels in ((raw, before), (done, after)):
+            levels.append(loudness_of(track, len(prob)).max(0)[prob > SPEECH])
+    before, after = np.concatenate(before), np.concatenate(after)
+    # 声の判定にも誤りがあるので、場面ごとではなく全体で、声が消えたとはっきり言えるときだけ止める
+    if len(before) * BLOCK >= 1 and np.median(before) > -55 and np.median(after) < -75:
+        raise RuntimeError("声の分離のあとで、声まで消えました")
 
 
 def song_slice(songs, begin, count):
@@ -373,6 +434,9 @@ def main():
             for path in payload["wavs"]:
                 part = hold_peaks(read_wav(path) * 10 ** (payload["lift"] / 20))
                 w.writeframes((np.clip(part, -1, 1) * 32767).astype("<i2").tobytes())
+        result = {}
+    elif command in ("gather", "scatter"):
+        {"gather": gather, "scatter": scatter}[command](payload)
         result = {}
     elif command == "score":
         write_wav(payload["out"], score(payload))

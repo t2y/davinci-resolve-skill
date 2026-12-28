@@ -37,7 +37,9 @@
 | ぼかしが大きすぎる、強すぎる | `blur.target` を `face` にする、`blur.margin` を小さくする、`blur.cells` を大きくする |
 | 他人の声が残っている | その場面の `audio.mute` に時刻を足す |
 | 他人との会話を残したい | その場面の `audio.restore` に時刻を足す |
-| 雑音がまだ気になる | `audio.gate_db` を大きくするか、`audio.denoise` を使い、見本を作り直す |
+| 声の合間の雑音が気になる | `audio.gate_db` を大きくして、見本を作り直す |
+| 声に重なる息や風が気になる | `audio.voice_isolation` を大きくして、見本を作り直す |
+| 声が不自然に聞こえる、環境音が少なすぎる | その場面の `audio.voice_isolation` を小さくする |
 
 `mute` と `restore` の時刻は、下見の画面に出る素材の中の時刻で書く。場面の外を指定すると、エラーで止まる。
 

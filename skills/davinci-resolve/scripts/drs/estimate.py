@@ -6,7 +6,7 @@ from fractions import Fraction
 from . import blur
 from .analyze import gpu
 from .media import source_time
-from .sound import RATE
+from .sound import RATE, isolate_seconds, isolates
 from .video import INTERMEDIATE_MBPS, MARGIN, strength
 
 SHORT_JOB = 300  # 秒。これより短く終わる見込みなら、段階を分けずに実行できる
@@ -21,7 +21,7 @@ def job_seconds(source: float, out: float, measured: bool, warp: bool, rendered:
 
 def estimate(scenes: list) -> dict:
     """揺れは測るまで分からないので、短く見積もらないように、補正するものとみなす。"""
-    seconds, video = 60.0, 0.0
+    seconds, video = 60.0 + isolate_seconds(sum(s["seconds"] for s in scenes if isolates(s))), 0.0
     for s in scenes:
         source = source_time(s, s["end_frame"] - s["first"])
         blurred, method = blur.wanted(s), s["params"]["stabilize"]["method"]
@@ -40,7 +40,7 @@ def single_seconds(op: str, source: dict, target: float, params: dict) -> float:
     length = source["duration"]
     if op == "audio":
         # 全体を一度にメモリーへ読むので、長い動画は時間が短くても断る
-        return 10 + length / 6
+        return 10 + length / 6 + _talk_seconds(length, params)
     if op == "condense":
         return _condense_seconds(source, target, params)
     fps = float(Fraction(source["fps"]))
@@ -53,6 +53,10 @@ def single_seconds(op: str, source: dict, target: float, params: dict) -> float:
     return 20 + blur.look_seconds(whole) + moves + warp
 
 
+def _talk_seconds(length: float, params: dict) -> float:
+    return isolate_seconds(length) if params["audio"]["voice_isolation"] and params["audio"]["normal"] == "voice" else 0.0
+
+
 def _condense_seconds(source: dict, target: float, params: dict) -> float:
     """場面は解析するまで決まらないので、長くなる場合に寄せて見積もる。"""
     length, out, fastest = source["duration"], min(target, source["duration"]), params["condense"]["max_speed"]
@@ -63,4 +67,4 @@ def _condense_seconds(source: dict, target: float, params: dict) -> float:
         # 等速の幅だけを長くした設定では、全体が 1 つの等速になる場合の方が、早送りより長いことがある
         wide = lambda name, speed: (target + 2 * MARGIN * params["stabilize"][name]) * speed
         moves = fps * MOVES * min(length, max(wide("fast_smooth_seconds", fastest), wide("smooth_seconds", 1)))
-    return 60 + look + moves + (length / 7 if gpu() else length) + job_seconds(length, out, True, True, True)
+    return 60 + _talk_seconds(out, params) + look + moves + (length / 7 if gpu() else length) + job_seconds(length, out, True, True, True)

@@ -30,6 +30,10 @@ class ParamsTest(TempCase):
             with self.subTest(name), self.assertRaises(SkillError):
                 resolve_params(REGISTRY, layer)
 
+    def test_無くなった設定は_代わりを示して止まる(self):
+        with self.assertRaisesRegex(SkillError, "denoise は無くなりました.*voice_isolation"):
+            resolve_params(REGISTRY, {"audio": {"denoise": 12}})
+
     def test_setの指定を読む(self):
         self.assertEqual(parse_set(["audio.gate_db=20", "audio.normal=voice", "audio.level_voices=false"]),
                          {"audio": {"gate_db": 20, "normal": "voice", "level_voices": False}})

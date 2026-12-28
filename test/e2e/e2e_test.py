@@ -10,10 +10,13 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from drs import session
+import numpy as np
+from drs import dsp, session, sound
 from drs.analyze import worker
 from drs.media import probe
+from drs.project import Project
 
 from ..helpers import SCRIPTS, ffmpeg
 
@@ -133,6 +136,31 @@ class E2ETest(unittest.TestCase):
         self.assertEqual((found["width"], found["fps"]), (1920, "25/1"))
         self.assertAlmostEqual(found["duration"], 10, delta=0.1)
         self.assertIn("すでにあります", self.command("condense", self.tmp / "still.mp4", "-o", out, ok=False))
+
+    def test_声の分離で雑音が下がり_長さと位置は変わらない(self):
+        """声は合成できないので、小さく残った雑音の波形で、位置を確かめる。"""
+        noisy = self.tmp / "noisy.mp4"
+        ffmpeg("-f", "lavfi", "-i", "color=s=320x180:r=30000/1001:d=20", "-f", "lavfi", "-i", "anoisesrc=d=20:a=0.1:c=pink:s=1", "-f", "lavfi", "-i",
+               "anoisesrc=d=20:a=0.1:c=pink:s=2", "-filter_complex", "[1][2]join=inputs=2:channel_layout=stereo[a]", "-map", "0:v", "-map", "[a]",
+               "-c:v", "libx264", "-c:a", "aac", "-b:a", "320k", noisy)
+        voice = self.tmp / "noisy.npz"
+        np.savez(voice, prob=np.zeros((2, 620)))
+        with mock.patch.dict(os.environ, {"DRS_CACHE": str(self.tmp / "voice-cache")}):
+            project = Project(self.tmp / "voice-work")
+            project.create([noisy], "default")
+            [file] = project.sources()
+            scenes = [{"kind": "normal", "start": a, "end_frame": b * 30000 / 1001, "file": file,
+                       "params": {"audio": {"voice_isolation": 50, "normal": "voice"}}} for a, b in ((1.3, 7.7), (9.1, 18))]
+            sound.isolate(project, scenes, {file["id"]: {"voice_file": str(voice)}})
+            for scene in scenes:
+                done = dsp.read_wav(project.cache_path("isolated", sound._isolated_key(scene), ".wav"))
+                raw = dsp.read_audio(noisy, dsp.RATE, 2, scene["start"], len(done) / dsp.RATE)
+                self.assertAlmostEqual(len(done) / dsp.RATE, sound.take(scene)["seconds"], delta=1 / sound.ISOLATE_FPS)
+                for c in (0, 1):
+                    self.assertLess(dsp.db((done[:, c] ** 2).mean()), dsp.db((raw[:, c] ** 2).mean()) - 6)
+                    size = 1 << 18
+                    match = np.fft.irfft(np.fft.rfft(done[:size // 2, c], size) * np.conj(np.fft.rfft(raw[:size // 2, c], size)), size)
+                    self.assertIn(int(np.argmax(match)), (0, 1, size - 1))
 
     def test_音声だけを_単独で整える(self):
         out = self.tmp / "audio.mp4"

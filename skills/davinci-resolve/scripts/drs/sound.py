@@ -1,23 +1,88 @@
 import math
+import shutil
 from fractions import Fraction
 from pathlib import Path
 
-from . import music
+from . import music, session
 from .analyze import dsp
 from .media import fingerprint, probe, source_time
 from .ops import REGISTRY
-from .project import Project
-from .util import SkillError, info, read_json, run, write_json
+from .project import Project, need_space
+from .util import SkillError, digest, hms, info, private_dir, read_json, run, write_json
 from .video import concat
 
 RATE = 48000
 AUDIBLE_DB = -55  # dB
 ADJUST = 15  # 山の鋭い音では少しずつしか近づかず、10 回を超えることがある
 TAIL = 0.2  # 秒。場面の境目で重ねる長さより、長くする
+ISOLATE_FPS = 30  # 1 コマの音声のサンプル数が整数になり、場面の境目がずれない
+ISOLATE_START = 20  # 秒。Resolve の起動と終了
+ISOLATE_SPEED = 40  # 倍
 
 
 def used_samples(scene: dict) -> int:
     return round(scene["out"] / Fraction(scene["fps"]) * RATE)
+
+
+def isolates(scene: dict) -> bool:
+    p = scene["params"]["audio"]
+    return bool(p["voice_isolation"] and scene["kind"] == "normal" and p["normal"] == "voice" and scene["file"]["audio"])
+
+
+def isolate_seconds(seconds: float) -> float:
+    return ISOLATE_START + seconds / ISOLATE_SPEED if seconds else 0.0
+
+
+def take(scene: dict) -> dict:
+    """見本は場面の一部なので、場面の全体を処理した結果から切り出し、Resolve を起動し直さずに済ませる。"""
+    return scene.get("take") or {"start": scene["start"], "seconds": source_time(scene, scene["end_frame"]) - scene["start"] + TAIL}
+
+
+def _isolated_key(scene: dict) -> list:
+    return [fingerprint(scene["file"]), take(scene), scene["params"]["audio"]["voice_isolation"]]
+
+
+def isolate(project: Project, scenes: list, signals: dict) -> None:
+    """Resolve の起動には時間がかかるので、要る場面をまとめて 1 回で処理する。"""
+    todo = {}
+    for s in scenes:
+        if isolates(s) and not (path := project.cache_path("isolated", _isolated_key(s), ".wav")).is_file():
+            todo[path] = s
+    if not todo:
+        return
+    if session.other_resolve():
+        raise SkillError("会話の雑音を減らす処理に Resolve を使いますが、利用者の Resolve が起動中です。終了してもらってからやり直してください。"
+                         "終了できないときは、audio.voice_isolation を 0 にすると、この処理を省けます")
+    folder = private_dir(project.cache / "isolate")
+    takes = []
+    for i, s in enumerate(todo.values()):
+        span = take(s)
+        frames = math.ceil(span["seconds"] * ISOLATE_FPS)
+        takes.append({"source": s["file"]["path"], "start": span["start"], "samples": frames * RATE // ISOLATE_FPS, "frames": frames,
+                      "voice": signals[s["file"]["id"]]["voice_file"], "out": str(folder / f"take-{i}.wav"), "amount": s["params"]["audio"]["voice_isolation"]})
+    frames = sum(t["frames"] for t in takes)
+    seconds = frames / ISOLATE_FPS
+    info(f"会話の雑音を Resolve で減らします: {len(takes)} 場面、{hms(seconds)}。かかる時間の見込みは {hms(isolate_seconds(seconds))}")
+    need_space(folder, seconds * RATE * 4 * 5)
+    raw, blank, done = folder / "raw.wav", folder / "blank.mp4", folder / "done.wav"
+    limit = 300 + seconds
+    try:
+        dsp("gather", {"takes": takes, "out": str(raw)}, timeout=limit)
+        run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=black:s=320x180:r={ISOLATE_FPS}", "-frames:v", frames + 1, "-c:v", "libx264",
+             "-preset", "ultrafast", "-g", 300, "-pix_fmt", "yuv420p", blank], timeout=limit)
+        with session.session():
+            session.call("isolate", {"project": f"drs-voice-{digest(str(project.folder))[:12]}", "width": 320, "height": 180, "frame_rate": str(ISOLATE_FPS),
+                                     "preset": "H.264 Master", "target_dir": str(folder), "name": "isolated", "sound": str(raw), "blank": str(blank),
+                                     "parts": [{k: t[k] for k in ("frames", "amount")} for t in takes]}, timeout=limit)
+        made = [f for f in folder.glob("isolated.*") if f.suffix in (".mov", ".mp4")]
+        if len(made) != 1:
+            raise SkillError("Resolve は成功と返しましたが、声を分離した音声が見つかりません")
+        run(["ffmpeg", "-v", "error", "-y", "-i", made[0], "-map", "0:a:0", "-c:a", "pcm_s16le", "-ar", RATE, "-ac", 2, done], timeout=limit)
+        dsp("scatter", {"takes": takes, "raw": str(raw), "done": str(done)}, timeout=limit)
+        for s, t in zip(todo.values(), takes):
+            project.cached("isolated", _isolated_key(s), ".wav", lambda out, t=t: Path(t["out"]).replace(out))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _lift(project: Project, target: float, wavs: list) -> float:
@@ -53,6 +118,7 @@ def talk_scenes(scenes: list, wavs: list) -> list:
 def scene_tracks(project: Project, scenes: list, signals: dict, balance: dict | None = None) -> dict:
     """曲を先に混ぜると、あとで全体を大きくしたときに会話の山だけが抑えられ、曲との差が縮む。"""
     raw, events, audible = [], [], False
+    isolate(project, scenes, signals)
     for s in scenes:
         wav, found, loudest = scene_audio(project, s, signals)
         audible = audible or loudest > AUDIBLE_DB
@@ -105,6 +171,10 @@ def scene_audio(project: Project, scene: dict, signals: dict) -> tuple:
         "samples": used_samples(scene) + math.ceil(TAIL * RATE), "params": sound,
     }
     key = [fingerprint(source), {k: v for k, v in job.items() if k not in ("source", "voice")}]
+    if isolates(scene):
+        clean = project.cache_path("isolated", _isolated_key(scene), ".wav")
+        job |= {"isolated": str(clean), "offset": round((scene["start"] - take(scene)["start"]) * RATE)}
+        key += [clean.name, job["offset"]]
     wav = project.cached("audio", key, ".wav", lambda out: _render_audio(job, out))
     result = read_json(wav.with_suffix(".json"))
     return wav, result["events"], result["loudest"]

@@ -16,7 +16,7 @@ OPERATION = Operation(
         "mics": Param("choice", "auto", "録音の形。separate は左右が別の話者、shared は同じ音", choices=("auto", "separate", "shared")),
         "level_voices": Param("boolean", True, "話者ごと、場面ごとに声の大きさをそろえる"),
         "gate_db": Param("number", 12, "声の無い所を下げる幅 (dB)", 0, 60),
-        "denoise": Param("number", 0, "声に重なる一定の雑音を弱める強さ。0 は行わない", 0, 30),
+        "voice_isolation": Param("integer", 0, "声に重なる息や風を、Resolve の声の分離で減らす強さ。0 は行わない", 0, 100),
         "ambience_db": Param("number", -45, "声の下に敷く環境音の大きさ (dBFS)", -90, -20),
         "fast_ambience_db": Param("number", -34, "早送りの区間の環境音の大きさ (dBFS)", -90, -10),
         "pan": Param("number", 0, "2 人の声を左右に振り分ける幅。0 は両方とも中央", 0, 1),
@@ -25,6 +25,7 @@ OPERATION = Operation(
         "mute": Param("ranges", [], "環境音に置き換える時間 (素材の中の時刻)"),
         "target_lufs": Param("number", -14, "等速の場面の音量 (LUFS)。早送りの音と曲は、これを基準に決まる", -40, -5, whole=True),
     },
+    removed={"denoise": "ほとんど効果が無かったためです。代わりに voice_isolation (0 から 100) を使ってください"},
     preview="下見の動画に、本番と同じ処理をした音を付ける",
     sample="同じ区間の処理前と処理後の音を並べる",
 )
