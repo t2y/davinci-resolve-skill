@@ -75,6 +75,9 @@ class RegionTest(TempCase):
     def test_人か分からず除いた所は_ぼかさずに怪しい所へ載せる(self):
         areas, notes = self.regions([[0, []]], 1, ignored=[[0, [0.1, 0.1, 0.4, 0.4, 0.5]]])
         self.assertEqual((areas[0], notes[0]["reasons"], notes[0]["at"]), ([], ["人か分からないのでぼかしていない"], 0))
+        # 続けて除いた所は 1 件にまとめる
+        _, notes = self.regions([[0, []]], 200, ignored=[[i, [0, 0, 0.4, 0.4, 0.5]] for i in [*range(0, 60, 3), *range(150, 180, 3)] for _ in range(4)])
+        self.assertEqual([(n["from"], n["to"]) for n in notes], [(0, 57), (150, 177)])
 
     def test_範囲の指定で_大きさが変わる(self):
         size = {}
@@ -265,6 +268,16 @@ class RenderTest(TempCase):
         whole, part = read(blur.hidden(project, scene, moves)), read(blur.hidden(project, clip, moves, scene))
         self.assertEqual({i: a for i, a in part.items()}, {i: whole[i + 45] for i in part})
         self.assertTrue(any(part.values()))
+
+    def test_除いた所が多くても_本来の怪しい所を先に載せる(self):
+        path = self.moving(seconds=12)
+        _, scene = self.scene(path, start=0, end=12)
+        doubt = {"from": 90, "to": 91, "score": 0.4, "seen": 1, "reasons": ["途中で見失った"], "at": 90, "box": [0.1, 0.1, 0.1, 0.12]}
+        big = [{**doubt, "at": i, "box": [0, 0, 0.4, 0.4], "reasons": ["除いた"], "ignored": True} for i in range(0, 300, 5)]
+        with mock.patch.object(blur, "REVIEW_DOUBTS", 3):
+            blur.review(None, path, self.tmp / "review", [scene], [scene], [{"people": [*big, doubt]}])
+        rows = json.loads((self.tmp / "review" / "review.json").read_text())["doubtful"]
+        self.assertEqual((len(rows), sum(r["reasons"] == ["途中で見失った"] for r in rows)), (3, 1))
 
     def test_調べ漏れのコマがあれば_書き出さずに止まる(self):
         path = self.moving()

@@ -113,7 +113,7 @@ def _cut(signal: dict, p: dict, *ranges: list) -> list:
 
 
 def _normal(b: dict) -> dict:
-    reason = "必ず残す指定" if b["keep"] else f"声 {b['voice'] * 100:.0f}%、点数 {b['score']:.2f}"
+    reason = (b["name"] or "必ず残す指定") if b["keep"] else f"声 {b['voice'] * 100:.0f}%、点数 {b['score']:.2f}"
     return {"source": b["source"], "start": b["start"], "end": b["end"], "kind": "normal", "speed": 1, "reason": reason}
 
 
@@ -182,7 +182,7 @@ def suggest(signals: list, p: dict, overrides: dict | None = None) -> list:
     """素材ごとの手がかりから、場面の案を作る。
 
     signals の要素: {source, duration, voice[], motion[], change[], light[]} (配列は 1 秒ごと)
-    overrides: {source: {"keep": [...], "skip": [...]}}
+    overrides: {source: {"keep": [...], "skip": [...], "names": [[開始, 終了, 名前], ...]}}
     """
     overrides, blocks = overrides or {}, []
     for order, sig in enumerate(signals):
@@ -194,6 +194,7 @@ def suggest(signals: list, p: dict, overrides: dict | None = None) -> list:
             blocks.append({
                 "source": sig["source"], "order": order, "start": a, "end": b,
                 "voice": mean("voice"), "motion": mean("motion"), "change": mean("change"),
+                "name": "、".join(dict.fromkeys(name for x, y, name in o.get("names", []) if name and a < y and x < b)),
                 "keep": _overlaps(a, b, keep), "skip": _overlaps(a, b, skip) or _overlaps(a, b, unwanted),
             })
     ranks = {k: _ranks([b[k] for b in blocks]) for k in ("motion", "change")}

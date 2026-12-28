@@ -23,11 +23,12 @@
 | 言われたこと | 変える所 |
 |---|---|
 | 場面を短く、長く | その場面の `start` と `end` |
-| ここも残したい | 早送りの場面を分け、その間を `normal` にする |
+| ここも残したい、ここは早送りにしないで | `brief.json` の `highlights` に加え、早送りの場面を分けて、その間を `normal` にする |
 | 早送りが速すぎる | `condense.max_speed` を下げて `suggest` をやり直すか、早送りの場面を短く切る |
 | 曲が大きい、小さい | 早送りは `audio.music_db`、会話の区間は `audio.music_under_db` を変える |
 | 早送りの音が気になる | `audio.fast_ambience_db` を下げるか、`audio.fast` を `music` か `mute` にする |
 | 笑い声や相づちが消えた | その場面の `audio.restore` に時刻を足す |
+| 早送りの揺れが気になる | `stabilize.fast_max_zoom` を大きくするか、`stabilize.fast_smooth_seconds` を長くする |
 | 揺れがまだ気になる | その場面の `stabilize.max_zoom` を大きくする。漂うような揺れなら `smooth_seconds` を長くする |
 | 画面の端が切れすぎる | その場面の `stabilize.max_zoom` を小さくするか、`method` を `off` にする |
 | 顔が見えている、ぼかしが外れている | [privacy.md](privacy.md) の「見落としの直し方」に従う |

@@ -89,16 +89,27 @@ def with_handles(scene: dict, before: int, after: int) -> dict:
     return {**scene, "first": first, "out": out, "end": first + max(1, round(out * step))}
 
 
+def strength(scene: dict) -> dict:
+    """場面の速さに合う補正の強さ。早送りでは、ゆっくりした揺れも速く見えるので、別の値を使う。"""
+    p, head = scene["params"]["stabilize"], "fast_" if scene["kind"] == "fast" else ""
+    return {k: p[head + k] for k in ("smooth_seconds", "max_zoom")}
+
+
 def motion_file(project: Project, scene: dict, video) -> Path:
     """コマごとのカメラの動きと、揺れの補正の値のファイル。補正をしなくても、ぼかす人を追うために使う。"""
-    p, source = scene["params"]["stabilize"], scene["file"]
+    p, source = strength(scene), scene["file"]
     margin = math.ceil(MARGIN * p["smooth_seconds"] * scene["speed"] * Fraction(source["fps"]))
     job = {"first": scene["first"], "end": scene["end"], "from": max(0, scene["first"] - margin), "to": min(last_frame(source), scene["end"] + margin),
            "fps": float(Fraction(source["fps"])), "aspect": source["width"] / source["height"], "speed": scene["speed"], "step": float(step_of(scene)),
            "smooth_seconds": p["smooth_seconds"], "max_zoom": p["max_zoom"]}
 
+    limit = max(300, (job["to"] - job["from"]) / 5)
+    shot = {k: job[k] for k in ("from", "to", "fps", "aspect")}
+    steps = project.cached("steps", [fingerprint(source), shot], ".npz",
+                           lambda out: worker("motion.py", "measure", {**shot, "video": str(video), "out": str(out)}, timeout=limit))
+
     def make(out):
-        found = worker("motion.py", "fix", {**job, "video": str(video), "out": str(out)}, timeout=max(300, (job["to"] - job["from"]) / 10))
+        found = worker("motion.py", "fix", {**job, "steps": str(steps), "out": str(out)}, timeout=limit)
         write_json(out.with_name(out.name.removeprefix("part-")).with_suffix(".json"), found)
 
     return project.cached("motion", [fingerprint(source), job], ".npz", make)

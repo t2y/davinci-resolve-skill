@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import __version__, blur, build, environment, session
 from .analyze import analyze, gpu, load_signals, voice_only
-from .editplan import check_brief
+from .editplan import check_brief, find_source, highlights
 from .media import last_frame, probe, scan, scene_frames
 from .ops import REGISTRY
 from .ops.condense import suggest
@@ -80,6 +80,10 @@ def _suggest(project, changes, overrides):
             _inside(f"condense.{kind}", ranges, project.sources()[0]["duration"])
         merged = {k: chosen.get(k, []) + overrides.get("s01", {}).get(k, []) for k in ("keep", "skip")}
         overrides = {**overrides, "s01": merged}
+    for h in highlights(project.brief(), project.sources()):
+        o = overrides[h["source"]] = dict(overrides.get(h["source"], {}))
+        o["keep"] = [*o.get("keep", []), [h["start"], h["end"]]]
+        o["names"] = [*o.get("names", []), [h["start"], h["end"], h["name"]]]
     scenes = suggest([load_signals(project)[s["id"]] for s in project.sources()], resolved["condense"], overrides)
     return {"title": project.folder.name, "profile": profile, "params": params, "scenes": scenes}
 
@@ -93,10 +97,11 @@ def cmd_suggest(a):
     overrides: dict = {}
     for kind, items in (("keep", a.keep), ("skip", a.skip)):
         for item in items or []:
-            source, _, span = item.partition("=")
+            name, _, span = item.rpartition("=")
             start, dash, end = span.partition("-")
-            if not dash or source not in {s["id"] for s in project.sources()}:
-                raise SkillError(f"--{kind} は s01=0:10:00-0:12:30 の形で指定してください: {item}")
+            if not dash or not name:
+                raise SkillError(f"--{kind} は s01=0:10:00-0:12:30 か A.mp4=0:10:00-0:12:30 の形で指定してください: {item}")
+            source = find_source(project.sources(), name)["id"]
             overrides.setdefault(source, {}).setdefault(kind, []).append([parse_time(start), parse_time(end)])
     for s in project.sources():
         for kind, ranges in overrides.get(s["id"], {}).items():
@@ -210,10 +215,12 @@ def single_seconds(op: str, source: dict, target: float, params: dict | None = N
         # 早送りの割合は解析するまで分からないので、最も多く探す場合で見積もる。探すのは、使う素材の interval ごとか、完成品の 1 コマごとの少ない方
         used = min(length, target * params["condense"]["max_speed"], target * 30 * params["blur"]["interval"])
     look = blur.look_seconds({"first": 0, "end": used * 30, "speed": 1, "fps": "30", "file": {"fps": "30"}, "params": params}) if params else 0
+    # 1 つの場面の動きは、並べずに 1 つずつ測る
+    moves = length * 1.1
     if op == "blur":
-        return 20 + look + build.job_seconds(length, length, True, True, True)
+        return 20 + look + moves + build.job_seconds(length, length, True, True, True)
     if op == "stabilize":
-        return 10 + build.job_seconds(length, length, True, True, True)
+        return 10 + moves + build.job_seconds(length, length, True, True, True)
     return 60 + look + (length / 7 if gpu() else length) + build.job_seconds(length, min(target, length), True, True, True)
 
 
@@ -359,7 +366,8 @@ def _picture(project, scene, out, fix=None, hide=None) -> dict:
 def cmd_condense(a):
     project, changes, params, out, settings, work = _single(a, "condense")
     try:
-        brief = {k: "単独の実行" for k in read_json(project.folder / "brief.json")} | {"target_seconds": params["condense"]["target_seconds"]}
+        brief = {k: "単独の実行" for k in read_json(project.folder / "brief.json")} | {
+            "highlights": [], "target_seconds": params["condense"]["target_seconds"]}
         write_json(project.folder / "brief.json", check_brief(brief))
         write_json(project.folder / "edit.json", _suggest(project, changes, {}))
         table = _table(project)
@@ -400,8 +408,8 @@ def parser():
     add("analyze", cmd_analyze, "軽い写しと、場面選びの手がかりを作る", True)
     q = add("suggest", cmd_suggest, "構成案 edit.json の下書きを作る", True)
     q.add_argument("--set", action="append", metavar="機能.名前=値")
-    q.add_argument("--keep", action="append", metavar="s01=開始-終了", help="必ず等速で残す時間")
-    q.add_argument("--skip", action="append", metavar="s01=開始-終了", help="必ず除く時間")
+    q.add_argument("--keep", action="append", metavar="素材=開始-終了", help="必ず等速で残す時間。素材は番号 (s01) かファイル名")
+    q.add_argument("--skip", action="append", metavar="素材=開始-終了", help="必ず除く時間")
     q.add_argument("--overwrite", action="store_true")
     add("plan", cmd_plan, "構成案を検査して一覧にする", True)
     q = add("approve", cmd_approve, "利用者の同意を記録する", True)

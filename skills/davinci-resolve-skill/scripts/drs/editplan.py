@@ -1,11 +1,12 @@
 """要望書と構成案の形式を検査する。"""
 
 import math
+from pathlib import Path
 
 from .ops import REGISTRY
 from .ops.condense import fill_speeds
 from .params import load_profile, resolve_params
-from .util import SkillError, parse_time
+from .util import SkillError, hms, parse_time
 
 BRIEF_FIELDS = {
     "purpose": "目的と、見る人",
@@ -20,13 +21,58 @@ BRIEF_FIELDS = {
 
 
 def empty_brief() -> dict:
-    return {k: None for k in BRIEF_FIELDS} | {"notes": ""}
+    return {k: None for k in BRIEF_FIELDS} | {"highlights": [], "notes": ""}
+
+
+def find_source(sources: list, name) -> dict:
+    """素材を、番号 (s01)、ファイル名、拡張子を除いたファイル名のどれかで探す。"""
+    want = str(name).strip().casefold()
+    names = lambda s: {s["id"].casefold(), Path(s["path"]).name.casefold(), Path(s["path"]).stem.casefold()}
+    found = [s for s in sources if want in names(s)]
+    if len(found) == 1:
+        return found[0]
+    known = "、".join(f"{s['id']} ({Path(s['path']).name})" for s in found or sources)
+    raise SkillError(f"{name} に当てはまる素材が 2 本以上あります。番号で指定してください: {known}" if found else f"{name} という素材はありません。使えるもの: {known}")
+
+
+def highlights(brief: dict, sources: list) -> list:
+    """要望書の、早送りにも省略にもしない区間を、素材の番号と秒に直す。"""
+    out = []
+    for item in brief.get("highlights") or []:
+        if not isinstance(item, dict) or set(item) - {"file", "from", "to", "name"} or not {"file", "from", "to"} <= set(item):
+            raise SkillError(f"highlights の項目には file、from、to が要ります。書けるのは、ほかに name だけです: {item!r}")
+        source, start, end = find_source(sources, item["file"]), parse_time(item["from"]), parse_time(item["to"])
+        if start >= end or end > source["duration"] + 0.5:
+            raise SkillError(f"highlights の {item['from']} から {item['to']} は、{Path(source['path']).name} の長さ {hms(source['duration'])} に合いません")
+        out.append({"source": source["id"], "file": Path(source["path"]).name, "start": start, "end": min(end, source["duration"]),
+                    "name": str(item.get("name") or "").strip()})
+    return out
+
+
+def check_highlights(wanted: list, scenes: list, sources: list) -> None:
+    """早送りにしないと決めた区間が、等速の場面ですべて使われているか。手直しで外れても気付けるようにする。"""
+    lengths, lost = {s["id"]: s["duration"] for s in sources}, []
+    for h in wanted:
+        # 場面は 1 秒ごとに区切るので、素材の終わりの 1 秒に満たない分は入らないことがある
+        at, end = h["start"], min(h["end"], math.floor(lengths[h["source"]]))
+        for a, b in sorted((s["start"], s["end"]) for s in scenes if s["source"] == h["source"] and s["kind"] == "normal"):
+            if a > at + 0.05 and at < end:
+                lost.append((h, at, min(a, end)))
+            at = max(at, b)
+        if at < end - 0.05:
+            lost.append((h, at, end))
+    if lost:
+        parts = "、".join(f"{h['file']}{' ' + h['name'] if h['name'] else ''} の {hms(a)} から {hms(b)}" for h, a, b in lost)
+        raise SkillError(f"早送りにしないと決めた区間が、等速の場面に入っていません: {parts}。"
+                         "その区間を含む場面を normal にするか、利用者に確かめてから brief.json の highlights を直してください")
 
 
 def check_brief(brief: dict) -> dict:
     missing = [f"{k} ({label})" for k, label in BRIEF_FIELDS.items() if brief.get(k) in (None, "")]
     if missing:
         raise SkillError("要望書に決まっていない項目があります: " + "、".join(missing))
+    if not isinstance(brief.get("highlights") or [], list):
+        raise SkillError('highlights は [{"file": "A.mp4", "from": "1:30", "to": "3:45", "name": "山頂"}] の形にしてください')
     seconds = brief["target_seconds"]
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 < seconds < math.inf:
         raise SkillError("target_seconds は 0 より大きい秒数にしてください")
@@ -40,7 +86,7 @@ def check_areas(where: str, params: dict, start: float, end: float) -> None:
             raise SkillError(f"{where}の blur.add の時刻が、場面の外です。素材の中の時刻で指定してください: {area['points']}")
 
 
-def check_plan(plan: dict, sources: list) -> dict:
+def check_plan(plan: dict, sources: list, wanted: list = ()) -> dict:
     """構成案を検査し、時刻を秒に、速さを数値に、パラメーターを確定値に直して返す。"""
     if not isinstance(plan, dict) or not isinstance(plan.get("scenes"), list) or not plan["scenes"]:
         raise SkillError("構成案に scenes がありません")
@@ -93,6 +139,7 @@ def check_plan(plan: dict, sources: list) -> dict:
         check_areas(where, params, start, end)
         scenes.append({"id": sid, "source": raw["source"], "start": start, "end": min(end, limit), "kind": kind,
                        "speed": speed, "params": params, "reason": raw.get("reason", "")})
+    check_highlights(wanted, scenes, sources)
     fill_speeds(scenes, base["condense"]["target_seconds"], base["condense"]["max_speed"])
     total = sum((s["end"] - s["start"]) / s["speed"] for s in scenes)
     return {"title": plan.get("title") or "untitled", "profile": plan.get("profile") or "default",

@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import time
 import unittest
 from contextlib import redirect_stdout
 from fractions import Fraction
@@ -69,6 +70,53 @@ class PlanFixTest(TempCase):
             self.assertGreaterEqual(corners[:2].min(), -1.5)
             self.assertLessEqual(corners[0].max(), 1601.5)
             self.assertLessEqual(corners[1].max(), 901.5)
+
+
+class StraightenTest(TempCase):
+    """隣のコマどうしの動きは、積み重ねると少しずつずれる。離れたコマの照合で、そのずれを消す。"""
+
+    def drifting(self, count=901, wrong=0):
+        rng = np.random.default_rng(0)
+        true = np.stack([0.02 * np.sin(np.arange(count) / k) for k in (40, 55, 70)], 1)
+        steps = np.diff(true, axis=0) + rng.normal(0.0004, 0.001, (count - 1, 3))
+        links = [(i, i + n * motion.ANCHOR, true[i + n * motion.ANCHOR] - true[i] + rng.normal(0, 0.0005, 3))
+                 for i in range(0, count, motion.ANCHOR) for n in motion.REACH if i + n * motion.ANCHOR < count]
+        for k in rng.choice(len(links), int(len(links) * wrong), replace=False):
+            links[k] = (*links[k][:2], links[k][2] + rng.uniform(-0.3, 0.3, 3))
+        return true, steps, links
+
+    def error(self, true, steps, gap=45):
+        path = np.vstack([np.zeros(3), np.cumsum(steps, 0)])
+        return np.sqrt(np.mean(((path[gap:] - path[:-gap]) - (true[gap:] - true[:-gap])) ** 2))
+
+    def test_積み重なるずれを_半分より小さくする(self):
+        for wrong in (0, 0.1):
+            with self.subTest(wrong=wrong):
+                true, steps, links = self.drifting(wrong=wrong)
+                fixed = motion.straighten(steps, links)
+                self.assertEqual(fixed.shape, steps.shape)
+                self.assertLess(self.error(true, fixed), self.error(true, steps) * 0.3)
+
+    def test_照合が無い所は_元の動きのままにする(self):
+        _, steps, links = self.drifting()
+        self.assertIs(motion.straighten(steps, []), steps)
+        fixed = motion.straighten(steps, [link for link in links if link[1] < 300])
+        np.testing.assert_allclose(fixed[330:], steps[330:], atol=1e-6)
+        for count in (2, 3, 4, 7, 25, 26):
+            self.assertEqual(len(motion.straighten(steps[:count], [link for link in links if link[1] <= count])), count)
+
+    def test_長い場面でも_時間がかからない(self):
+        true, steps, links = self.drifting(count=54001)
+        begin = time.monotonic()
+        motion.straighten(steps, links)
+        self.assertLess(time.monotonic() - begin, 20)
+
+
+class StrengthTest(TempCase):
+    def test_早送りでは_早送り用の強さを使う(self):
+        p = {"method": "auto", "from_shake": 0.5, "smooth_seconds": 0.5, "max_zoom": 1.2, "fast_smooth_seconds": 1.5, "fast_max_zoom": 1.4}
+        got = [video.strength({"kind": k, "params": {"stabilize": p}}) for k in ("normal", "fast")]
+        self.assertEqual(got, [{"smooth_seconds": 0.5, "max_zoom": 1.2}, {"smooth_seconds": 1.5, "max_zoom": 1.4}])
 
 
 class FrameTest(TempCase):
@@ -155,12 +203,16 @@ class StabilizeTest(TempCase):
         project = Project(self.tmp / "work")
         project.create([path], "default")
         [source] = project.sources()
-        params = {"stabilize": {"method": "auto", "from_shake": 0.5, "max_zoom": 1.3, "smooth_seconds": 0.5}}
+        params = {"stabilize": {"method": "auto", "from_shake": 0.5, "max_zoom": 1.3, "smooth_seconds": 0.5, "fast_max_zoom": 1.3, "fast_smooth_seconds": 0.5}}
         scene = {"id": 1, "kind": "fast", "speed": 3, "first": 30, "end": 210, "out": 60, "fps": "30/1", "file": source, "params": params}
         fix = video.measure_fix(project, scene, path)
         out = video.render_scene(project, scene, {"width": 960, "height": 540}, fix)
         self.assertEqual(probe(out)["duration"], 2.0)
         self.assertLess(fix["after"], fix["before"] * 0.5)
+        # 拡大の上限だけを変えたときは、動きを測り直さない
+        with mock.patch.object(video, "worker", side_effect=analyze.worker) as called:
+            video.measure_fix(project, {**scene, "params": {"stabilize": {**params["stabilize"], "fast_max_zoom": 1.5}}}, path)
+        self.assertEqual([c.args[1] for c in called.call_args_list], ["fix"])
 
     def test_音声の長さが映像と違う動画も_そのまま補正できる(self):
         shaky = self.shaky()
@@ -193,7 +245,7 @@ class StabilizeTest(TempCase):
                  "hevc422": ["-c:v", "libx265", "-x265-params", "log-level=none", "-pix_fmt", "yuv422p10le"],
                  "rgb": ["-c:v", "libx264rgb", "-pix_fmt", "rgb24"], "tiny": ["-vf", "scale=128:72", "-c:v", "libx264", "-pix_fmt", "yuv420p"]}
         base, real_gpu = self.shaky(seconds=2), analyze.gpu()
-        params = {"stabilize": {"method": "auto", "from_shake": 0, "max_zoom": 1.3, "smooth_seconds": 0.5}}
+        params = {"stabilize": {"method": "auto", "from_shake": 0, "max_zoom": 1.3, "smooth_seconds": 0.5, "fast_max_zoom": 1.3, "fast_smooth_seconds": 0.5}}
         for name, encode in kinds.items():
             path = self.tmp / f"{name}.mov"
             ffmpeg("-i", base, "-an", *encode, path)
@@ -227,7 +279,7 @@ class StabilizeTest(TempCase):
 
         cases = {"狭い範囲の BT.709": ("tv", "bt709", "bt709", "bt709", "yuv420p"), "全範囲の 8bit": ("pc", "bt709", "bt709", "bt709", "yuvj420p"),
                  "全範囲の HLG": ("pc", "bt2020nc", "bt2020", "arib-std-b67", "yuv420p10le"), "狭い範囲の HLG": ("tv", "bt2020nc", "bt2020", "arib-std-b67", "yuv420p10le")}
-        params = {"stabilize": {"method": "auto", "from_shake": 0, "max_zoom": 1.3, "smooth_seconds": 0.5}}
+        params = {"stabilize": {"method": "auto", "from_shake": 0, "max_zoom": 1.3, "smooth_seconds": 0.5, "fast_max_zoom": 1.3, "fast_smooth_seconds": 0.5}}
 
         def light(path):
             """範囲の印に従って 0-255 に直した、中央の明るさ。"""
@@ -262,7 +314,7 @@ class StabilizeTest(TempCase):
         project = Project(self.tmp / "work")
         project.create([self.shaky()], "default")
         [source] = project.sources()
-        params = {"stabilize": {"method": "auto", "from_shake": 0.5, "max_zoom": 1.3, "smooth_seconds": 0.5}}
+        params = {"stabilize": {"method": "auto", "from_shake": 0.5, "max_zoom": 1.3, "smooth_seconds": 0.5, "fast_max_zoom": 1.3, "fast_smooth_seconds": 0.5}}
         scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end": 60, "out": 60, "fps": "30/1", "file": source, "params": params}
         fix = video.measure_fix(project, scene, source["path"])
         out = video.render_scene(project, scene, {"width": 640, "height": 480}, fix)

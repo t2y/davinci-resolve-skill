@@ -357,8 +357,16 @@ def regions(job):
                                        ("途中で見失った", longest > job["every"] * 3)) if bad]
         middle = track[len(track) // 2]
         notes.append({"from": first, "to": last, "score": round(best, 2), "seen": len(track), "reasons": reasons, "at": middle[0], "box": [round(v, 4) for v in middle[1][:4]]})
+    spans = []
     for i, box in job["ignored"]:
-        notes.append({"from": i, "to": i, "score": box[4], "seen": 1, "reasons": ["人か分からないのでぼかしていない"], "at": i,
+        # 同じ所が続けて除かれることが多いので、続く間を 1 件にまとめる
+        if spans and i - spans[-1][-1][0] <= job["patience"]:
+            spans[-1].append((i, box))
+        else:
+            spans.append([(i, box)])
+    for span in spans:
+        i, box = max(span, key=lambda s: s[1][4])
+        notes.append({"from": span[0][0], "to": span[-1][0], "score": box[4], "seen": len(span), "reasons": ["人か分からないのでぼかしていない"], "at": i,
                       "box": [round(v, 4) for v in box[:4]], "ignored": True})
     for a in job["add"]:
         # 見本のように一部だけを使うときも、場面の全体で位置を決める。点が範囲の外にあると、間の位置が変わるためである

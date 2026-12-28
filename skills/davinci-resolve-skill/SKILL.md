@@ -54,7 +54,7 @@ metadata:
    重複、続きのファイル、fps の混在が出たら、利用者に伝える。
 2. **解析**：`resolve-skill analyze -w <作業フォルダー>`
    終わったら、`analysis.json` と `sheets/` の画像を見て、動画の内容と性質をつかむ。
-3. **ヒアリング**：[references/hearing.md](references/hearing.md) に従って尋ね、答えを `brief.json` に書く。
+3. **ヒアリング**：[references/hearing.md](references/hearing.md) に従って尋ね、答えを `brief.json` に書く。早送りにしたくない所は、`highlights` にファイルと時刻で書く。
    内容を示し、同意を得たら `resolve-skill approve -w <作業フォルダー> brief --quote "<発言>"`
 4. **構成案**：`resolve-skill suggest -w <作業フォルダー>` で `edit.json` の下書きを作る。
    下書きは声と動きだけで選んだものなので、画像を見て必ず手直しする。形式は [references/edit-plan.md](references/edit-plan.md) にある。

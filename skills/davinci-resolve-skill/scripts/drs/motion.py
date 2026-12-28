@@ -14,6 +14,9 @@ from pathlib import Path
 import numpy as np
 
 MEASURE_WIDTH = 960
+ANCHOR = 3  # 何コマごとに、離れたコマと直接照らし合わせるか
+REACH = (1, 2, 3, 4, 6, 8)  # 照らし合わせる相手 (ANCHOR 何個分の前か)
+TRUST = 5  # 隣のコマの動きに対する、直接の照合の重み。実際の登山の動画で、照合に使わないコマの組とのずれが小さくなる値を選んだ
 CUT = 0.2  # 1 コマでこれより大きく動いたら、撮影の切れ目か測り間違いとみなす
 
 
@@ -89,14 +92,108 @@ def gray_frames(path, first, count, fps, width, height):
         raise RuntimeError(f"{path} を読めません")
 
 
+def _shift(m, centre, width):
+    """画像の変換を、(右へのずれ, 下へのずれ, 回転) に直す。"""
+    move = (m[:, :2] @ centre + m[:, 2] - centre) / width
+    return np.array([move[0], move[1], np.arctan2(m[1, 0], m[0, 0])])
+
+
+def _marks(sift, frame):
+    """画像の特徴の (位置, 長さを 1 にそろえた値)。"""
+    points, values = sift.detectAndCompute(frame, None)
+    if values is None:
+        return None, None
+    return np.float32([p.pt for p in points]), values / np.maximum(np.linalg.norm(values, axis=1, keepdims=True), 1e-6)
+
+
+def _direct(a, b, centre, width):
+    """離れた 2 コマの動きを、特徴の照合で直接測る。共通の景色が少なければ None。"""
+    import cv2
+
+    (ka, da), (kb, db) = a, b
+    if da is None or db is None or min(len(da), len(db)) < 25:
+        return None
+    # 長さをそろえた特徴の内積が大きいほど近い。2 番目に近い相手とはっきり差があるものだけを使う
+    alike = da @ db.T
+    best = alike.argmax(1)
+    rows = np.arange(len(da))
+    first = alike[rows, best]
+    alike[rows, best] = -1
+    clear = 1 - first < 0.49 * (1 - alike.max(1))
+    if clear.sum() < 25:
+        return None
+    old, new = ka[clear], kb[best[clear]]
+    m, inlier = cv2.estimateAffinePartial2D(old, new, method=cv2.RANSAC, ransacReprojThreshold=3)
+    if m is None or inlier.sum() < 20 or inlier.mean() < 0.3:
+        return None
+    return _shift(m, centre, width)
+
+
+def straighten(steps, links):
+    """隣のコマの動きを積み重ねた誤差を、離れたコマの照合で打ち消す。links は (前, 後, 動き) の並び。
+
+    隣どうしの動きは 1 コマごとの誤差が小さいが、積み重ねると 0.5 秒で 1〜3 度ずれる。早送りでは、それが揺れに見える。
+    両方に最も合う道筋を、ANCHOR コマごとの直しとして求める。遠くの物どうしを取り違えた照合は、合わない分だけ重みを下げる。
+    """
+    if not links:
+        return steps
+    path = np.vstack([np.zeros(3), np.cumsum(steps, 0)])
+    size, far = (len(path) - 1) // ANCHOR + 1, max(REACH)
+    blocks = -(-size // far)
+    i, j = np.array([a // ANCHOR for a, _, _ in links]), np.array([b // ANCHOR for _, b, _ in links])
+    gap = np.array([m for _, _, m in links]) - (path[j * ANCHOR] - path[i * ANCHOR])
+    knots, fixed = np.arange(size) * ANCHOR, path.copy()
+    for c in range(3):
+        weight, turn = np.ones(len(links)), np.zeros(size)
+        for _ in range(6):
+            # 直しは far 個より離れた点には直接つながらないので、far 個ずつの組に分けると、隣の組だけを見て解ける
+            main, side, right = np.tile(np.eye(far) * 1e-9, (blocks, 1, 1)), np.zeros((blocks, far, far)), np.zeros((blocks, far))
+
+            def add(a, b, w, main=main, side=side):
+                """a と b の差にかかる重みを足す。b は a より後ろ。"""
+                np.add.at(main, (a // far, a % far, a % far), w)
+                np.add.at(main, (b // far, b % far, b % far), w)
+                same = a // far == b // far
+                np.add.at(main, (a[same] // far, a[same] % far, b[same] % far), -w[same])
+                np.add.at(main, (a[same] // far, b[same] % far, a[same] % far), -w[same])
+                np.add.at(side, (a[~same] // far, a[~same] % far, b[~same] % far), -w[~same])
+
+            add(np.arange(size - 1), np.arange(1, size), np.full(size - 1, 1 / ANCHOR))
+            add(i, j, TRUST * weight)
+            main[0, 0, 0] += 1  # 始まりを動かさない
+            np.add.at(right, (j // far, j % far), TRUST * weight * gap[:, c])
+            np.add.at(right, (i // far, i % far), -TRUST * weight * gap[:, c])
+            for k in range(1, blocks):
+                carry = np.linalg.solve(main[k - 1], np.column_stack([side[k - 1], right[k - 1]]))
+                main[k] -= side[k - 1].T @ carry[:, :far]
+                right[k] -= side[k - 1].T @ carry[:, far]
+            out = np.zeros((blocks, far))
+            for k in range(blocks - 1, -1, -1):
+                out[k] = np.linalg.solve(main[k], right[k] - (side[k] @ out[k + 1] if k + 1 < blocks else 0))
+            turn = out.reshape(-1)[:size]
+            left = gap[:, c] - (turn[j] - turn[i])
+            usual = 1.5 * np.median(np.abs(left)) + 1e-9
+            weight = 1 / (1 + (left / (2 * usual)) ** 2) ** 2
+        fixed[:, c] += np.interp(np.arange(len(path)), knots, turn)
+    return np.diff(fixed, axis=0)
+
+
 def measure(path, first, count, fps, aspect):
-    """隣のコマとの動き。人や木の葉に引きずられないよう、多くの点に共通する動きだけを採る。"""
+    """コマごとの動き。人や木の葉に引きずられないよう、多くの点に共通する動きだけを採る。"""
     import cv2
 
     cv2.setNumThreads(1)  # 場面ごとに別のプロセスで並べて動かすので、1 つの中では並べない
     width, height = MEASURE_WIDTH, round(MEASURE_WIDTH / aspect / 2) * 2
     centre, steps, before = np.array([width / 2, height / 2]), [], None
-    for frame in gray_frames(path, first, count, fps, width, height):
+    sift, seen, links = cv2.SIFT_create(1200), {}, []
+    for at, frame in enumerate(gray_frames(path, first, count, fps, width, height)):
+        if at % ANCHOR == 0:
+            now = at // ANCHOR
+            seen[now] = _marks(sift, frame)
+            for back in REACH:
+                if now - back in seen and (found := _direct(seen[now - back], seen[now], centre, width)) is not None:
+                    links.append(((now - back) * ANCHOR, at, found))
+            seen.pop(now - max(REACH), None)
         if before is not None:
             step = (0.0, 0.0, 0.0)
             points = cv2.goodFeaturesToTrack(before, 400, 0.01, 12)
@@ -106,13 +203,12 @@ def measure(path, first, count, fps, aspect):
                 if found.sum() >= 20:
                     m, inlier = cv2.estimateAffinePartial2D(points[found], moved[found], method=cv2.RANSAC, ransacReprojThreshold=2)
                     if m is not None and inlier.mean() > 0.2:
-                        shift = (m[:, :2] @ centre + m[:, 2] - centre) / width
-                        angle = float(np.arctan2(m[1, 0], m[0, 0]))
-                        if np.hypot(*shift) < CUT and abs(angle) < CUT:
-                            step = (float(shift[0]), float(shift[1]), angle)
+                        found = _shift(m, centre, width)
+                        if np.hypot(*found[:2]) < CUT and abs(found[2]) < CUT:
+                            step = tuple(map(float, found))
             steps.append(step)
         before = frame
-    return np.array(steps, np.float64).reshape(-1, 3)
+    return straighten(np.array(steps, np.float64).reshape(-1, 3), links)
 
 
 def matrix(fix, zoom, width, height, unit):
@@ -221,10 +317,20 @@ def render(job):
     return {"frames": len(indexes)}
 
 
+def measure_scene(job):
+    return measure(job["video"], job["from"], job["to"] - job["from"], job["fps"], job["aspect"])
+
+
+def save_steps(job):
+    """測るのは時間がかかるので、補正の強さを変えても使い回せるように、動きだけを残す。"""
+    np.savez(job["out"], steps=measure_scene(job))
+    return {}
+
+
 def fix_scene(job):
-    """場面の前後も含めて動きを測り、場面の分の補正を取り出す。"""
+    """場面の前後も含めた動きから、場面の分の補正を取り出す。"""
     lead, count = job["first"] - job["from"], job["end"] - job["first"]
-    steps = measure(job["video"], job["from"], job["to"] - job["from"], job["fps"], job["aspect"])
+    steps = np.load(job["steps"])["steps"] if job.get("steps") else measure_scene(job)
     if len(steps) < 2:
         np.savez(job["out"], fix=np.zeros((max(1, count), 3)), zoom=1.0, steps=np.zeros((max(0, count - 1), 3)))
         return {"shake": 0.0, "zoom": 1.0, "before": 0.0, "after": 0.0}
@@ -246,7 +352,7 @@ def fix_scene(job):
 def main():
     command, job = sys.argv[1], json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
     try:
-        result = {"fix": fix_scene, "render": render}[command](job)
+        result = {"measure": save_steps, "fix": fix_scene, "render": render}[command](job)
     except RuntimeError as e:
         raise SystemExit(str(e)) from None
     Path(job["result"]).write_text(json.dumps(result), encoding="utf-8")

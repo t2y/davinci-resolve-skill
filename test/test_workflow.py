@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, blur, build, cli, dsp, environment, music, session, video
+from drs import analyze, blur, build, cli, dsp, editplan, environment, music, session, video
 from drs.media import probe
 from drs.project import PIPELINE, Project
 from drs.util import SkillError, file_sha256, private_dir, write_json
@@ -617,6 +617,64 @@ class WorkflowTest(TempCase):
 
         with mock.patch.object(project.shutil, "disk_usage", lambda p: mock.Mock(free=1000)), self.assertRaisesRegex(SkillError, "足りません"):
             project.need_space(self.tmp, 5000)
+
+    def set_highlights(self, *items):
+        path = self.project.folder / "brief.json"
+        write_json(path, json.loads(path.read_text()) | {"highlights": list(items)})
+
+    def test_早送りにしない区間を_ファイル名と名前で指定できる(self):
+        for name in ("A_20260101_100000.mp4", "a_20260101_100000", "s01"):
+            with self.subTest(name):
+                self.set_highlights({"file": name, "from": "0:07", "to": "0:09", "name": "山頂"})
+                self.approve("brief")
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(cli.main(["suggest", "-w", str(self.project.folder), "--overwrite", "--set", "condense.min_scene=1"]), 0)
+                    self.assertEqual(cli.main(["suggest", "-w", str(self.project.folder), "--overwrite", "--set", "condense.min_scene=1", "--skip", f"{name}=0-2"]), 0)
+                scenes = self.project.plan()["scenes"]
+                named = [s for s in scenes if "山頂" in s["reason"]]
+                self.assertEqual({s["kind"] for s in named}, {"normal"})
+                self.assertTrue(min(s["start"] for s in named) <= 7 and max(s["end"] for s in named) >= 9)
+
+    def test_早送りにしない区間を_手直しで外すと知らせる(self):
+        self.set_highlights({"file": "s01", "from": 1, "to": 4, "name": "展望台"})
+        self.assertEqual(len(self.project.plan()["scenes"]), 2)
+        self.set_highlights({"file": "s01", "from": 3, "to": 7, "name": "展望台"})
+        with self.assertRaisesRegex(SkillError, "展望台 の 0:00:05 から 0:00:07"):
+            self.project.plan()
+        scene = lambda i, a, b, kind="normal": {"id": i, "source": "s01", "start": a, "end": b, "kind": kind}
+        plan = lambda *scenes: write_json(self.project.folder / "edit.json", {"params": {"condense": {"target_seconds": 8}}, "scenes": list(scenes)})
+        plan(scene(1, 0, 4), scene(2, 6, 9))
+        with self.assertRaisesRegex(SkillError, "0:00:04 から 0:00:06"):
+            self.project.plan()
+        plan(scene(1, 5, 9), scene(2, 2, 5))
+        self.assertEqual(len(self.project.plan()["scenes"]), 2)
+
+    def test_早送りにしない区間を変えると_要望書から確かめ直す(self):
+        self.approve("brief", "plan")
+        self.set_highlights({"file": "s01", "from": 1, "to": 4})
+        self.assertEqual([self.project.approved(s) for s in ("brief", "plan")], [False, False])
+
+    def test_早送りにしない区間の書き誤りを知らせる(self):
+        for item, message in (({"file": "B.mp4", "from": 1, "to": 2}, "B.mp4 という素材はありません.*A_2026"), ({"file": "s01", "from": 1}, "file、from、to"),
+                              ({"file": "s01", "from": 5, "to": 2}, "合いません"), ({"file": "s01", "from": 1, "to": 99}, "合いません"),
+                              ({"file": "s01", "from": 1, "to": 2, "speed": 3}, "name だけ"), ("山頂", "file、from、to")):
+            with self.subTest(item=item), self.assertRaisesRegex(SkillError, message):
+                self.set_highlights(item)
+                self.project.plan()
+        brief = json.loads((self.project.folder / "brief.json").read_text())
+        write_json(self.project.folder / "brief.json", brief | {"highlights": "山頂"})
+        with self.assertRaisesRegex(SkillError, "highlights は"):
+            self.project.plan()
+        # この項目が無かったころの要望書も使える
+        del brief["highlights"]
+        write_json(self.project.folder / "brief.json", brief)
+        self.assertEqual(len(self.project.plan()["scenes"]), 2)
+
+    def test_同じ名前の素材が2本あれば_番号で指定してもらう(self):
+        sources = [{"id": "s01", "path": "/a/x.mp4", "duration": 9}, {"id": "s02", "path": "/b/X.mp4", "duration": 9}, {"id": "s03", "path": "/b/y.mp4", "duration": 9}]
+        with self.assertRaisesRegex(SkillError, "2 本以上.*s01.*s02"):
+            editplan.find_source(sources, "x.mp4")
+        self.assertEqual([editplan.find_source(sources, n)["id"] for n in ("s02", "y")], ["s02", "s03"])
 
     def test_残す時間と除く時間をパラメーターで指定できる(self):
         got = cli._suggest(self.project, {"condense": {"target_seconds": 8, "min_scene": 1, "keep": [[2, 4]], "skip": [[9, 12]]}}, {})

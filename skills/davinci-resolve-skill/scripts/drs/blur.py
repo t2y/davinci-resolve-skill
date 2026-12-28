@@ -173,7 +173,8 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
         for p in f["people"] if f else []:
             if p["reasons"]:
                 at = min(s["out"] - 1, max(0, round(p["at"] / step - lead)))
-                doubts.append({"seconds": (s["at"] + at) / fps, "scene": s["id"], "size": p["box"][3], "reasons": p["reasons"]})
+                doubts.append({"seconds": (s["at"] + at) / fps, "scene": s["id"], "size": p["box"][3], "reasons": p["reasons"],
+                               "ignored": p.get("ignored", False)})
     # 場所を指定した所は、始まりと終わりではみ出しやすい
     added = []
     for s in scenes:
@@ -182,9 +183,9 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
             for t in (a["from"], (a["from"] + a["to"]) / 2, a["to"]):
                 at = round((Fraction(t).limit_denominator(100000) * rate - s["first"]) / step)
                 added.append(((s["at"] + min(s["out"] - 1, max(0, at))) / fps, " +"))
-    # 大きく写る人ほど、見落としたときに誰か分かりやすい
+    # 大きく写る人ほど、見落としたときに誰か分かりやすい。人か分からずに除いた所は、残りの枠に入れる
     kept = []
-    for d in sorted(doubts, key=lambda d: -d["size"]):
+    for d in sorted(doubts, key=lambda d: (d["ignored"], -d["size"])):
         if len(kept) < REVIEW_DOUBTS and all(abs(d["seconds"] - k["seconds"]) >= 1 for k in kept):
             kept.append(d)
     total = sum(s["out"] for s in scenes) / fps

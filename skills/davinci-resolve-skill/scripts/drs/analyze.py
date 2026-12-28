@@ -58,7 +58,8 @@ def worker(script: str, command: str, payload: dict, timeout: float, python: Pat
     with tempfile.TemporaryDirectory(prefix="drs-") as tmp:
         job, result = Path(tmp) / "job.json", Path(tmp) / "result.json"
         write_json(job, {**payload, "result": str(result)})
-        run([python or require_python(), Path(__file__).with_name(script), command, job], timeout=timeout, nice=True)
+        # 場面ごとに並べて動かすので、行列計算がそれぞれ全部の CPU を使って取り合わないようにする
+        run(["env", "OPENBLAS_NUM_THREADS=1", python or require_python(), Path(__file__).with_name(script), command, job], timeout=timeout, nice=True)
         return json.loads(result.read_text(encoding="utf-8"))
 
 
