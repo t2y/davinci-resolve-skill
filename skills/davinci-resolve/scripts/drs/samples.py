@@ -11,7 +11,7 @@ from .ops import REGISTRY
 from .params import refused, resolve_params
 from .project import RECORDS, Project, need_space
 from .scenes import RESOLVE_NOTE, prepare, report, scene_card, widened
-from .sound import check_music, master, scene_tracks
+from .sound import check_music, isolate, master, scene_tracks, take
 from .util import SkillError, digest, hms, info, private_dir, read_json, run
 from .verify import verify
 from .video import Effects, measure_fix, motion_file, render_scene, step_of
@@ -84,7 +84,9 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
     size = len(places) * (2 + len(variants or [])) * max(1, len(speeds or [])) * length * 45e6 / 8
     need_space(folder, size)
     need_space(project.cache, size)
-    # 指定の誤りで、前の見本を失わせない
+    tried = [{**scenes[sid], "params": resolve_params(REGISTRY, scenes[sid]["params"], v)} for sid, _ in places for v in variants or []]
+    isolate(project, [*scenes.values(), *tried], signals)
+    # 指定の誤りや、利用者の Resolve が起動中のときに、前の見本を失わせない
     previous = project.cache / RECORDS["sample"]
     if previous.is_file():
         old = read_json(previous)["samples"]
@@ -134,6 +136,8 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
     frames = sample_frames(scene, t, speed, length)
     first = frame_at(t, source["fps"])
     clip = {**scene, "speed": speed, "start": t, "out": frames, "first": first}
+    if not fast:
+        clip["take"] = take(scene)
     clip["end_frame"] = first + max(1, round(frames * step_of(clip)))
     now = scene["params"]
     before = {**now, "stabilize": {**now["stabilize"], "method": "off"}, "blur": {**now["blur"], "target": "off", "add": []},

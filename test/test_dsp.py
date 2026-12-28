@@ -39,10 +39,10 @@ class DspTest(TempCase):
                  bank=np.random.default_rng(2).normal(0, 0.01, (3, dsp.RATE * 2)).astype(np.float32))
         return path, stereo
 
-    def render(self, path, kind="normal", **params):
+    def render(self, path, kind="normal", extra=None, **params):
         p = resolve_params(REGISTRY, {"audio": {"ambience_db": -90, **params}})["audio"]
         out, events = dsp.render({"source": str(path), "voice": str(self.tmp / "v.npz"), "kind": kind, "start": 0.0,
-                                  "seconds": float(self.seconds), "samples": self.seconds * dsp.RATE, "params": p})
+                                  "seconds": float(self.seconds), "samples": self.seconds * dsp.RATE, "params": p, **(extra or {})})
         return (lambda a, b, c=0: level(out[int(a * dsp.RATE):int(b * dsp.RATE), c])), events, out
 
     def test_録音の形を見分ける(self):
@@ -66,6 +66,25 @@ class DspTest(TempCase):
         open_, _, _ = self.render(path, gate_db=0, level_voices=False)
         shut, _, _ = self.render(path, gate_db=20, level_voices=False)
         self.assertAlmostEqual(open_(19, 21) - shut(19, 21), 20, delta=1)
+
+    def isolated(self, stereo, **params):
+        """左の声だけが 6 dB 下がり、雑音が消えた結果を使う。"""
+        t = np.arange(len(stereo)) / dsp.RATE
+        done = stereo * [0.5, 1] * ((t < 17) | (t > 23))[:, None]
+        dsp.write_wav(self.tmp / "clean.wav", np.pad(done, ((dsp.RATE, 0), (0, 0))))
+        return self.render(self.tmp / "in.wav", extra={"isolated": str(self.tmp / "clean.wav"), "offset": dsp.RATE}, **params)
+
+    def test_声の分離で片方の声だけが小さくなっても_同じ大きさにそろう(self):
+        at, _, _ = self.isolated(self.make()[1])
+        self.assertLess(abs(at(3, 7) - at(11, 15)), 2)
+        self.assertLess(at(19, 21), -70)
+
+    def test_残すと指定した時間には_分離する前の音が残る(self):
+        _, stereo = self.make()
+        at, _, _ = self.isolated(stereo, gate_db=0, level_voices=False, restore=[[18, 22]])
+        kept, _, _ = self.render(self.tmp / "in.wav", gate_db=0, level_voices=False)
+        self.assertAlmostEqual(at(19, 21), kept(19, 21), delta=0.5)
+        self.assertAlmostEqual(at(3, 7), kept(3, 7) - 6, delta=0.5)
 
     def test_声の区間は切れない(self):
         path, stereo = self.make()

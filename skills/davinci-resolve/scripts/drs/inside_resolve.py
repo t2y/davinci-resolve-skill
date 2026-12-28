@@ -38,9 +38,8 @@ def new_project(manager, job):
     return project
 
 
-def build(resolve, manager, job):
-    project = new_project(manager, job)
-    pool, clips = project.GetMediaPool(), {}
+def importer(pool):
+    clips = {}
 
     def clip(path):
         if path not in clips:
@@ -49,8 +48,62 @@ def build(resolve, manager, job):
             clips[path] = ensure(found, f"取り込めません: {path}")[0]
         return clips[path]
 
-    timeline = ensure(pool.CreateEmptyTimeline("main"), "タイムラインを作れません")
+    return clip
+
+
+def new_timeline(project):
+    timeline = ensure(project.GetMediaPool().CreateEmptyTimeline("main"), "タイムラインを作れません")
     ensure(project.SetCurrentTimeline(timeline), "タイムラインを選べません")
+    return timeline
+
+
+def render(project, job):
+    preset = job["preset"]
+    ensure(preset in project.GetQuickExportRenderPresets(), f"書き出しの設定 {preset} がありません")
+    status = project.RenderWithQuickExport(preset, {"TargetDir": job["target_dir"], "CustomName": job["name"]}) or {}
+    moved, progress = time.monotonic(), -1
+    while status.get("JobStatus") == "Rendering":
+        time.sleep(0.5)
+        status = project.GetRenderWithQuickExportStatus() or {}
+        now = status.get("CompletionPercentage", progress)
+        if now != progress:
+            moved, progress = time.monotonic(), now
+        if time.monotonic() - moved > 180:
+            project.StopRendering()
+            raise RuntimeError(f"書き出しが {progress}% から進みません")
+    ensure(status.get("JobStatus") == "Render Complete", f"書き出しに失敗しました: {status}")
+    return status.get("JobStatus")
+
+
+def isolate(manager, job):
+    project = new_project(manager, job)
+    pool = project.GetMediaPool()
+    clip, timeline = importer(pool), new_timeline(project)
+    base, total = timeline.GetStartFrame(), sum(p["frames"] for p in job["parts"])
+    # 音声だけのタイムラインでは、完了と返るのに、ファイルができない
+    ensure(pool.AppendToTimeline([{"mediaPoolItem": clip(job["blank"]), "startFrame": 0, "endFrame": total, "mediaType": 1, "trackIndex": 1,
+                                   "recordFrame": base}]), "黒い映像を並べられません")
+    at = 0
+    for i, part in enumerate(job["parts"], 1):
+        placed = pool.AppendToTimeline([{"mediaPoolItem": clip(job["sound"]), "startFrame": at, "endFrame": at + part["frames"], "mediaType": 2,
+                                         "trackIndex": 1, "recordFrame": base + at}]) or []
+        ensure(len(placed) == 1, f"{i} 番目の音声を並べられません")
+        got = (placed[0].GetStart() - base, placed[0].GetDuration())
+        ensure(got == (at, part["frames"]), f"{i} 番目の音声の位置が違います: {got} / {(at, part['frames'])}")
+        want = {"isEnabled": True, "amount": part["amount"]}
+        placed[0].SetVoiceIsolationState(want)
+        state = placed[0].GetVoiceIsolationState()
+        ensure(state == want, f"{i} 番目の音声に、声の分離を設定できません: {state}")
+        at += part["frames"]
+    ensure(timeline.GetEndFrame() - base == total, "音声を並べた長さが違います")
+    ensure(manager.SaveProject(), "プロジェクトを保存できません")
+    return {"frames": total, "status": render(project, job)}
+
+
+def build(resolve, manager, job):
+    project = new_project(manager, job)
+    pool = project.GetMediaPool()
+    clip, timeline = importer(pool), new_timeline(project)
     base, at = timeline.GetStartFrame(), 0
     for scene in job["scenes"]:
         parts = [{"mediaPoolItem": clip(scene["video"]), "startFrame": scene["first"], "endFrame": scene["end"],
@@ -78,23 +131,10 @@ def build(resolve, manager, job):
             faded += bool(done)
     ensure(timeline.GetEndFrame() - base == at, "つなぎを加えると、全体の長さが変わりました")
     ensure(manager.SaveProject(), "プロジェクトを保存できません")
-    preset = job["preset"]
-    ensure(preset in project.GetQuickExportRenderPresets(), f"書き出しの設定 {preset} がありません")
-    status = project.RenderWithQuickExport(preset, {"TargetDir": job["target_dir"], "CustomName": job["name"]}) or {}
-    moved, progress = time.monotonic(), -1
-    while status.get("JobStatus") == "Rendering":
-        time.sleep(0.5)
-        status = project.GetRenderWithQuickExportStatus() or {}
-        now = status.get("CompletionPercentage", progress)
-        if now != progress:
-            moved, progress = time.monotonic(), now
-        if time.monotonic() - moved > 180:
-            project.StopRendering()
-            raise RuntimeError(f"書き出しが {progress}% から進みません")
-    ensure(status.get("JobStatus") == "Render Complete", f"書き出しに失敗しました: {status}")
+    status = render(project, job)
     if job.get("drp"):
         ensure(manager.ExportProject(job["project"], job["drp"]), "プロジェクトを書き出せません")
-    return {"frames": at, "dissolves": faded, "status": status.get("JobStatus")}
+    return {"frames": at, "dissolves": faded, "status": status}
 
 
 def main():
@@ -107,6 +147,7 @@ def main():
             "projects": lambda: manager.GetProjectListInCurrentFolder(),
             "quit": lambda: resolve.Quit(),
             "build": lambda: build(resolve, manager, job),
+            "isolate": lambda: isolate(manager, job),
         }
         out = {"value": actions[job["action"]]()}
         text = json.dumps(out, ensure_ascii=False)

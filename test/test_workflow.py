@@ -41,7 +41,7 @@ class WorkflowTest(TempCase):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
-        self.breakage = None
+        self.breakage, self.isolated = None, []
         self.project = Project(self.tmp / "work")
         self.project.create([self.tmp / "src"], "default")
         self.fake_analysis()
@@ -80,6 +80,8 @@ class WorkflowTest(TempCase):
             {"id": 1, "source": "s01", "start": 0, "end": 5, "kind": "normal"}, {"id": 2, "source": "s01", "start": 5, "end": 11, "kind": "fast"}]})
 
     def fake_resolve(self, action, payload=None, timeout=0):
+        if action == "isolate":
+            return self.fake_isolate(payload)
         self.assertEqual(action, "build")
         self.job, parts = payload, []
         for i, s in enumerate(payload["scenes"]):
@@ -97,6 +99,87 @@ class WorkflowTest(TempCase):
         if payload["drp"]:
             Path(payload["drp"]).write_text("drp")
         return {}
+
+    def fake_isolate(self, payload):
+        """どの強さで処理したかを、音の大きさで見分けられるようにする。"""
+        self.isolated.append([p["amount"] for p in payload["parts"]])
+        self.given = dsp.read_wav(payload["sound"])
+        out, at = self.given.copy(), 0
+        for p in payload["parts"]:
+            out[at:at + p["frames"] * 1600] *= 1 - p["amount"] / 200
+            at += p["frames"] * 1600
+        out = out[:-1600] if self.breakage == "short" else out * 0 if self.breakage == "silent" else out
+        dsp.write_wav(self.tmp / "isolated.wav", out)
+        ffmpeg("-i", payload["blank"], "-i", self.tmp / "isolated.wav", "-map", "0:v", "-map", "1:a", "-c", "copy", Path(payload["target_dir"]) / "isolated.mov")
+        return {}
+
+    def set_talk(self, *scenes, **audio):
+        """場面は、始まり、終わり、種類、その場面だけの音の設定で表す。"""
+        write_json(self.project.folder / "edit.json", {
+            "title": "試し", "params": {"condense": {"target_seconds": 10}, "audio": {"voice_isolation": 50, "level_voices": False, "ambience_db": -90, **audio}},
+            "scenes": [{"id": i, "source": "s01", "start": a, "end": b, "kind": kind, "params": {"audio": own}} for i, (a, b, kind, own) in enumerate(scenes, 1)]})
+        self.approve("brief", "plan")
+
+    def test_会話の場面だけを_1回の起動でまとめて分離し_結果を使い回す(self):
+        rest = [(7, 8, "normal", {"normal": "original"}), (8, 9, "normal", {"voice_isolation": 0}), (9, 12, "fast", {})]
+        self.set_talk((0, 3, "normal", {}), (3, 6, "normal", {}), *rest)
+        preview.preview(self.project)
+        self.assertEqual(self.isolated, [[50, 50]])
+        preview.preview(self.project)
+        self.assertEqual(len(self.isolated), 1)
+        self.set_talk((0, 3, "normal", {}), (3, 5.5, "normal", {}), *rest)
+        preview.preview(self.project)
+        self.assertEqual(self.isolated[1:], [[50]])
+        self.assertFalse((self.project.cache / "isolate").exists(), "会話の入った途中のファイルを残さない")
+
+    def test_分離の強さを変えた見本を_1回の起動で比べられる(self):
+        self.set_talk((0, 5, "normal", {}), (5, 11, "fast", {}))
+        preview.preview(self.project)
+        self.approve("preview")
+        made = samples.sample(self.project, [(1, 1)], [{"audio": {"voice_isolation": 100}}, {"audio": {"voice_isolation": 0}}], length=3)["samples"]
+        self.assertEqual(self.isolated, [[50], [100]])
+        loud = {m["case"]: music.loudness(m["file"]) for m in made}
+        self.assertAlmostEqual(loud["variant1"] - loud["after"], 20 * np.log10(0.5 / 0.75), delta=0.5)
+        self.assertAlmostEqual(loud["variant2"] - loud["after"], 20 * np.log10(1 / 0.75), delta=0.5)
+        with mock.patch.object(session, "other_resolve", lambda: [1]), self.assertRaisesRegex(SkillError, "起動中"):
+            samples.sample(self.project, [(1, 1)], [{"audio": {"voice_isolation": 30}}], length=3)
+        self.assertTrue(all(Path(m["file"]).is_file() for m in made), "作り直せないときに、前の見本を消さない")
+
+    def test_曲は_声の分離に渡さない(self):
+        folder = self.tmp / "bgm"
+        folder.mkdir()
+        ffmpeg("-f", "lavfi", "-i", "sine=f=3000:d=20", folder / "a.wav")
+        self.set_talk((0, 5, "normal", {}), (5, 11, "fast", {}), fast="music", music=str(folder), music_under_db=-20)
+        preview.preview(self.project)
+
+        def song(raw):
+            part = raw[48000:96000, 0]
+            return 20 * np.log10(2 * abs(np.mean(part * np.exp(-2j * np.pi * 3000 * np.arange(48000) / 48000))) + 1e-9)
+
+        self.assertLess(song(self.given), -80)
+        self.assertGreater(song(dsp.read_audio(self.project.folder / "preview.mp4", 48000, 2)), -50)
+
+    def test_声の分離の結果がおかしければ_使わずに止まる(self):
+        for breakage, why in (("short", "長さが変わりました"), ("silent", "声まで消えました")):
+            with self.subTest(breakage):
+                self.breakage = breakage
+                self.set_talk((0, 5, "normal", {}), (5, 11, "fast", {}))
+                with self.assertRaisesRegex(SkillError, why):
+                    preview.preview(self.project)
+        self.breakage = None
+        preview.preview(self.project)
+        self.assertEqual(len(self.isolated), 3)
+
+    def test_利用者のResolveが起動中なら_下見の時点で進め方を案内する(self):
+        self.set_talk((0, 5, "normal", {}), (5, 11, "fast", {}))
+        with mock.patch.object(session, "other_resolve", lambda: [1]), self.assertRaisesRegex(SkillError, "起動中.*voice_isolation を 0"):
+            preview.preview(self.project)
+        self.assertEqual(self.isolated, [])
+
+    def test_単独のaudioでも_声を分離できる(self):
+        with mock.patch.object(analyze, "_voice", self.fake_voice):
+            self.assertEqual(self.single("audio", "--set", "voice_isolation=50"), 0)
+        self.assertEqual(self.isolated, [[50]])
 
     def approve(self, *stages):
         for s in stages:

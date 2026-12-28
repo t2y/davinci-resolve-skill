@@ -94,7 +94,7 @@
       "id": "resolve",
       "type": "external",
       "label": "DaVinci Resolve",
-      "sublabel": "画面なしで場面をつなぐ",
+      "sublabel": "声の分離と、場面の書き出し",
       "tag": "inside_resolve.py"
     },
     {
@@ -221,7 +221,7 @@
       "id": "launch",
       "from": "stages",
       "to": "session",
-      "label": "本番だけ",
+      "label": "声の分離と書き出し",
       "variant": "emphasis"
     },
     {
@@ -245,7 +245,7 @@
       "title": "安全のための作り",
       "items": [
         "元の動画は読むだけで、書き出しの前後で変わっていないことを確かめる",
-        "Resolve は設定、プロジェクト、ホームを分けて起動し、書き出しが終わると終了する",
+        "Resolve は設定、プロジェクト、ホームを分けて起動し、使い終えると終了する",
         "利用者の Resolve が起動中なら、何もせずに止まる"
       ]
     },

@@ -95,6 +95,7 @@ class Operation:
     summary: str
     stage: str
     params: dict = field(default_factory=dict)
+    removed: dict = field(default_factory=dict)  # 前の版の構成案を使う人に、代わりを伝える
     preview: str = ""
     sample: str = ""
 
@@ -151,6 +152,8 @@ def resolve_params(registry: dict, *layers: dict) -> dict:
                 raise SkillError(f"{op_name} の指定は、名前と値の組にしてください")
             spec = registry[op_name].params
             for name, value in values.items():
+                if name in registry[op_name].removed:
+                    raise SkillError(f"{op_name}.{name} は無くなりました。{registry[op_name].removed[name]}")
                 if name not in spec:
                     raise SkillError(f"{op_name} に {name} はありません。使えるもの: {', '.join(spec)}")
                 result[op_name][name] = spec[name].check(f"{op_name}.{name}", value)

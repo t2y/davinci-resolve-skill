@@ -1,5 +1,10 @@
 # 変更履歴
 
+## 未公開
+
+- `audio.voice_isolation`：声に重なる息、足音、風を、Resolve の声の分離で減らす。`hiking` では 50 にし、下見と見本でも Resolve を起動する
+- `audio.denoise` を削除した。ほとんど効果が無かったためで、代わりに `audio.voice_isolation` を使う
+
 ## 0.1.0
 
 - 隔離した DaVinci Resolve Studio の起動、終了、書き出しの検証

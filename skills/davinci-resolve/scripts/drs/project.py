@@ -127,10 +127,12 @@ class Project:
             raise SkillError(f"今の構成案の{STAGES[stage]}がまだありません。`resolve-skill {command}` を実行してください")
         return found
 
+    def cache_path(self, group: str, key, suffix: str) -> Path:
+        return private_dir(self.cache / group) / f"{digest([__version__, PIPELINE, group, key])[:24]}{suffix}"
+
     def cached(self, group: str, key, suffix: str, make) -> Path:
         """途中で止まった結果を、完成したものと間違えないようにする。"""
-        folder = private_dir(self.cache / group)
-        path = folder / f"{digest([__version__, PIPELINE, group, key])[:24]}{suffix}"
+        path = self.cache_path(group, key, suffix)
         # 同じ範囲を 2 度使う構成案では、並べて進める仕事のキーが重なる
         with _guard:
             lock = _locks.setdefault(str(path), threading.Lock())

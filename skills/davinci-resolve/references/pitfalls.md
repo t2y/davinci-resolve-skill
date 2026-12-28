@@ -16,6 +16,8 @@ Linux の 21.2.2 で確かめた。
 | `CreateTimelineFromClips()` に複数の区間を渡しても、1 つしか並ばない | 空のタイムラインに `AppendToTimeline()` で並べる | 3 区間を渡し、長さを見る |
 | `Stabilize()` に、拡大率や強さの引数が無い | 自前の補正（`stabilize.method` の `auto`）を使う | 同じ区間を書き出し、残った回転を測る |
 | `AddTransition()` が、前後に余分なコマの無い場面では `None` を返す | 場面の前後を数コマ余分に書き出し、余りのある所にだけ加える | 端まで使ったクリップに加える |
+| `SetSpeed()` が `True` を返しても、クリップの長さが変わらない。素材に続きがあれば、その分を先まで使う | 早送りは中間ファイルで作る。使うなら、完成品の長さだけを並べてから速さを変える | 3 倍にして `GetDuration()` を見る |
+| 音声だけのタイムラインを `RenderWithQuickExport()` で書き出すと、`Render Complete` と返るのに、ファイルができない | 黒い映像を同じ長さだけ並べる | 音声だけを並べて書き出し、フォルダーを見る |
 | `AddRenderJob()` が応答しなくなる | `RenderWithQuickExport()` を使う | 制限時間を付けて呼ぶ |
 | `RenderWithQuickExport()` が、同じ名前のファイルを黙って置き換える | 作業用のフォルダーに書き出し、検証してから移す | 同じ名前で 2 回書き出す |
 | プロセス名が `GUI Thread` になり、`pgrep -x resolve` で見つからない | 実行ファイルのパスで探す | 起動して `ps -eo comm,args` を見る |
@@ -29,7 +31,7 @@ Linux の 21.2.2 で確かめた。
 
 ## 版が変わったとき
 
-1. `CHANGELOG.md` で、使っている API（`AppendToTimeline`、`AddTransition`、`Stabilize`、`RenderWithQuickExport`、`ExportProject`）の変更を読む。
+1. `CHANGELOG.md` で、使っている API（`AppendToTimeline`、`AddTransition`、`Stabilize`、`SetVoiceIsolationState`、`RenderWithQuickExport`、`ExportProject`）の変更を読む。
 2. Resolve を終了し、リポジトリの `mise run e2e` を実行する。
 3. 上の表を調べ直し、変わったものを直す。
 4. `scripts/drs/__init__.py` の `VERIFIED_RESOLVE` を更新する。
