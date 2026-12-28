@@ -42,6 +42,7 @@ resolve-skill suggest -w work --keep s01=0:10:00-0:12:30 --skip s02=0:00:00-0:05
 3. `edit.json` の `params`
 4. 場面の `params`
 
+`condense` と `audio.target_lufs` は全体に対する設定なので、場面の `params` には書けない。
 目標の長さは、`edit.json` に書かなければ、要望書の `target_seconds` になる。
 単独のコマンドでは、プロファイルの次に `--set` が優先される。
 プロファイルには、同梱の名前か、自分で書いた JSON ファイルのパスを指定できる。

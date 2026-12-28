@@ -9,14 +9,20 @@ from .util import SkillError, run
 SILENT_DB = -70
 
 
-def mean_volume(path: Path) -> float:
+def volumes(path: Path) -> tuple:
+    """(平均, 最大) の音量。"""
     err = run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"], timeout=1800).stderr
-    m = re.search(r"mean_volume: (-?[\d.]+|-inf) dB", err)
-    return float(m.group(1)) if m else float("-inf")
+    found = [re.search(rf"{name}_volume: (-?[\d.]+|-inf) dB", err) for name in ("mean", "max")]
+    return tuple(float(m.group(1)) if m else float("-inf") for m in found)
 
 
-def verify(path: Path, seconds: float | None = None, size=None, sound: bool = True, clean: bool = False) -> dict:
-    """おかしな点があれば、すべて挙げて止まる。clean は、映像と音声以外の流れを許さない。"""
+def verify(path: Path, seconds: float | None = None, size=None, sound: bool = True, clean: bool = False,
+           track: bool | None = None) -> dict:
+    """おかしな点があれば、すべて挙げて止まる。
+
+    sound は音が鳴っていること、track は音声の流れがあることを求める (省くと sound と同じ)。
+    clean は、映像と音声以外の流れを許さない。
+    """
     info = probe(path)
     problems = []
     if seconds is not None and abs(info["duration"] - seconds) > max(0.2, seconds * 0.002):
@@ -24,13 +30,13 @@ def verify(path: Path, seconds: float | None = None, size=None, sound: bool = Tr
     if size and (info["width"], info["height"]) != tuple(size):
         problems.append(f"解像度が違います: {info['width']}x{info['height']}")
     volume = None
-    if sound:
+    if sound or track:
         if not info["audio"]:
             problems.append("音声がありません")
         else:
-            volume = mean_volume(path)
-            if volume < SILENT_DB:
-                problems.append(f"音声が無音です ({volume:.0f} dB)")
+            volume, loudest = volumes(path)
+            if sound and loudest < SILENT_DB:
+                problems.append(f"音声が無音です ({loudest:.0f} dB)")
             length = run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0", path],
                          capture=True, timeout=60).stdout.strip()
             if length and length != "N/A" and abs(float(length) - info["duration"]) > 0.2:

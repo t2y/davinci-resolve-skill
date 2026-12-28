@@ -1,6 +1,7 @@
 """素材の形式を読み、続きのファイルと重複を見分ける。元のファイルは読むだけにする。"""
 
 import json
+import math
 import re
 from datetime import datetime
 from fractions import Fraction
@@ -30,7 +31,8 @@ def probe(path: Path) -> dict:
         "path": str(path.resolve()), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
         "duration": float(v.get("duration") or data["format"]["duration"]),
         "width": v["width"], "height": v["height"], "fps": v["r_frame_rate"], "avg_fps": v.get("avg_frame_rate"),
-        "codec": v["codec_name"], "pix_fmt": v.get("pix_fmt"), "transfer": v.get("color_transfer"),
+        "codec": v["codec_name"], "pix_fmt": v.get("pix_fmt"), "transfer": v.get("color_transfer"), "primaries": v.get("color_primaries"),
+        "matrix": v.get("color_space"), "full_range": v.get("color_range") == "pc" or (v.get("pix_fmt") or "").startswith("yuvj"),
         "audio": {"codec": audios[0]["codec_name"], "channels": audios[0]["channels"], "rate": int(audios[0]["sample_rate"])} if audios else None,
         "created": (v.get("tags", {}).get("creation_time") or data["format"].get("tags", {}).get("creation_time")),
         "streams": [s["codec_type"] for s in data["streams"]],
@@ -136,9 +138,18 @@ def frames(seconds: float, fps: str) -> int:
     return int(round(Fraction(seconds).limit_denominator(100000) * Fraction(fps)))
 
 
+def frame_step(speed: float, source_fps: str, output_fps: str) -> Fraction:
+    """完成品の 1 コマが、素材の何コマに当たるか。"""
+    return Fraction(speed).limit_denominator(100000) * Fraction(source_fps) / Fraction(output_fps)
+
+
+def last_frame(source: dict) -> int:
+    return math.floor(Fraction(source["duration"]).limit_denominator(100000) * Fraction(source["fps"]))
+
+
 def scene_frames(scene: dict, source_fps: str, output_fps: str) -> dict:
     """場面を、素材のコマ番号と完成品のコマ数に直す。end は含まない。"""
     out = max(1, frames((scene["end"] - scene["start"]) / scene["speed"], output_fps))
     first = frames(scene["start"], source_fps)
-    span = int(round(out * Fraction(source_fps) / Fraction(output_fps) * Fraction(scene["speed"]).limit_denominator(100000)))
+    span = round(out * frame_step(scene["speed"], source_fps, output_fps))
     return {"first": first, "end": first + max(1, span), "out": out}

@@ -6,7 +6,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from .analyze import gpu, worker
-from .media import fingerprint
+from .media import fingerprint, frame_step, last_frame, probe
 from .project import Project
 from .util import read_json, run, write_json
 
@@ -21,7 +21,7 @@ def threads() -> int:
 
 def frame_indexes(count: int, speed: float, source_fps: str, output_fps: str) -> list:
     """完成品の各コマに使う、場面の始めから数えた素材のコマの番号。"""
-    step = Fraction(speed).limit_denominator(100000) * Fraction(source_fps) / Fraction(output_fps)
+    step = frame_step(speed, source_fps, output_fps)
     # ffmpeg の round と同じく、半分は切り上げる。1 コマでも違うと、補正がずれて細かく震える
     return [int(i * step + Fraction(1, 2)) for i in range(count)]
 
@@ -32,16 +32,16 @@ def fitted(source: dict, width: int, height: int) -> tuple:
     return int(source["width"] * scale) // 2 * 2, int(source["height"] * scale) // 2 * 2
 
 
-def _reader(path, first: int, fps: str, indexes: list, step: Fraction, width: int, height: int) -> list:
+def _reader(path, first: int, fps: str, indexes: list, step: Fraction, width: int, height: int, level: str = "") -> list:
     """必要なコマだけを、指定の大きさで読む ffmpeg の引数。"""
     start = max(0.0, (first - 0.5) / float(Fraction(fps)))
     # 間引くコマを先に捨て、4K の画像を GPU から取り出す量を減らす
     pick = f"select='gte(n,round(selected_n*{step.numerator}/{step.denominator}))'" if step > 1 else "null"
     if gpu():
         head = ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
-        graph = f"{pick},scale_cuda={width}:{height}:format=p010le,hwdownload,format=p010le,setsar=1"
+        graph = f"{pick},scale_cuda={width}:{height}:format=p010le,hwdownload,format=p010le,{level}format=p010le,setsar=1"
     else:
-        head, graph = [], f"{pick},scale={width}:{height},format=p010le,setsar=1"
+        head, graph = [], f"{pick},{level}scale={width}:{height},format=p010le,setsar=1"
     return ["ffmpeg", "-v", "error", *head, "-ss", f"{start:.6f}", "-i", str(path), "-map", "0:v:0", "-an", "-dn", "-vf", graph,
             "-fps_mode", "passthrough", "-frames:v", str(len(set(indexes)))]
 
@@ -55,23 +55,29 @@ def encoder(mbps: float = INTERMEDIATE_MBPS, share: bool = False) -> list:
     return ["-pix_fmt", "yuv422p10le", "-c:v", "prores_ks", "-profile:v", "3"]
 
 
-def frame_step(scene: dict) -> Fraction:
-    """完成品の 1 コマが、素材の何コマに当たるか。"""
-    return Fraction(scene["speed"]).limit_denominator(100000) * Fraction(scene["file"]["fps"]) / Fraction(scene["fps"])
+def step_of(scene: dict) -> Fraction:
+    return frame_step(scene["speed"], scene["file"]["fps"], scene["fps"])
 
 
-def last_frame(source: dict) -> int:
-    return int(Fraction(source["duration"]).limit_denominator(100000) * Fraction(source["fps"]))
+def color_filters(source: dict) -> tuple:
+    """(範囲をそろえるフィルター, 色の印を付けるフィルター)。
+
+    生の画像で受け渡すと、色の印が落ちる。ProRes は範囲の印も残せない。
+    そこで、明るさの範囲は狭い方 (tv) にそろえ、色空間の印は元の動画のものを付け直す。
+    """
+    known = {"colorspace": source.get("matrix"), "color_primaries": source.get("primaries"), "color_trc": source.get("transfer")}
+    marks = "".join(f":{k}={v}" for k, v in known.items() if v and v not in ("unknown", "reserved"))
+    return ("scale=in_range=pc:out_range=tv," if source.get("full_range") else ""), f"setparams=range=tv{marks}"
 
 
 def handles(scene: dict, wanted: int) -> tuple:
     """つなぎの重ね合わせに使う、場面の前後の余りのコマ数 (完成品のコマ)。"""
-    step = frame_step(scene)
+    step = step_of(scene)
     return min(wanted, int(scene["first"] / step)), min(wanted, max(0, int((last_frame(scene["file"]) - scene["end"]) / step)))
 
 
 def with_handles(scene: dict, before: int, after: int) -> dict:
-    step = frame_step(scene)
+    step = step_of(scene)
     first, out = scene["first"] - round(before * step), scene["out"] + before + after
     return {**scene, "first": first, "out": out, "end": first + max(1, round(out * step))}
 
@@ -83,7 +89,7 @@ def measure_fix(project: Project, scene: dict, video) -> dict | None:
         return None
     margin = math.ceil(MARGIN * p["smooth_seconds"] * scene["speed"] * Fraction(source["fps"]))
     job = {"first": scene["first"], "end": scene["end"], "from": max(0, scene["first"] - margin), "to": min(last_frame(source), scene["end"] + margin),
-           "fps": float(Fraction(source["fps"])), "aspect": source["width"] / source["height"], "speed": scene["speed"], "step": float(frame_step(scene)),
+           "fps": float(Fraction(source["fps"])), "aspect": source["width"] / source["height"], "speed": scene["speed"], "step": float(step_of(scene)),
            "smooth_seconds": p["smooth_seconds"], "max_zoom": p["max_zoom"]}
 
     def make(out):
@@ -99,12 +105,13 @@ def warp_proxy(project: Project, scene: dict, proxy, width: int, height: int, fi
     """下見に使う軽い写しに、本番と同じ補正をかける。間引かずに、場面の全部のコマを残す。"""
     count = scene["end"] - scene["first"]
     start = max(0.0, (scene["first"] - 0.5) / float(Fraction(scene["file"]["fps"])))
+    level, marks = color_filters(probe(Path(proxy)))
     read = ["ffmpeg", "-v", "error", "-ss", f"{start:.6f}", "-i", str(proxy), "-map", "0:v:0", "-frames:v", str(count), "-fps_mode", "passthrough",
-            "-pix_fmt", "p010le", "-f", "rawvideo", "-"]
+            "-vf", f"{level}format=p010le", "-f", "rawvideo", "-"]
 
     def make(out):
         write = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "p010le", "-s", f"{width}x{height}", "-r", scene["file"]["fps"], "-i", "-",
-                 "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(out)]
+                 "-vf", f"{marks},format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(out)]
         worker("motion.py", "render", {"fix": fix["file"], "offset": offset, "indexes": list(range(count)), "width": width, "height": height, "read": read, "write": write,
                                        "threads": 2}, timeout=max(600, count))
 
@@ -118,13 +125,14 @@ def render_scene(project: Project, scene: dict, output: dict, fix: dict | None, 
     size = {"width": output["width"], "height": output["height"]}
     width, height = fitted(source, **size)
     # 余白は補正のあとで足す。先に足すと、余白まで一緒に回る
-    pad = f"pad={size['width']}:{size['height']}:-1:-1,setsar=1"
+    level, marks = color_filters(source)
+    pad = f"{marks},pad={size['width']}:{size['height']}:-1:-1,setsar=1"
     warp = fix if fix and fix["method"] == "auto" else None
     key = [fingerprint(source), scene["first"], scene["end"], scene["speed"], count, scene["fps"], size, mbps, share, gpu(),
            [Path(warp["file"]).name, offset] if warp else None]
     indexes = frame_indexes(count, scene["speed"], source["fps"], scene["fps"])
-    step = frame_step(scene)
-    read = _reader(source["path"], scene["first"], source["fps"], indexes, step, width, height)
+    step = step_of(scene)
+    read = _reader(source["path"], scene["first"], source["fps"], indexes, step, width, height, level)
     limit = max(900, count)
 
     def make(out):

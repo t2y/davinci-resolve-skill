@@ -68,6 +68,9 @@ Python のパッケージは `scripts/requirements.txt` に、モデルは `scri
 2. モデルは、配布元のタグを URL に入れ、取得したファイルの SHA-256 と大きさを `models.json` に書く。
 3. `DRS_DATA` を空のフォルダーに向けて `setup --yes` を実行し、テストを通す。
 
+入れているパッケージは、NumPy と ONNX Runtime（声の判定と音声の計算）、OpenCV（揺れの測定と補正）と、それらが使うものである。
+skill を更新して `doctor` の `追加の道具` が `ng` になったら、`setup --yes` をやり直す。
+
 Resolve を更新したら、[pitfalls.md](pitfalls.md) の「版が変わったとき」に従う。
 
 ## 困ったとき

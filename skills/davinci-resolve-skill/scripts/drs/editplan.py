@@ -73,6 +73,9 @@ def check_plan(plan: dict, sources: list) -> dict:
         if speed != "auto" and (isinstance(speed, bool) or not isinstance(speed, (int, float)) or not 1 <= speed <= 100):
             raise SkillError(f"{where}の speed は 1 から 100 か auto です: {speed!r}")
         params = resolve_params(REGISTRY, *layers, raw.get("params") or {})
+        chosen = raw.get("params") or {}
+        if "condense" in chosen or "target_lufs" in (chosen.get("audio") or {}):
+            raise SkillError(f"{where}の condense と audio.target_lufs は、全体に対する設定です。構成案の一番上の params に書いてください")
         for name in ("mute", "restore"):
             for a, b in ((raw.get("params") or {}).get("audio") or {}).get(name, []):
                 # 外れた指定を黙って無視すると、消したつもりの声が残る

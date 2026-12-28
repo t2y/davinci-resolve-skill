@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 from drs import session
+from drs.analyze import worker
 from drs.media import probe
 
 from ..helpers import SCRIPTS, ffmpeg
@@ -72,13 +73,14 @@ class E2ETest(unittest.TestCase):
         self.command("new", "-w", work, self.tmp / "shaky.mp4", self.tmp / "fast.mp4", "--profile", "hiking")
         self.command("analyze", "-w", work)
         brief = json.loads((work / "brief.json").read_text()) | dict.fromkeys(
-            ("purpose", "must_have", "avoid", "mood", "sound", "privacy", "publish_to"), "テスト") | {"target_seconds": 14}
+            ("purpose", "must_have", "avoid", "mood", "sound", "privacy", "publish_to"), "テスト") | {"target_seconds": 18}
         (work / "brief.json").write_text(json.dumps(brief))
         ids = {Path(s["path"]).name: s["id"] for s in json.loads((work / "project.json").read_text())["sources"]}
         edit = {"title": "e2e", "profile": "hiking", "scenes": [
             {"id": 1, "source": ids["shaky.mp4"], "start": 0, "end": 5, "kind": "normal", "params": {"audio": {"normal": "original"}}},
             {"id": 2, "source": ids["shaky.mp4"], "start": 5, "end": 16, "kind": "fast"},
-            {"id": 3, "source": ids["fast.mp4"], "start": 2, "end": 7, "kind": "normal", "params": {"audio": {"normal": "original"}}}]}
+            {"id": 3, "source": ids["fast.mp4"], "start": 2, "end": 7, "kind": "normal", "params": {"audio": {"normal": "original"}}},
+            {"id": 4, "source": ids["shaky.mp4"], "start": 17, "end": 21, "kind": "normal", "params": {"stabilize": {"method": "resolve"}}}]}
         (work / "edit.json").write_text(json.dumps(edit))
         for stage, make in (("brief", None), ("plan", None), ("preview", ["preview"]), ("sample", ["sample", "--at", "1@1", "--length", "5"])):
             if make:
@@ -87,13 +89,20 @@ class E2ETest(unittest.TestCase):
         made = self.command("build", "-w", work, "--drp")
         found = probe(Path(made["file"]))
         self.assertEqual((found["width"], found["fps"], found["codec"], found["pix_fmt"]), (3840, "30000/1001", "hevc", "yuv420p10le"))
-        self.assertAlmostEqual(found["duration"], 14, delta=0.1)
+        self.assertAlmostEqual(found["duration"], 18, delta=0.1)
         self.assertEqual(set(found["streams"]), {"video", "audio"})
         self.assertGreater(Path(made["drp"]).stat().st_size, 1000)
         self.assertEqual([s["scene"] for s in made["stabilized"]][:2], [1, 2])
         for s in made["stabilized"][:2]:
             self.assertLess(s["roll_after"], s["roll_before"] * 0.5)
+        self.assertEqual(made["dissolves"], made["dissolves_planned"])
         self.assertGreaterEqual(made["dissolves"], 1)
+        # Resolve の補正は、結果の値が無いので、できた動画の最後の場面を測る
+        last = made["stabilized"][-1]
+        self.assertEqual((last["scene"], last["method"], last["roll_after"]), (4, "resolve", None))
+        job = {"video": made["file"], "first": 430, "end": 530, "from": 430, "to": 530, "fps": 30000 / 1001, "aspect": 16 / 9, "speed": 1, "step": 1.0,
+               "smooth_seconds": 0.5, "max_zoom": 1.2, "out": str(self.tmp / "m.npz")}
+        self.assertLess(worker("motion.py", "fix", job, 120)["before"], last["roll_before"] * 0.8)
         self.assertIn("すでにあります", self.command("build", "-w", work, ok=False))
 
     def test_揺れを_単独で抑える(self):

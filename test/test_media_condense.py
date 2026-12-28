@@ -180,6 +180,8 @@ class PlanTest(TempCase):
         cases = {
             "逆順": [{**ok, "start": 20}], "素材の外": [{**ok, "end": 9999}], "素材が無い": [{**ok, "source": "s99"}],
             "番号の重なり": [ok, ok], "知らない項目": [{**ok, "colour": 1}], "等速なのに速い": [{**ok, "speed": 4}],
+            "場面ごとの condense": [{**ok, "params": {"condense": {"max_speed": 4}}}],
+            "場面ごとの target_lufs": [{**ok, "params": {"audio": {"target_lufs": -20}}}],
             "場面の外の mute": [{**ok, "params": {"audio": {"mute": [[50, 60]]}}}], "数でない時刻": [{**ok, "end": float("nan")}],
             "速さが 0": [{**ok, "kind": "fast", "speed": 0}], "場面が無い": [],
         }

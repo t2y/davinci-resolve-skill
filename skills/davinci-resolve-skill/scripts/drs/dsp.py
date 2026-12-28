@@ -319,7 +319,7 @@ def main():
     elif command == "render":
         audio, events = render(payload)
         write_wav(payload["out"], audio)
-        result = {"events": events}
+        result = {"events": events, "loudest": round(float(20 * np.log10(np.abs(audio).max(initial=0) + 1e-9)), 1)}
     elif command == "join":
         write_wav(payload["out"], join(payload))
         result = {}

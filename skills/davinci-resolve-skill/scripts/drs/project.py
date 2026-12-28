@@ -1,6 +1,7 @@
 """作業フォルダー、段階ごとの同意、中間成果物の使い回し。"""
 
 import shutil
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -17,6 +18,7 @@ STAGES = {
     "draft": "本番の draft",
 }
 
+_guard, _locks = threading.Lock(), {}
 RECORDS = {"preview": "preview.json", "sample": "samples.json", "draft": "draft.json"}
 
 
@@ -122,6 +124,13 @@ class Project:
         """同じ入力と設定なら前の結果を使う。途中で止まった結果が残らないよう、出来てから名前を付ける。"""
         folder = private_dir(self.cache / group)
         path = folder / f"{digest([__version__, group, key])[:24]}{suffix}"
+        # 同じ範囲を 2 度使う構成案では、並べて進める仕事のキーが重なる。先の 1 つを待って、その結果を使う
+        with _guard:
+            lock = _locks.setdefault(str(path), threading.Lock())
+        with lock:
+            return self._make(path, group, suffix, make)
+
+    def _make(self, path: Path, group: str, suffix: str, make) -> Path:
         if path.is_file():
             return path
         part = path.with_name(f"part-{path.stem}{suffix}")

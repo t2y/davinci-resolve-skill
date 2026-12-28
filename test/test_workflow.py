@@ -4,6 +4,8 @@ import io
 import json
 import os
 import sys
+import time
+import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
@@ -16,7 +18,7 @@ from drs.project import Project
 from drs.util import SkillError, file_sha256, private_dir, write_json
 from drs.verify import verify
 
-from .helpers import TempCase, ffmpeg, make_video
+from .helpers import TOOL_PYTHON, TempCase, ffmpeg, make_video
 
 QUOTE = "これで進めてください"
 
@@ -207,6 +209,57 @@ class WorkflowTest(TempCase):
             for name in ("audio", "condense"):
                 with self.subTest(name):
                     self.assertEqual(self.single(name), 1)
+
+    def test_同じ仕事を同時に頼まれても_1度だけ作る(self):
+        made = []
+
+        def make(out):
+            made.append(out)
+            time.sleep(0.1)
+            out.write_bytes(b"x")
+
+        with ThreadPoolExecutor(6) as pool:
+            got = list(pool.map(lambda _: self.project.cached("same", ["key"], ".bin", make), range(6)))
+        self.assertEqual((len(made), len(set(got)), got[0].read_bytes()), (1, 1, b"x"))
+
+    @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
+    def test_同じ場面を_2度使う構成案でも最後まで作れる(self):
+        scene = {"source": "s01", "start": 0, "end": 4, "kind": "normal"}
+        write_json(self.project.folder / "edit.json", {"title": "試し", "params": {"condense": {"target_seconds": 8}, "stabilize": {"from_shake": 0}},
+                                                       "scenes": [{"id": 1, **scene}, {"id": 2, **scene}]})
+        with mock.patch.object(build, "measure_fix", video.measure_fix), mock.patch.object(environment, "venv_python", lambda: TOOL_PYTHON):
+            self.ready()
+            made = build.build(self.project)
+        self.assertAlmostEqual(made["seconds"], 8, delta=0.05)
+        self.assertEqual([s["scene"] for s in made["stabilized"]], [1, 2])
+
+    def test_無音の素材でも_最後まで作れる(self):
+        """映像だけを使うつもりの動画を、無音という理由で最後に断らない。"""
+        silent = self.tmp / "silent.mp4"
+        ffmpeg("-i", self.video, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-shortest", silent)
+        self.project = Project(self.tmp / "work2")
+        self.project.create([silent], "default")
+        self.fake_analysis()
+        voice = json.loads((self.project.cache / "signals.json").read_text())["signals"][0]["voice_file"]
+        data = dict(np.load(voice))
+        np.savez(voice, **data | {"prob": data["prob"] * 0, "bank": np.zeros((0, 0), np.float32)})
+        self.set_brief(8)
+        self.set_plan(8)
+        self.ready()
+        self.assertAlmostEqual(build.build(self.project)["seconds"], 8, delta=0.05)
+
+    def test_見本に表れない案は_前の見本を消さずに断る(self):
+        self.ready()
+        before = sorted((self.project.folder / "samples").iterdir())
+        for change in ({"stabilize": {"method": "resolve"}}, {"condense": {"max_speed": 4}}):
+            with self.subTest(change), self.assertRaises(SkillError):
+                build.sample(self.project, [(1, 0)], [change], length=5)
+        self.assertEqual(sorted((self.project.folder / "samples").iterdir()), before)
+
+    def test_つなぎは_場面の長さの半分までにする(self):
+        plan = {"params": {"condense": {"dissolve_seconds": 2}}}
+        scene = {"speed": 1, "first": 100, "end": 120, "out": 20, "fps": "30/1", "file": {"fps": "30/1", "duration": 60}}
+        self.assertEqual(build.widened(plan, scene)[1:], (10, 10))
 
     def test_下見と見本と本番で_同じ範囲の揺れを測る(self):
         seen = []

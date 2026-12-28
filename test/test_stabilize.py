@@ -88,7 +88,7 @@ class FrameTest(TempCase):
                 with self.subTest(speed=speed, source=source_fps, out=out_fps, first=first), mock.patch.object(video, "gpu", lambda: False):
                     scene = {"speed": speed, "file": {"fps": source_fps}, "fps": out_fps}
                     indexes = video.frame_indexes(24, speed, source_fps, out_fps)
-                    read = video._reader(self.numbered(source_fps), first, source_fps, indexes, video.frame_step(scene), 64, 36)
+                    read = video._reader(self.numbered(source_fps), first, source_fps, indexes, video.step_of(scene), 64, 36)
                     read[read.index("-vf") + 1] = read[read.index("-vf") + 1].replace("format=p010le", "format=gray")
                     raw = subprocess.run([*read, "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
                     got = [raw[i * 64 * 36 + 64 * 18 + 32] for i in range(len(raw) // (64 * 36))]
@@ -161,6 +161,47 @@ class StabilizeTest(TempCase):
         out = video.render_scene(project, scene, {"width": 960, "height": 540}, fix)
         self.assertEqual(probe(out)["duration"], 2.0)
         self.assertLess(fix["after"], fix["before"] * 0.5)
+
+    def test_無音の音声がある動画も_補正できる(self):
+        shaky, silent = self.shaky(), self.tmp / "silent.mp4"
+        ffmpeg("-i", shaky, "-f", "lavfi", "-i", "anullsrc", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-shortest", silent)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(cli.main(["stabilize", str(silent), "-o", str(self.tmp / "out.mp4")]), 0)
+        self.assertIsNotNone(probe(self.tmp / "out.mp4")["audio"])
+
+    def test_補正しても_明るさと色の印が変わらない(self):
+        from drs.project import Project
+
+        cases = {"狭い範囲の BT.709": ("tv", "bt709", "bt709", "bt709", "yuv420p"), "全範囲の 8bit": ("pc", "bt709", "bt709", "bt709", "yuvj420p"),
+                 "全範囲の HLG": ("pc", "bt2020nc", "bt2020", "arib-std-b67", "yuv420p10le"), "狭い範囲の HLG": ("tv", "bt2020nc", "bt2020", "arib-std-b67", "yuv420p10le")}
+        params = {"stabilize": {"method": "auto", "from_shake": 0, "max_zoom": 1.3, "smooth_seconds": 0.5}}
+
+        def light(path):
+            """範囲の印に従って 0-255 に直した、中央の明るさ。"""
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vf", "crop=40:40,scale=out_range=pc,format=gray", "-frames:v", "20", "-f", "rawvideo", "-"],
+                                 capture_output=True, check=True).stdout
+            return np.frombuffer(raw, np.uint8).mean()
+
+        real_gpu = analyze.gpu()
+        for i, (name, (level, matrix, primaries, transfer, pixels)) in enumerate(cases.items()):
+            path = self.tmp / f"c{i}.mp4"
+            encode = ["-c:v", "libx265", "-x265-params", "log-level=none"] if pixels.endswith("10le") else ["-c:v", "libx264"]
+            ffmpeg("-f", "lavfi", "-i", "color=c=0xB0B0B0:s=320x180:r=30:d=1", "-vf",
+                   f"scale=out_range={level}:out_color_matrix=bt709,format={pixels},setparams=range={level}:colorspace={matrix}:color_primaries={primaries}:color_trc={transfer}",
+                   *encode, "-preset", "ultrafast", path)
+            project = Project(self.tmp / f"w{i}")
+            project.create([path], "default")
+            [source] = project.sources()
+            self.assertEqual(source["full_range"], level == "pc")
+            scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end": 30, "out": 30, "fps": "30/1", "file": source, "params": params}
+            fix = video.measure_fix(project, scene, path)
+            for gpu in {False, real_gpu}:
+                for made in (fix, None):
+                    with self.subTest(name, gpu=gpu, 補正=bool(made)), mock.patch.object(video, "gpu", lambda gpu=gpu: gpu):
+                        out = video.render_scene(project, scene, {"width": 320, "height": 180}, made)
+                        self.assertAlmostEqual(light(out), light(path), delta=1.5)
+                        got = probe(out)
+                        self.assertEqual((got["matrix"], got["primaries"], got["transfer"], got["full_range"]), (matrix, primaries, transfer, False))
 
     def test_縦横比の違う素材は_余白を回さずに収める(self):
         from drs.project import Project

@@ -10,14 +10,14 @@ from pathlib import Path
 from . import __version__, build, environment, session
 from .analyze import analyze, gpu, load_signals, voice_only
 from .editplan import check_brief
-from .media import probe, scan, scene_frames
+from .media import last_frame, probe, scan, scene_frames
 from .ops import REGISTRY
 from .ops.condense import suggest
 from .params import load_profile, parse_set, resolve_params
 from .project import STAGES, Project, need_space
 from .util import SkillError, cache_root, hms, info, parse_time, place, private_dir, read_json, run, write_json
 from .verify import verify
-from .video import last_frame, measure_fix, render_scene
+from .video import measure_fix, render_scene
 
 
 def show(value) -> None:
@@ -230,12 +230,12 @@ def cmd_audio(a):
         fps = source["fps"]
         n = scene_frames({"start": 0, "end": source["duration"], "speed": 1}, fps, fps)["out"]
         scene = {"id": 1, "kind": "normal", "start": 0, "end": n, "out": n, "at": 0, "fps": fps, "file": source, "params": params}
-        [wav], events = build.scene_tracks(project, [scene], load_signals(project))
+        [wav], events, audible = build.scene_tracks(project, [scene], load_signals(project))
         joined, ready = project.cache / "single.mkv", project.cache / "single.mp4"
         run(["ffmpeg", "-v", "error", "-y", "-i", source["path"], "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
                    "-t", f"{source['duration']:.6f}", joined], timeout=1800)
         build.master(joined, ready, params["audio"]["target_lufs"], ["-c:v", "copy"])
-        checked = verify(ready, source["duration"], clean=True, sound=params["audio"]["normal"] != "mute")
+        checked = verify(ready, source["duration"], clean=True, sound=audible, track=True)
         place(ready, out)
         write_json(settings, {"params": {"audio": params["audio"]}, "result": checked})
         show({"file": str(out), "settings": str(settings), **checked, "other_voices": events})
@@ -261,7 +261,7 @@ def cmd_stabilize(a):
         sound = ["-i", source["path"], "-map", "0:v:0", "-map", "1:a:0"] if source["audio"] else ["-map", "0:v:0"]
         run(["ffmpeg", "-v", "error", "-y", "-i", picture, *sound, "-c", "copy", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
              "-write_tmcd", "0", "-movflags", "+faststart", ready], timeout=1800)
-        checked = verify(ready, float(n / Fraction(source["fps"])), tuple(size.values()), clean=True, sound=bool(source["audio"]))
+        checked = verify(ready, float(n / Fraction(source["fps"])), tuple(size.values()), clean=True, sound=False, track=bool(source["audio"]))
         place(ready, out)
         [stable] = build.stable_table([scene], [fix])
         write_json(settings, {"params": {"stabilize": params["stabilize"]}, "result": checked, "stabilized": stable})
