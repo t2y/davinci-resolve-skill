@@ -186,15 +186,23 @@ def sample(project: Project, at=None, variants=None, length: int = 15) -> dict:
         for i, change in enumerate(variants or [], 1):
             layer = {k: v for k, v in change.items()}
             cases[f"variant{i}"] = resolve_params(REGISTRY, s["params"], layer)["audio"]
+        if gpu():
+            head, encode = ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"], ["-c:v", "hevc_nvenc", "-preset", "p4", "-b:v", "40M"]
+        else:
+            head, encode = [], ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
+        # 4K の変換は重いので場所ごとに 1 度だけ行い、案ごとに音声を差し替える
+        picture = project.cached("sample", [fingerprint(src), t, frames, gpu()], ".mkv", lambda o: run(
+            ["ffmpeg", "-v", "error", "-y", *head, "-ss", f"{t:.6f}", "-i", src["path"], "-map", "0:v:0", "-an", "-vf", f"fps={s['fps']}",
+             *encode, "-frames:v", frames, o], timeout=600, nice=True))
         for name, params in cases.items():
             wav, _ = scene_audio(project, clip, signals, params)
             out = folder / f"scene{sid:03d}-{int(t):05d}s-{name}.mp4"
-            encode = ["-c:v", "hevc_nvenc", "-preset", "p4", "-b:v", "40M"] if gpu() else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
-            raw = project.cached("sample", [fingerprint(src), t, frames, wav.name], ".mkv", lambda o: run(
-                ["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.6f}", "-i", src["path"], "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-r", s["fps"],
-                 "-frames:v", frames, *encode, "-c:a", "pcm_s16le", "-t", f"{frames / float(fps):.6f}", o], timeout=600, nice=True))
+            raw = project.cache / "sample-joined.mkv"
+            run(["ffmpeg", "-v", "error", "-y", "-i", picture, "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+                 "-t", f"{frames / float(fps):.6f}", raw], timeout=300)
             master(raw, out, params["target_lufs"], ["-c:v", "copy"])
             made.append({"scene": sid, "at": hms(t), "case": name, "file": str(out), "settings": params, **verify(out, frames / float(fps), sound=False)})
+            raw.unlink()
     project.mark("samples.json", {"plan": digest(plan), "file": str(folder), "samples": made})
     return {"samples": made}
 

@@ -119,7 +119,8 @@ def split_speakers(prob, level):
     # 2 人が同時に話すと左右の差が消える。両方のマイクで十分に大きければ、第三者とはみなさない
     together = (level[0] > ref[0] - 6) & (level[1] > ref[1] - 6)
     other = np.zeros(len(talk), bool)
-    for a, b in segments(talk & (np.abs(diff) <= 3) & ~together):
+    # 0.8 秒に満たないものは、2 人の声の変わり目や語尾がほとんどなので、消して会話を途切れさせない
+    for a, b in segments(talk & (np.abs(diff) <= 3) & ~together, shortest=25):
         other[a:b] = True
     return own, other & talk
 

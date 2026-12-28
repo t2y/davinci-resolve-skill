@@ -84,7 +84,7 @@ class DspTest(TempCase):
         path, _ = self.make()
         data = dict(np.load(self.tmp / "v.npz"))
         at = (np.arange(data["prob"].shape[1]) + 0.5) * dsp.BLOCK
-        other = (at >= 24) & (at < 27)
+        other = ((at >= 24) & (at < 27)) | ((at >= 8.1) & (at < 8.6))  # 後者は、声の切れ目に出る短いもの
         data["prob"][:, other], data["level"][:, other] = 1.0, -40.0
         np.savez(self.tmp / "v.npz", **data)
         _, events, _ = self.render(path)
