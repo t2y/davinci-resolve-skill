@@ -226,7 +226,7 @@ def last_frame(source: dict) -> int:
 
 
 def scene_frames(scene: dict, source_fps: str, output_fps: str) -> dict:
-    """場面を、素材のコマ番号と完成品のコマ数に直す。end は含まない。"""
+    """場面を、素材のコマ番号と完成品のコマ数に直す。end_frame のコマは含まない。"""
     out = max(1, frames((scene["end"] - scene["start"]) / scene["speed"], output_fps))
     first = frames(scene["start"], source_fps)
     span = round(out * frame_step(scene["speed"], source_fps, output_fps))

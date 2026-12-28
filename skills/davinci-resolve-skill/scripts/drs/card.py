@@ -100,7 +100,7 @@ def draw(job):
 
 
 def corners(job):
-    """四隅のうち、人と細かい物が少なく、動きの小さい隅を選ぶ。"""
+    """四隅のうち、人と細かい物の少ない隅を選ぶ。"""
     import cv2
     from people import People
 

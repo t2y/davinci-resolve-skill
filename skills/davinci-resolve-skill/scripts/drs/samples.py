@@ -51,7 +51,7 @@ def sample_frames(scene: dict, t: float, speed: float, length: int) -> int:
 
 
 def sample(project: Project, at=None, variants=None, length: int = 15, speeds=None) -> dict:
-    """本番の画質で、処理の前と後、設定を変えた案を並べる。早送りの場面では、速さと音の案を並べる。"""
+    """本番の画質で、処理の前と後、設定を変えた案を並べる。早送りの場面では、速さを変えた案も並べられる。"""
     project.require("brief", "plan", "preview")
     plan, signals = project.plan(), load_signals(project)
     scenes = {s["id"]: s for s in prepare(project, plan)}
@@ -152,7 +152,8 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
     inside = speed == scene["speed"] and clip["end_frame"] <= scene["end_frame"]
     seconds = frames / float(fps)
     for name, params in cases.items():
-        # 本番と同じ拡大率になるように、場面の全体で測った補正から、見本の分を使う
+        # 本番と同じ拡大率になるように、場面の全体で測った補正から、見本の分を使う。
+        # 場面に収まらない見本と、速さを変えた見本では、見本の範囲だけを測るので、拡大率は本番と違うことがある
         whole = {**(widened(plan, scene)[0] if inside else clip), "params": params}
         fix = measure_fix(project, whole, signals[scene["source"]]["proxy"])
         proxy, shift = signals[scene["source"]]["proxy"], first - whole["first"]

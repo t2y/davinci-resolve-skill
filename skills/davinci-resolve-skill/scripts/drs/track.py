@@ -155,7 +155,7 @@ def clock_at(scene: dict, seconds: float) -> float | None:
 def choose(scenes: list, highlights: list = ()) -> tuple:
     """地図を出す場面と、出す長さを決める。戻り値は (軌跡, {場面の番号: 秒数})。
 
-    始めと終わり、早送りにしないと決めた区間、前に出した所から every_km 進んだ所に出す。
+    始めと終わり、早送りにしないと決めた区間、前に出した所から every_km 進んだ所、show を on にした場面に出す。
     """
     p = scenes[0]["params"]["map"]
     if not p["track"]:

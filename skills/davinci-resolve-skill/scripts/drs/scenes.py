@@ -54,7 +54,7 @@ class Shot:
 
 
 def shots(project: Project, plan: dict, scenes: list, signals: dict, size: dict, hide: bool = True) -> list:
-    """下見と本番で使う、場面ごとの補正、ぼかし、地図を決める。見本 (samples.py) も同じ範囲を測るので、拡大率は同じになる。"""
+    """下見と本番で使う、場面ごとの補正、ぼかし、地図を決める。"""
     wide = [widened(plan, s) for s in scenes]
     wholes = [w for w, _, _ in wide]
     if any(s["params"]["stabilize"]["method"] == "resolve" for s in scenes):

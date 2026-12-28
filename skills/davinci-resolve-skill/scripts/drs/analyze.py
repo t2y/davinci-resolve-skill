@@ -54,7 +54,7 @@ def dsp(command: str, payload: dict, timeout: float) -> dict:
 
 
 def worker(script: str, command: str, payload: dict, timeout: float, python: Path | None = None) -> dict:
-    """numpy の要る処理を、専用の Python の別プロセスで動かす。"""
+    """numpy などの要る処理を、専用の Python の別プロセスで動かす。"""
     with tempfile.TemporaryDirectory(prefix="drs-") as tmp:
         job, result = Path(tmp) / "job.json", Path(tmp) / "result.json"
         write_json(job, {**payload, "result": str(result)})

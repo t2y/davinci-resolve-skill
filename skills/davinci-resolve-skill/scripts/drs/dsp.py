@@ -1,4 +1,4 @@
-"""声の判定と音声の処理。numpy が要るので、setup が用意した Python で別プロセスとして動かす。"""
+"""声の判定と音声の処理。numpy と ONNX Runtime が要るので、setup が用意した Python で別プロセスとして動かす。"""
 
 import json
 import subprocess
