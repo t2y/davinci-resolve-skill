@@ -1,4 +1,4 @@
-"""解析。元の 4K を 1 度だけ読み、軽い写し、代表の画像、場面選びの手がかりを作る。"""
+"""解析。"""
 
 import json
 import shutil
@@ -54,7 +54,7 @@ def dsp(command: str, payload: dict, timeout: float) -> dict:
 
 
 def worker(script: str, command: str, payload: dict, timeout: float, python: Path | None = None) -> dict:
-    """numpy などの要る処理を、専用の Python の別プロセスで動かす。"""
+    """numpy などは利用者の環境に入れないので、専用の Python の別プロセスで動かす。"""
     with tempfile.TemporaryDirectory(prefix="drs-") as tmp:
         job, result = Path(tmp) / "job.json", Path(tmp) / "result.json"
         write_json(job, {**payload, "result": str(result)})
@@ -68,7 +68,7 @@ def proxy_height(source: dict) -> int:
 
 
 def _decode(project: Project, source: dict) -> dict:
-    """軽い写し、代表の画像、白黒の小さい画像を、1 回の読み込みで同時に作る。"""
+    """4K を読むのは遅いので、要るものを 1 回の読み込みで作る。"""
     folder = private_dir(project.cache / "analysis" / source["id"])
     stamp, h = folder / "decode.json", proxy_height(source)
     if stamp.is_file() and (old := read_json(stamp))["source"] == fingerprint(source) and old.get("format") == PIPELINE:
@@ -114,7 +114,6 @@ def _voice(project: Project, source: dict) -> dict:
 
 
 def _sheet(record: dict, source: dict, out: Path) -> None:
-    """時刻を入れた画像の一覧。1 枚に 30 コマ、5 分間を並べる。"""
     text = f"drawtext=text='{source['id']} %{{pts\\:hms}}':x=8:y=8:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6"
     run(["ffmpeg", "-v", "error", "-y", "-framerate", f"1/{STILL_EVERY}", "-start_number", "0", "-i", Path(record["stills"]) / "%05d.jpg",
          "-vf", f"{text},scale=320:-2,tile=5x6:padding=4", "-q:v", "4", out], timeout=300)
@@ -160,7 +159,6 @@ def analyze(project: Project) -> dict:
 
 
 def voice_only(project: Project) -> None:
-    """音声だけを使う処理のための、映像を読まない軽い解析。"""
     [source] = project.sources()
     v = _voice(project, source)
     signal = {"source": source["id"], "duration": source["duration"], "voice": v["voice"], "mics": v["mode"], "voice_file": v["file"]}

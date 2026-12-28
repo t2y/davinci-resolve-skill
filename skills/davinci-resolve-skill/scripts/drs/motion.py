@@ -1,4 +1,4 @@
-"""画面の動きの測定と補正、ぼかしの描画。numpy と OpenCV が要るので、setup が用意した Python で別プロセスとして動かす。
+"""画面の動きの測定と、画素の処理。numpy などが要るので、別のプロセスで動かす。
 
 動きと補正は (右へのずれ, 下へのずれ, 回転) で表す。ずれは画面の幅を 1 とし、回転は画面の中心まわりのラジアン。
 幅に対する割合なので、軽い写しで測った値を、そのまま 4K に使える。
@@ -21,7 +21,7 @@ CUT = 0.2  # 1 コマでこれより大きく動いたら、撮影の切れ目�
 
 
 def spread(values, sigma):
-    """正規分布の重みで滑らかにする。端は点対称に折り返し、ゆっくり振る動きが端で止まって見えないようにする。"""
+    """端は点対称に折り返し、ゆっくり振る動きが端で止まって見えないようにする。"""
     r = min(int(3 * sigma) + 1, len(values) - 1)
     if r < 1:
         return values.copy()
@@ -31,7 +31,6 @@ def spread(values, sigma):
 
 
 def needed_zoom(fix, aspect):
-    """補正で画面の端が空かないために要る拡大率。コマごとに返す。"""
     turn, cos = np.sin(fix[:, 2]), np.cos(fix[:, 2])
     sin = np.abs(turn)
     # ずれは回転したあとにかかるので、元の画面の向きに直してから、余白を使う量に換算する
@@ -41,12 +40,12 @@ def needed_zoom(fix, aspect):
 
 
 def edge_shift(fix, aspect):
-    """補正の大きさを、画面の端でのずれ (幅に対する %) で表す。"""
+    """単位は、画面の幅に対する %。"""
     return float(np.sqrt(np.mean((np.hypot(fix[:, 0], fix[:, 1]) + np.abs(fix[:, 2]) / 2) ** 2)) * 100) if len(fix) else 0.0
 
 
 def _within(shift, turn, max_zoom, aspect, fps, which):
-    """上限に収まるように、which (0: ずれ, 1: 回転) を弱める倍率。コマごとに滑らかに変わる。"""
+    """which は 0 がずれ、1 が回転。"""
     low, high = np.zeros(len(turn)), np.ones(len(turn))
     for _ in range(25):
         middle = (low + high) / 2
@@ -63,7 +62,7 @@ def _within(shift, turn, max_zoom, aspect, fps, which):
 
 
 def plan_fix(steps, fps, smooth_seconds, max_zoom, aspect):
-    """コマごとの動きから補正を決める。戻り値は (補正, 拡大率, 揺れの大きさ)。
+    """戻り値は (補正, 拡大率, 揺れの大きさ)。
 
     拡大率は場面の中で変えない。変えると、画面が伸び縮みして見えるためである。
     上限に収まらないときは、ずれの補正から弱める。両端が上下に振れて見えるのは、主に回転のためである。
@@ -93,13 +92,11 @@ def gray_frames(path, first, count, fps, width, height):
 
 
 def _shift(m, centre, width):
-    """画像の変換を、(右へのずれ, 下へのずれ, 回転) に直す。"""
     move = (m[:, :2] @ centre + m[:, 2] - centre) / width
     return np.array([move[0], move[1], np.arctan2(m[1, 0], m[0, 0])])
 
 
 def _marks(sift, frame):
-    """画像の特徴の (位置, 長さを 1 にそろえた値)。"""
     points, values = sift.detectAndCompute(frame, None)
     if values is None:
         return None, None
@@ -107,7 +104,7 @@ def _marks(sift, frame):
 
 
 def _direct(a, b, centre, width):
-    """離れた 2 コマの動きを、特徴の照合で直接測る。共通の景色が少なければ None。"""
+    """共通の景色が少なければ None。"""
     import cv2
 
     (ka, da), (kb, db) = a, b
@@ -130,10 +127,9 @@ def _direct(a, b, centre, width):
 
 
 def straighten(steps, links):
-    """隣のコマの動きを積み重ねた誤差を、離れたコマの照合で打ち消す。links は (前, 後, 動き) の並び。
+    """links は (前, 後, 動き) の並び。
 
     隣どうしの動きは 1 コマごとの誤差が小さいが、積み重ねると 0.5 秒で 1〜3 度ずれる。早送りでは、それが揺れに見える。
-    両方に最も合う道筋を、ANCHOR コマごとの直しとして求める。遠くの物どうしを取り違えた照合は、合わない分だけ重みを下げる。
     """
     if not links:
         return steps
@@ -179,7 +175,7 @@ def straighten(steps, links):
 
 
 def measure(path, first, count, fps, aspect):
-    """コマごとの動き。人や木の葉に引きずられないよう、多くの点に共通する動きだけを採る。"""
+    """人や木の葉に引きずられないよう、多くの点に共通する動きだけを採る。"""
     import cv2
 
     cv2.setNumThreads(1)  # 場面ごとに別のプロセスで並べて動かすので、1 つの中では並べない
@@ -212,7 +208,7 @@ def measure(path, first, count, fps, aspect):
 
 
 def matrix(fix, zoom, width, height, unit):
-    """画面の中心で拡大と回転を行い、ずらす行列。unit はずれの単位にする幅。"""
+    """unit はずれの単位にする幅。"""
     dx, dy, angle = fix
     cos, sin = np.cos(angle) * zoom, np.sin(angle) * zoom
     cx, cy = (width - 1) / 2, (height - 1) / 2
@@ -220,7 +216,10 @@ def matrix(fix, zoom, width, height, unit):
 
 
 def hide(plane, areas, scale, cells):
-    """範囲 (中心 x, y, 半径 x, y。5 つ目が真なら長方形、無ければ楕円) の中を、粗いモザイクにしてからぼかす。モザイクだけより、元の形を推し量りにくい。"""
+    """areas は (中心 x, y, 半径 x, y)。5 つ目が真なら長方形。
+
+    モザイクだけでは元の形を推し量れることがあるので、さらにぼかす。
+    """
     import cv2
 
     height, width = plane.shape[:2]
@@ -246,7 +245,7 @@ def hide(plane, areas, scale, cells):
 
 
 def warp_frame(raw, fix, zoom, width, height, areas=(), cells=6):
-    """10bit のまま (P010) 1 コマをぼかし、動かす。fix が None なら動かさない。"""
+    """色が段にならないように、10bit (P010) のまま扱う。"""
     import cv2
 
     luma = np.frombuffer(raw, np.uint16, width * height).reshape(height, width)
@@ -264,7 +263,7 @@ def warp_frame(raw, fix, zoom, width, height, areas=(), cells=6):
 
 
 def render(job):
-    """選んだコマを読み、ぼかしと補正をかけて書く。indexes は、読むコマが場面の何番目に当たるか。"""
+    """indexes は、読むコマが場面の何番目に当たるか。"""
     import cv2
 
     cv2.setNumThreads(1)
@@ -322,13 +321,12 @@ def measure_scene(job):
 
 
 def save_steps(job):
-    """測るのは時間がかかるので、拡大の上限を変えても使い回せるように、動きだけを残す。滑らかにする幅を変えると、測る範囲が変わるので測り直す。"""
+    """測るのは時間がかかるので、拡大の上限を変えても使い回せるように、動きだけを残す。"""
     np.savez(job["out"], steps=measure_scene(job))
     return {}
 
 
 def fix_scene(job):
-    """場面の前後も含めた動きから、場面の分の補正を取り出す。"""
     lead, count = job["first"] - job["from"], job["end"] - job["first"]
     steps = np.load(job["steps"])["steps"] if job.get("steps") else measure_scene(job)
     if len(steps) < 2:
@@ -341,7 +339,6 @@ def fix_scene(job):
     part = fix[lead:lead + count]
     zoom = float(min(job["max_zoom"], max(1.0, needed_zoom(part, job["aspect"]).max())))
     np.savez(job["out"], fix=part, zoom=zoom, steps=steps[lead:lead + max(0, count - 1)])
-    # 完成品の 1 コマごとの回転で、補正の前と後を比べる
     keep = np.arange(0, len(part) - 1e-9, job["step"]).astype(int)
     turn = lambda p: float(np.degrees(np.sqrt(np.mean(np.diff(p[keep]) ** 2)))) if len(keep) > 1 else 0.0
     before, after = turn(path[lead:lead + count, 2]), turn(path[lead:lead + count, 2] + part[:, 2])

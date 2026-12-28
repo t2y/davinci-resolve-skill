@@ -14,17 +14,13 @@ MOVES = 1.1 / 30  # 1 コマの動きを測るのにかかる秒数。1 つの�
 
 
 def job_seconds(source: float, out: float, measured: bool, warp: bool, rendered: bool) -> float:
-    """source 秒の素材を out 秒にする時間。測定、中間ファイル、Resolve での書き出しの合計。"""
     if gpu():
         return (source / 8 if measured else 0) + (out * 1.2 if warp else source / 12 if rendered else 0) + out / 3
     return (source / 8 if measured else 0) + (source * 2 if rendered else 0) + (out * 3 if warp else 0) + out * 4
 
 
 def estimate(scenes: list) -> dict:
-    """本番にかかる時間とディスクの見込み。
-
-    揺れは測るまで分からないので、補正を行う設定なら、すべての場面を補正するものとして見積もる。
-    """
+    """揺れは測るまで分からないので、補正を行う設定なら、すべての場面を補正するものとして見積もる。"""
     seconds, video = 60.0, 0.0
     for s in scenes:
         source = source_time(s, s["end_frame"] - s["first"])
@@ -40,7 +36,7 @@ def estimate(scenes: list) -> dict:
 
 
 def single_seconds(op: str, source: dict, target: float, params: dict) -> float:
-    """単独の実行にかかる時間の見込み。動画を解析せずに、長さと fps、設定、GPU の有無から求める。"""
+    """長い動画を早く断るために、解析せずに求める。"""
     length = source["duration"]
     if op == "audio":
         # 全体を一度にメモリーへ読むので、長い動画は時間が短くても断る
@@ -58,7 +54,7 @@ def single_seconds(op: str, source: dict, target: float, params: dict) -> float:
 
 
 def _condense_seconds(source: dict, target: float, params: dict) -> float:
-    """短縮にかかる時間の見込み。場面は解析するまで決まらないので、人を探す時間と動きの測定は、長くなる場合の値を使う。"""
+    """場面は解析するまで決まらないので、長くなる場合に寄せて見積もる。"""
     length, out, fastest = source["duration"], min(target, source["duration"]), params["condense"]["max_speed"]
     fps, used = float(Fraction(source["fps"])), min(length, target * fastest)
     look = blur.most_looks(used, out, fps, params["blur"]) / blur.look_rate()

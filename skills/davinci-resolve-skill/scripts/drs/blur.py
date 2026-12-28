@@ -1,4 +1,4 @@
-"""人を探してぼかす範囲を決め、見落としを確かめるための画像を作る。"""
+"""人のぼかしと、見落としの確認。"""
 
 import math
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +30,6 @@ def wanted(scene: dict) -> bool:
 
 
 def looks(scene: dict) -> int:
-    """人を探すコマ数。時間の見込みに使う。"""
     p = scene["params"]["blur"]
     return 0 if p["target"] == "off" else math.ceil((scene["end_frame"] - scene["first"]) / _stride(scene))
 
@@ -40,21 +39,16 @@ def look_seconds(scene: dict) -> float:
 
 
 def look_rate() -> float:
-    """1 秒に調べられるコマ数。"""
     return 12 if on_gpu() else 1.2
 
 
 def most_looks(source: float, out: float, fps: float, p: dict) -> float:
-    """source 秒の素材を out 秒にするときに、人を探すコマ数の、多い場合の見込み。速さが決まる前の見積もりに使う。
-
-    探す間隔は、完成品のコマの整数倍に切り捨てるので、interval の半分より少し広い所まで細かくなる。それでも、おおよそ完成品のコマの数までである。
-    端数は場面ごとに出るので、完成品の秒数だけ余裕を足す。場面ごとの丸めで、数コマ超えることがある。
-    """
+    """速さが決まる前の見積もりに使う。場面ごとの丸めがあるので、数コマ外れることがある。"""
     return 0 if p["target"] == "off" else min(2 * source / p["interval"] + out, out * fps + 1)
 
 
 def _stride(scene: dict) -> Fraction:
-    """探すコマの間隔 (素材のコマ)。完成品で使うコマの中から、等間隔に選ぶ。"""
+    """単位は素材のコマ。完成品で使わないコマは調べない。"""
     step = max(Fraction(1), step_of(scene))
     # 29.97 fps の 0.1 秒は 2.997 コマなので、切り捨てると 2 コマになる
     return step * max(1, int(scene["params"]["blur"]["interval"] * Fraction(scene["file"]["fps"]) / step + 0.05))
@@ -91,7 +85,7 @@ def _detect(project: Project, scene: dict) -> Path:
 
 
 def hidden(project: Project, scene: dict, motion: Path, whole: dict | None = None) -> dict | None:
-    """使うすべてのコマの、ぼかす範囲を決める。whole は motion を測った範囲で、scene がその一部のときに渡す。"""
+    """whole は motion を測った範囲。scene がその一部のときに渡す。"""
     whole = whole or scene
     if not wanted(scene):
         return None
@@ -115,7 +109,6 @@ def hidden(project: Project, scene: dict, motion: Path, whole: dict | None = Non
 
 
 def _fixed(area: dict, scene: dict, ratio: float) -> dict:
-    """場所を指定したぼかしを、場面の始めから数えたコマと、画面の幅を 1 とする大きさに直す。"""
     fps, last = Fraction(scene["file"]["fps"]), scene["end_frame"] - scene["first"] - 1
     index = lambda t: max(0, min(last, round(Fraction(t).limit_denominator(100000) * fps) - scene["first"]))
     points = {index(t): [x + w / 2, (y + h / 2) * ratio, w / 2, h / 2 * ratio] for t, x, y, w, h in area["points"]}
@@ -126,7 +119,7 @@ def _fixed(area: dict, scene: dict, ratio: float) -> dict:
 
 
 def hide_all(project: Project, scenes: list, motions: list) -> list:
-    """場面ごとの範囲。検出は GPU のメモリーを使うので、同時に 2 つまでにする。"""
+    """検出は GPU のメモリーを使うので、同時に動かす数を絞る。"""
     todo = sum(look_seconds(s) for s in scenes)
     if todo > 60:
         info(f"ぼかす人を探します。見込みは {hms(todo)} です" + ("" if on_gpu() else " (GPU があれば `resolve-skill setup --gpu` で 10 倍ほど速くなります)"))
@@ -135,7 +128,6 @@ def hide_all(project: Project, scenes: list, motions: list) -> list:
 
 
 def crowds(project: Project, source: dict) -> list:
-    """解析で作った縮小画像ごとの人数。見本に向く所を選ぶために使う。"""
     stills = sorted((project.cache / "analysis" / source["id"] / "stills").glob("*.jpg"))
     if not stills:
         return []
@@ -147,7 +139,7 @@ def crowds(project: Project, source: dict) -> list:
 
 
 def crowded(project: Project, scenes: list, length: int) -> list:
-    """(人数, 場面の番号, 素材の中の時刻) を、多い順に並べる。"""
+    """戻り値は (人数, 場面の番号, 素材の中の時刻)。"""
     counts, out = {}, []
     for s in scenes:
         if s["params"]["blur"]["target"] == "off":
@@ -177,7 +169,6 @@ def clock(seconds: float) -> str:
 
 
 def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list, found: list) -> dict:
-    """draft から、一定の間隔のコマと、検出が怪しい所のコマを取り出して並べる。"""
     private_dir(folder)
     for old in folder.glob("sheet-*.jpg"):
         old.unlink()
@@ -226,12 +217,10 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
 
 
 def remember(project: Project, wide: list, found: list) -> None:
-    """look で今の範囲を重ねるために、使った範囲を残す。"""
     project.mark("blur.json", {digest([fingerprint(w["file"]), w["first"], w["end_frame"], w["speed"]]): f["file"] for w, f in zip(wide, found) if f})
 
 
 def look(project: Project | None, scene: dict, wide: dict, t: float, count: int, every: float, out: Path) -> dict:
-    """場面の、素材の時刻 t の前後のコマに、位置の目盛りを付けて並べる。"""
     source, fps = scene["file"], Fraction(scene["file"]["fps"])
     used = sorted(set(frame_indexes(wide["out"], wide["speed"], source["fps"], wide["fps"])))
     path = project.cache / "blur.json" if project else None
@@ -257,7 +246,6 @@ def look(project: Project | None, scene: dict, wide: dict, t: float, count: int,
 
 
 def at_output(scenes: list, seconds: float) -> tuple:
-    """完成品の時刻から、場面と素材の中の時刻を求める。"""
     fps = Fraction(scenes[0]["fps"])
     frame = int(Fraction(seconds).limit_denominator(100000) * fps)
     for s in scenes:

@@ -1,4 +1,4 @@
-"""短縮。どこを等速で残し、どこを早送りにするかを、解析した手がかりから決める。"""
+"""短縮。どこを等速で残し、どこを早送りにするかを決める。"""
 
 from ..params import Operation, Param
 from ..util import SkillError
@@ -33,11 +33,7 @@ DARK_SECONDS = 3
 
 
 def fill_speeds(scenes: list, target: float, max_speed: float) -> float:
-    """speed が auto の早送りに、全体が目標の長さになる同じ速さを入れる。
-
-    等速だけで目標を超えるときや、上限の速さでも収まらないときは、
-    黙って長い動画を作らずに、足りない秒数を示して止まる。
-    """
+    """目標に収まらないときは、黙って長い動画を作らずに、足りない秒数を示して止まる。"""
     fixed = sum((s["end"] - s["start"]) / s["speed"] for s in scenes if s["speed"] != "auto")
     auto = [s for s in scenes if s["speed"] == "auto"]
     if not auto:
@@ -55,7 +51,7 @@ def fill_speeds(scenes: list, target: float, max_speed: float) -> float:
 
 
 def _ranks(values: list) -> list:
-    """外れ値に引きずられないよう、値を 0 から 1 の順位に直す。"""
+    """外れ値に引きずられないように、順位で比べる。"""
     if not values:
         return []
     order = sorted(values)
@@ -72,7 +68,6 @@ def _overlaps(a, b, ranges) -> bool:
 
 
 def _runs(flags: list, shortest: float) -> list:
-    """続けて真になる区間のうち、shortest 秒以上のもの。"""
     out, begin = [], None
     for t, flag in enumerate([*flags, False]):
         if flag and begin is None:
@@ -85,7 +80,7 @@ def _runs(flags: list, shortest: float) -> list:
 
 
 def _unwanted(signal: dict, p: dict) -> list:
-    """除く区間。場面に区切ると長さが分からなくなるので、区切る前の 1 秒ごとの値で調べる。"""
+    """場面に区切ると長さが分からなくなるので、区切る前の値で調べる。"""
     still = [v < 0.02 and m < STILL_MOTION for v, m in zip(signal["voice"], signal["motion"])]
     dark = [x < p["drop_dark"] for x in signal["light"]]
     # 「これより続けば」なので、ちょうどの長さは残す
@@ -93,7 +88,6 @@ def _unwanted(signal: dict, p: dict) -> list:
 
 
 def _cut(signal: dict, p: dict, *ranges: list) -> list:
-    """1 秒ごとの手がかりから、声の途切れた所を境目にして素材を区切る。"""
     voice, n = signal["voice"], int(signal["duration"])
     edges = {0, n}
     for a, b in [r for group in ranges for r in group]:
@@ -126,10 +120,8 @@ def _number(scenes: list) -> list:
 
 
 def _with_pieces(blocks: list, chosen: set, signals: dict, room: float, piece: float) -> list:
-    """早送りに収まらないとき、つなぎの所を短い区間に絞り、間を切る。
-
-    速さを上げると何が起きているか分からなくなり、点数の低い所をまとめて除くと 1 日の流れが飛ぶ。
-    そこで、つなぎの長さに応じて区間の数を割り当て、等間隔に、画面の変化の大きい所を選ぶ。
+    """速さを上げると何が起きているか分からなくなり、点数の低い所をまとめて除くと 1 日の流れが飛ぶ。
+    そこで、つなぎを等間隔の短い区間に絞る。
     """
     order, spans = [], []  # 完成品の順。つなぎは [素材, 開始, 終了]
     for b in blocks:
@@ -179,9 +171,7 @@ def _with_pieces(blocks: list, chosen: set, signals: dict, room: float, piece: f
 
 
 def suggest(signals: list, p: dict, overrides: dict | None = None) -> list:
-    """素材ごとの手がかりから、場面の案を作る。
-
-    signals の要素: {source, duration, voice[], motion[], change[], light[]} (配列は 1 秒ごと)
+    """signals の要素: {source, duration, voice[], motion[], change[], light[]} (配列は 1 秒ごと)
     overrides: {source: {"keep": [...], "skip": [...], "names": [[開始, 終了, 名前], ...]}}
     """
     overrides, blocks = overrides or {}, []

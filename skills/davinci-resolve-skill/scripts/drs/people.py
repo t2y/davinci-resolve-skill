@@ -1,4 +1,4 @@
-"""人の検出、追跡、ぼかす範囲の決定。numpy、OpenCV、ONNX Runtime が要るので、別プロセスとして動かす。
+"""人の検出、追跡、ぼかす範囲の決定。numpy などが要るので、別のプロセスで動かす。
 
 位置と大きさは、画面の幅を 1 とする割合で表す。検出は小さくした画像で行うが、結果はそのまま 4K に使える。
 """
@@ -31,7 +31,7 @@ CELLS, STRIDES = grid()
 
 
 def starts(length):
-    """重なりのあるタイルの始まり。境目の人も、どれかのタイルに丸ごと入るようにする。"""
+    """境目の人も、どれかのタイルに丸ごと入るようにする。"""
     if length <= TILE:
         return [0]
     count = -(-(length - TILE) // int(TILE * 0.75)) + 1
@@ -64,7 +64,7 @@ class People:
         return np.concatenate([centre - size / 2, size, score[keep, None]], 1)
 
     def __call__(self, image, heads=True):
-        """BGR の画像から、人の (x, y, 幅, 高さ, 点数, 頭) を返す。単位は画素。頭は (中心 x, y, 半径)。"""
+        """戻り値は (x, y, 幅, 高さ, 点数, 頭)。単位は画素。頭は (中心 x, y, 半径) か None で、heads が偽なら付けない。"""
         import cv2
 
         height, width = image.shape[:2]
@@ -93,7 +93,7 @@ class People:
         return merge([[*b, self._head(image, b)] for b, _ in found], [c for _, c in found]) if heads else [b for b, _ in found]
 
     def _head(self, image, box):
-        """体の関節の位置から、頭の中心と半径を求める。後ろ向き、横向き、かがんだ人、端で切れた人にも使える。"""
+        """後ろ向き、横向き、かがんだ人、端で切れた人でも分かるように、体の関節の位置から求める。"""
         import cv2
 
         x, y, w, h, _ = box
@@ -114,7 +114,7 @@ class People:
 
 
 def head_from(at, sure, tall):
-    """鼻、目、耳 (0-4) と肩 (5, 6) から、髪や帽子まで入る円を決める。頭がはっきりしなければ None。"""
+    """at は 0-4 が鼻、目、耳、5 と 6 が肩。頭がはっきりしなければ None。"""
     seen = sure[:5] > 0.3
     if seen.sum() < 2:
         return None
@@ -145,7 +145,7 @@ def overlap(a, b):
 
 
 def at_seam(boxes, left, top, right, bottom):
-    """タイルの境目で切れたと思われる枠。端の値 (None なら画面の端) との差を、枠の大きさに応じて緩く見る。"""
+    """端の値は、画面の端なら None。"""
     out = np.zeros(len(boxes), bool)
     for edge, near_side, size in ((left, boxes[:, 0], boxes[:, 2]), (top, boxes[:, 1], boxes[:, 3]),
                                   (right, boxes[:, 0] + boxes[:, 2], boxes[:, 2]), (bottom, boxes[:, 1] + boxes[:, 3], boxes[:, 3])):
@@ -155,24 +155,19 @@ def at_seam(boxes, left, top, right, bottom):
 
 
 def unfounded(boxes, whole):
-    """タイルをほぼ覆うのに、点数が低く、画面全体の検出 (whole) にも裏付けの無い枠。木立や空を人と誤ったものが多い。
-
-    それほど大きく写る人は、ほとんどの場合、画面全体を縮めた画像でも見つかる。
-    ぼけや暗さで見つからないこともあるので、除いた所は「怪しい所」に載せる。
-    """
+    """木立や空を人と誤ったものが多い。大きく写る人は、ほとんどの場合、画面全体を縮めた画像 (whole) でも見つかる。"""
     large = (boxes[:, 2] > 0.9 * TILE) & (boxes[:, 3] > 0.9 * TILE) & (boxes[:, 4] < 0.7)
     return np.array([bool(big) and not any(overlap(b, w)[1] > 0.1 for w in whole) for b, big in zip(boxes, large)], bool)
 
 
 def join(box, other):
-    """box を、other まで入る範囲に広げる。"""
     right, bottom = max(box[0] + box[2], other[0] + other[2]), max(box[1] + box[3], other[1] + other[3])
     box[0], box[1] = min(box[0], other[0]), min(box[1], other[1])
     box[2], box[3] = right - box[0], bottom - box[1]
 
 
 def tidy(boxes, cut, width, height):
-    """ほぼ重なる枠を、合わせた範囲の 1 つにする。戻り値は (枠, 境目で切れた枠かどうか) の並び。
+    """戻り値は (枠, 境目で切れた枠かどうか) の並び。
 
     点数の高い方だけを残すと、頭の切れた枠が、頭まで入った枠より優先されることがある。
     少しだけ重なる枠は、前後に並ぶ別の人かもしれないので、ここでは減らさない。
@@ -194,9 +189,9 @@ def tidy(boxes, cut, width, height):
 
 
 def merge(people, cut):
-    """同じ人の重複を、頭の位置からまとめる。cut は、タイルの境目で切れた枠かどうか。
+    """cut は、タイルの境目で切れた枠かどうか。
 
-    頭の見つからない枠を除くのは、別の枠の人の一部とみなせるときだけである。前に立つ子どもなどの別の人は残す。
+    前に立つ子どもなどの別の人を消さないように、別の枠の人の一部とみなせるときだけ除く。
     """
     kept = []
     for p, piece in sorted(zip(people, cut), key=lambda q: (q[0][5] is None, -q[0][4])):
@@ -220,7 +215,6 @@ def merge(people, cut):
 
 
 def detect(job):
-    """選んだコマで人を探す。read は、そのコマだけを BGR で書き出す ffmpeg の引数。"""
     width, height = job["width"], job["height"]
     finder = People(job["person"], job["pose"], job["gpu"], job["threads"], job["score"])
     size, found, waiting = width * height * 3, [], deque()
@@ -251,7 +245,6 @@ def detect(job):
 
 
 def crowds(job):
-    """縮小画像ごとに、写っている人の数を数える。見本に向く所を選ぶためだけに使う。"""
     import cv2
 
     finder = People(job["person"], job["pose"], job["gpu"], job["threads"], 0.4)
@@ -259,7 +252,7 @@ def crowds(job):
 
 
 def camera(centre, steps, count):
-    """始めのコマの座標から、各コマの座標へ移す行列。カメラの揺れを除いて人の動きを追うために使う。"""
+    """カメラの揺れを除いて、人の動きを追うために使う。"""
     out = [np.eye(3)]
     for dx, dy, angle in steps[:count - 1]:
         cos, sin = np.cos(angle), np.sin(angle)
@@ -269,7 +262,6 @@ def camera(centre, steps, count):
 
 
 def carry(box, start, end):
-    """枠の中心を、あるコマの座標から別のコマの座標へ移す。"""
     x, y, _ = end @ np.linalg.solve(start, np.array([box[0] + box[2] / 2, box[1] + box[3] / 2, 1.0]))
     return [x - box[2] / 2, y - box[3] / 2, box[2], box[3], *box[4:]]
 
@@ -285,10 +277,7 @@ def near(a, b, lost=False):
 
 
 def link(frames, views, patience, every):
-    """コマごとの枠を、人ごとにつなぐ。patience コマまでは、見えなくなっても続きを待つ。
-
-    見失ったあとは条件を厳しくする。去った人と別の人をつなぐと、間を補うぼかしが、誰もいない所を横切る。
-    """
+    """見失ったあとは条件を厳しくする。去った人と別の人をつなぐと、間を補うぼかしが、誰もいない所を横切る。"""
     done, live = [], []
     for index, boxes in frames:
         done += [t for t in live if index - t[-1][0] > patience]
@@ -316,7 +305,7 @@ def link(frames, views, patience, every):
 
 
 def area_of(box, target, margin, ratio):
-    """1 人の枠から、ぼかす楕円 (中心 x, y, 半径 x, y) を決める。ratio は画面の高さ (幅を 1 とする)。"""
+    """戻り値は (中心 x, y, 半径 x, y)。ratio は画面の高さ (幅を 1 とする)。"""
     x, y, w, h, _, head = box
     if target == "body" or h < 0.05 * ratio:
         rx, ry, cx, cy = w / 2 * 1.2, h / 2 * 1.15, x + w / 2, y + h / 2
@@ -331,7 +320,6 @@ def area_of(box, target, margin, ratio):
 
 
 def regions(job):
-    """検出を人ごとにつなぎ、使うコマのすべてについて、ぼかす楕円を決める。"""
     frames, count, indexes = job["frames"], job["count"], job["indexes"]
     offset, steps, centre = job["offset"], np.load(job["motion"])["steps"], (0.5, job["ratio"] / 2)
     views = camera(centre, steps[offset:offset + count - 1], count)
@@ -378,7 +366,7 @@ def regions(job):
 
 
 def _at(shapes, i, views, patience, sure=False):
-    """コマ i での範囲。検出したコマの間は、カメラの動きを除いて補う。sure は、人が決めた範囲なので広げないとき。"""
+    """sure は、人が決めた範囲なので広げないとき。"""
     after = next((k for k, (j, _) in enumerate(shapes) if j >= i), None)
     if after is None or after == 0:
         j, a = shapes[-1] if after is None else shapes[0]
@@ -400,7 +388,6 @@ def _move(area, start, end):
 
 
 def look(job):
-    """ぼかす場所を決めるための、目盛り付きの画像。今ぼかしている範囲を、枠で重ねる。"""
     import cv2
 
     width, height, size = job["width"], job["height"], job["width"] * job["height"] * 3

@@ -1,4 +1,4 @@
-"""地図の機能の宣言。GPX の読み取りと地図の取得は track.py、描画は card.py にある。"""
+"""地図の機能の宣言。"""
 
 from ..params import Operation, Param
 

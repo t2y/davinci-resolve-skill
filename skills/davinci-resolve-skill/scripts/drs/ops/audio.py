@@ -1,4 +1,4 @@
-"""音声の機能の宣言。処理は numpy が要るので dsp.py にある。"""
+"""音声の機能の宣言。"""
 
 from ..params import Operation, Param
 

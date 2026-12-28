@@ -1,4 +1,4 @@
-"""パス、エラー、外部コマンドの共通処理。"""
+"""共通の処理。"""
 
 import hashlib
 import json
@@ -36,7 +36,6 @@ def private_dir(path: Path) -> Path:
 
 
 def make_parents(path: Path) -> None:
-    """途中のフォルダーを作る。中間ファイルの置き場所の下では、新しく作るものを本人だけが読めるようにする。"""
     root = cache_root()
     if path != root and path.is_relative_to(root):
         for folder in reversed([p for p in path.parents if p.is_relative_to(root)]):
@@ -61,7 +60,6 @@ def info(message: str) -> None:
 
 
 def run(cmd, *, timeout=None, cwd=None, capture=False, nice=False, check=True, text=True):
-    """外部コマンドを制限時間付きで実行する。失敗は標準エラーの末尾を添えて知らせる。"""
     cmd = [str(c) for c in cmd]
     if nice:
         cmd = ["nice", "-n", "10", *cmd]
@@ -81,7 +79,7 @@ def run(cmd, *, timeout=None, cwd=None, capture=False, nice=False, check=True, t
 
 
 def digest(value) -> str:
-    """JSON にできる値の、並び順によらないハッシュ。"""
+    """辞書のキーの順によらない。"""
     raw = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -117,7 +115,6 @@ def hms(seconds: float) -> str:
 
 
 def parse_time(value) -> float:
-    """秒の数値か、`1:02:03.5` の形の時刻を秒にする。"""
     if isinstance(value, bool):
         raise SkillError(f"時刻を読めません: {value!r}")
     try:

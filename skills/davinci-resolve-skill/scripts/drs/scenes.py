@@ -1,4 +1,4 @@
-"""構成案の場面から、コマ番号、揺れの補正、ぼかす範囲、地図を求める。"""
+"""構成案の場面から、段階に共通の値を求める。"""
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -15,7 +15,6 @@ RESOLVE_NOTE = "注意: 下見と見本では、Resolve の補正の代わりに
 
 
 def compile_scenes(project: Project, plan: dict) -> list:
-    """構成案の場面に、素材のコマ番号と、完成品の中の位置を加える。"""
     sources = {s["id"]: s for s in project.sources()}
     fps, at, out = project.data["output"]["fps"], 0, []
     for scene in plan["scenes"]:
@@ -44,7 +43,7 @@ def prepare(project: Project, plan: dict) -> list:
 
 @dataclass(frozen=True)
 class Shot:
-    """構成案の 1 つの場面と、画素を変えるもの。whole は、つなぎの重ね合わせの分だけ前後に広げた範囲。"""
+    """whole は、つなぎの重ね合わせの分だけ前後に広げた範囲。"""
 
     scene: dict
     whole: dict
@@ -54,7 +53,6 @@ class Shot:
 
 
 def shots(project: Project, plan: dict, scenes: list, signals: dict, size: dict, hide: bool = True) -> list:
-    """下見と本番で使う、場面ごとの補正、ぼかし、地図を決める。"""
     wide = [widened(plan, s) for s in scenes]
     wholes = [w for w, _, _ in wide]
     if any(s["params"]["stabilize"]["method"] == "resolve" for s in scenes):
@@ -67,25 +65,23 @@ def shots(project: Project, plan: dict, scenes: list, signals: dict, size: dict,
 
 
 def report(rows: list) -> dict:
-    """かけた処理のまとめ。結果の表示と設定の記録に使う。rows は (場面, Effects) の並び。"""
+    """rows は (場面, Effects) の並び。"""
     scenes, effects = [s for s, _ in rows], [e for _, e in rows]
     return {"stabilized": stable_table(scenes, [e.fix for e in effects]), "blurred": blur.table(scenes, [e.hide for e in effects]),
             "map": map_table(scenes, [e.card for e in effects])}
 
 
 def scene_card(project: Project, scene: dict, size: dict, signals: dict) -> dict | None:
-    """場面に出す地図。出さない場面では None。"""
     return overlay.card(project, scene, scene["track"], scene["map"], size, signals[scene["source"]]["proxy"]) if scene.get("map") else None
 
 
 def map_table(scenes: list, cards: list) -> dict | None:
-    """地図を出した場面と、動画の説明に書く出典。"""
     rows = [{"scene": s["id"], "place": c["place"], "seconds": round(c["seconds"], 1)} for s, c in zip(scenes, cards) if c]
     return {"scenes": rows, "credit": track.MAPS[track.SOURCE]["credit"]} if rows else None
 
 
 def widened(plan: dict, scene: dict) -> tuple:
-    """つなぎの重ね合わせの分だけ前後に広げた場面と、前後のコマ数。"""
+    """戻り値は (広げた場面, 前に足したコマ数, 後ろに足したコマ数)。"""
     # 頭と終わりのつなぎが重ならないように、場面の長さの半分までにする
     lap = min(round(plan["params"]["condense"]["dissolve_seconds"] * float(Fraction(scene["fps"])) / 2), scene["out"] // 2)
     before, after = handles(scene, lap)
@@ -93,7 +89,6 @@ def widened(plan: dict, scene: dict) -> tuple:
 
 
 def _hidden(project: Project, wide: list, signals: dict) -> list:
-    """つなぎの分を含む場面ごとの、ぼかす範囲。"""
     todo = [w for w in wide if blur.wanted(w)]
     if not todo:
         return [None] * len(wide)
@@ -104,6 +99,6 @@ def _hidden(project: Project, wide: list, signals: dict) -> list:
 
 
 def stable_table(scenes: list, fixes: list) -> list:
-    """補正した場面の、1 コマごとの回転 (度) の補正前と補正後。"""
+    """回転の単位は、完成品の 1 コマごとの度。"""
     return [{"scene": s["id"], "method": f["method"], "zoom": f["zoom"], "roll_before": f["before"],
              "roll_after": f["after"] if f["method"] == "auto" else None} for s, f in zip(scenes, fixes) if f]

@@ -1,4 +1,4 @@
-"""本番の画質で、処理の前と後、設定を変えた案を並べる短い見本。"""
+"""本番の画質で比べる、短い見本。"""
 
 import math
 from fractions import Fraction
@@ -20,7 +20,7 @@ from .video import Effects, measure_fix, motion_file, render_scene, step_of
 
 
 def pick_samples(scenes: list, signals: dict, count: int = 2, length: int = 15, crowd=()) -> list:
-    """処理の良し悪しが出やすい所を選ぶ。声と動きがともにある所、最も揺れる所、人が多く写る所。"""
+    """処理の良し悪しが出やすい所を選ぶ。"""
     talk, shake = [], []
     for s in scenes:
         sig, a, b = signals[s["source"]], math.ceil(s["start"]), int(source_time(s, s["end_frame"]))
@@ -43,7 +43,7 @@ def pick_samples(scenes: list, signals: dict, count: int = 2, length: int = 15, 
 
 
 def sample_frames(scene: dict, t: float, speed: float, length: int) -> int:
-    """見本のコマ数。早送りは速さを比べるものなので、場面の外でも、素材の終わりまで使う。"""
+    """早送りは速さを比べるものなので、場面の外まで使う。"""
     src, fps = scene["file"], Fraction(scene["fps"])
     if scene["kind"] == "fast":
         return int(min(length, (src["duration"] - t) / speed - 0.1) * fps)
@@ -51,7 +51,6 @@ def sample_frames(scene: dict, t: float, speed: float, length: int) -> int:
 
 
 def sample(project: Project, at=None, variants=None, length: int = 15, speeds=None) -> dict:
-    """本番の画質で、処理の前と後、設定を変えた案を並べる。早送りの場面では、速さを変えた案も並べられる。"""
     project.require("brief", "plan", "preview")
     plan, signals = project.plan(), load_signals(project)
     scenes = {s["id"]: s for s in prepare(project, plan)}
@@ -119,7 +118,6 @@ def _check_variant(change: dict) -> None:
 
 
 def _check_map(scene: dict, change: dict, changed: dict) -> None:
-    """地図の案のうち、その場面では違いが出ないものを断る。"""
     if not change.get("map"):
         return
     wanted = change["map"].get("show")
@@ -135,7 +133,6 @@ def _check_map(scene: dict, change: dict, changed: dict) -> None:
 
 def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: float, signals: dict, variants: list, length: int, folder: Path, made: list,
                   balance: dict) -> None:
-    """1 か所の見本を、処理の前、後、設定を変えた案の順に作る。"""
     source, fps, fast = scene["file"], Fraction(scene["fps"]), scene["kind"] == "fast"
     frames = sample_frames(scene, t, speed, length)
     first = frame_at(t, source["fps"])
@@ -152,8 +149,7 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
     inside = speed == scene["speed"] and clip["end_frame"] <= scene["end_frame"]
     seconds = frames / float(fps)
     for name, params in cases.items():
-        # 本番と同じ拡大率になるように、場面の全体で測った補正から、見本の分を使う。
-        # 場面に収まらない見本と、速さを変えた見本では、見本の範囲だけを測るので、拡大率は本番と違うことがある
+        # 本番と同じ拡大率になるように、できるだけ場面の全体で測る
         whole = {**(widened(plan, scene)[0] if inside else clip), "params": params}
         fix = measure_fix(project, whole, signals[scene["source"]]["proxy"])
         proxy, shift = signals[scene["source"]]["proxy"], first - whole["first"]
@@ -187,7 +183,7 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
 
 
 def _sample_card(project: Project, scene: dict, seconds: float, signals: dict) -> dict | None:
-    """見本の地図。どの隅に、どう出るかを確かめるため、地図を出す場面では、見本の始めから出す。"""
+    """どの隅に、どう出るかを確かめるため、見本の始めから出す。"""
     p = scene["params"]["map"]
     if not scene.get("track") or p["show"] == "off" or not (scene["map"] or p["show"] == "on"):
         return None

@@ -1,4 +1,4 @@
-"""要望書と構成案の形式を検査する。"""
+"""要望書と構成案の検査。"""
 
 import math
 from pathlib import Path
@@ -25,7 +25,6 @@ def empty_brief() -> dict:
 
 
 def find_source(sources: list, name) -> dict:
-    """素材を、番号 (s01)、ファイル名、拡張子を除いたファイル名のどれかで探す。"""
     want = str(name).strip().casefold()
     names = lambda s: {s["id"].casefold(), Path(s["path"]).name.casefold(), Path(s["path"]).stem.casefold()}
     found = [s for s in sources if want in names(s)]
@@ -36,7 +35,6 @@ def find_source(sources: list, name) -> dict:
 
 
 def highlights(brief: dict, sources: list) -> list:
-    """要望書の、早送りにも省略にもしない区間を、素材の番号と秒に直す。"""
     out = []
     for item in brief.get("highlights") or []:
         if not isinstance(item, dict) or set(item) - {"file", "from", "to", "name"} or not {"file", "from", "to"} <= set(item):
@@ -50,7 +48,7 @@ def highlights(brief: dict, sources: list) -> list:
 
 
 def check_highlights(wanted: list, scenes: list, sources: list) -> None:
-    """早送りにしないと決めた区間が、等速の場面ですべて使われているか。手直しで外れても気付けるようにする。"""
+    """構成案の手直しで外れても、気付けるようにする。"""
     lengths, lost = {s["id"]: s["duration"] for s in sources}, []
     for h in wanted:
         # 場面は 1 秒ごとに区切るので、素材の終わりの 1 秒に満たない分は入らないことがある
@@ -87,7 +85,6 @@ def check_areas(where: str, params: dict, start: float, end: float) -> None:
 
 
 def check_plan(plan: dict, sources: list, wanted: list = ()) -> dict:
-    """構成案を検査し、時刻を秒に、速さを数値に、パラメーターを確定値に直して返す。"""
     if not isinstance(plan, dict) or not isinstance(plan.get("scenes"), list) or not plan["scenes"]:
         raise SkillError("構成案に scenes がありません")
     unknown = set(plan) - {"title", "profile", "params", "scenes"}

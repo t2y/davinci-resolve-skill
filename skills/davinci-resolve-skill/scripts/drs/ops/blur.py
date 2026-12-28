@@ -1,4 +1,4 @@
-"""ぼかしの機能の宣言。人の検出と追跡は people.py、画素の処理は motion.py にある。"""
+"""ぼかしの機能の宣言。"""
 
 from ..params import Operation, Param
 

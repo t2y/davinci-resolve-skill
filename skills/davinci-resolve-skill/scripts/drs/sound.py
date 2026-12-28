@@ -1,4 +1,4 @@
-"""場面の音声を作り、つなぎ、曲を加え、完成品の音量に仕上げる。計算は numpy が要るので dsp.py にある。"""
+"""場面の音声と、全体の音量。"""
 
 import math
 from fractions import Fraction
@@ -23,10 +23,7 @@ def used_samples(scene: dict) -> int:
 
 
 def _lift(project: Project, target: float, wavs: list) -> float:
-    """会話を目標の音量にする増幅 (dB)。
-
-    音割れを防ぐ処理は音量も下げる。どれだけ下がるかは方法で違うので、完成品と同じ処理をかけて測る。
-    """
+    """単位は dB。"""
     def make(out):
         joined, lift = out.with_name(out.name + ".wav"), 0.0
         for _ in range(ADJUST):
@@ -42,7 +39,7 @@ def _lift(project: Project, target: float, wavs: list) -> float:
 
 
 def _talk(project: Project, wavs: list) -> float:
-    """仕上げた会話の大きさ (LUFS)。曲の音量の基準にする。"""
+    """単位は LUFS。曲の音量の基準にする。"""
     def make(out):
         joined = out.with_name(out.name + ".wav")
         concat(wavs, joined)
@@ -54,14 +51,11 @@ def _talk(project: Project, wavs: list) -> float:
 
 
 def talk_scenes(scenes: list, wavs: list) -> list:
-    """会話のある等速の場面。無ければ全部。"""
     return [w for s, w in zip(scenes, wavs) if s["kind"] == "normal"] or list(wavs)
 
 
 def scene_tracks(project: Project, scenes: list, signals: dict, balance: dict | None = None) -> dict:
-    """場面ごとの音声を、前の場面と重ね、完成品の大きさにし、曲を加えて仕上げる。
-
-    曲は、大きさを仕上げた会話に加える。先に混ぜると、あとで全体を大きくしたときに会話の山だけが抑えられ、曲との差が縮む。
+    """曲は、大きさを仕上げた会話に加える。先に混ぜると、あとで全体を大きくしたときに会話の山だけが抑えられ、曲との差が縮む。
     balance は、会話を大きくする幅 (lift) と、その結果の大きさ (talk)。見本では、全体で決めた値を渡す。
     audible は音が鳴るかどうか。無音の素材や、音を消した場面だけのこともあるので、書き出しの検証では、ここで作った音と比べる。
     """
@@ -108,10 +102,7 @@ def _with_music(project: Project, scenes: list, wavs: list, songs: dict, levels:
 
 
 def scene_audio(project: Project, scene: dict, signals: dict) -> tuple:
-    """場面だけの音声を作る。次の場面に重ねるため、終わりを OVERLAP より少し長くする。
-
-    戻り値は (WAV, 見つけた他人の声の候補, 最も大きい音)。完成品には、つないだあとの scene_tracks の音を使う。
-    """
+    """戻り値は (WAV, 見つけた他人の声の候補, 最も大きい音)。"""
     source = scene["file"]
     # 全体に対する指定と曲の音量は、場面だけの音には関わらない
     spec = REGISTRY["audio"].params
@@ -133,7 +124,7 @@ def _render_audio(job: dict, out: Path) -> None:
 
 
 def check_music(uses: list) -> None:
-    """曲の指定の抜けと誤りを、処理を始める前に知らせる。uses は (場面の種類, audio の設定) の並び。"""
+    """処理を始める前に知らせる。uses は (場面の種類, audio の設定) の並び。"""
     for kind, audio in uses:
         if audio["normal" if kind == "normal" else "fast"] == "music" and not audio["music"]:
             raise SkillError("audio.music に、曲のファイルかフォルダーを指定してください")
@@ -147,7 +138,7 @@ def _limited(gain: float) -> str:
 
 
 def finishing(source: Path, lufs: float) -> tuple:
-    """目標の音量にするための増幅と、そのときの音量。"""
+    """戻り値は (増幅, そのときの音量)。"""
     gain, measured = 0.0, music.loudness(source)
     # 音割れを防ぐ処理は音量も下げるので、かけたあとの音量を測って合わせ直す
     for _ in range(ADJUST):
@@ -159,11 +150,7 @@ def finishing(source: Path, lufs: float) -> tuple:
 
 
 def master(source: Path, out: Path, lufs: float | None, video: list) -> None:
-    """映像と音声だけの mp4 にする。長さは映像に合わせる。
-
-    lufs を渡すと、全体をその音量に合わせる。scene_tracks で仕上げた音には渡さない。
-    もう一度大きくすると、抑えられない曲だけが大きくなる。
-    """
+    """lufs は、仕上げ済みの音には渡さない。もう一度大きくすると、抑えられない曲だけが大きくなる。"""
     gain = 0.0 if lufs is None else finishing(source, lufs)[0]
     chain = _limited(gain) if gain else ""
     if probe(source)["codec"] == "hevc":

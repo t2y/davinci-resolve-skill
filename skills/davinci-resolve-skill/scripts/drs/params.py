@@ -64,7 +64,7 @@ class Param:
 
 
 def _area(name: str, item) -> dict:
-    """場所を指定したぼかし。隠したつもりの所が残らないように、読み取れない指定は断る。"""
+    """隠したつもりの所が残らないように、読み取れない指定は断る。"""
     if not isinstance(item, dict) or set(item) - {"points", "from", "to"} or not isinstance(item.get("points"), list) or not item["points"]:
         raise SkillError(f"{name} の項目に書けるのは points (必須)、from、to です: {item!r}")
     points = []
@@ -108,7 +108,6 @@ def profiles_dir() -> Path:
 
 
 def load_profile(name: str) -> dict:
-    """同梱のプロファイルの名前か、利用者の JSON ファイルのパスを読む。"""
     bundled = profiles_dir() / f"{name}.json"
     path = Path(name).expanduser() if name.endswith(".json") or "/" in name else bundled
     if not path.is_file():
@@ -137,14 +136,14 @@ def parse_set(items) -> dict:
 
 
 def refused(registry: dict, change: dict, sample: bool = False) -> list:
-    """change のうち、場面 (sample なら見本の案) では変えられないものの名前。黙って無視すると、効いたと誤解される。"""
+    """黙って無視すると、効いたと誤解されるものの名前。"""
     allowed = lambda p: p.compares() if sample else not p.whole
     return [f"{op}.{name}" for op, values in change.items() if op in registry and isinstance(values, dict)
             for name in values if name in registry[op].params and not allowed(registry[op].params[name])]
 
 
 def resolve_params(registry: dict, *layers: dict) -> dict:
-    """既定値に、前から順に層を重ねる。後の層が優先される。"""
+    """後の層が優先される。"""
     result = {op.name: {k: p.default for k, p in op.params.items()} for op in registry.values()}
     for layer in layers:
         for op_name, values in (layer or {}).items():

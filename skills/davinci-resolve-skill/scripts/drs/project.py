@@ -127,7 +127,7 @@ class Project:
         write_json(self.cache / name, value)
 
     def record(self, stage: str) -> dict:
-        """段階の成果物の記録。今の構成案から作ったものでなければ、無いのと同じに扱う。"""
+        """今の構成案から作ったものでなければ、無いのと同じに扱う。"""
         path = self.cache / RECORDS[stage]
         found = read_json(path) if path.is_file() else None
         if not found or found.get("plan") != digest(self.plan()):
@@ -136,7 +136,7 @@ class Project:
         return found
 
     def cached(self, group: str, key, suffix: str, make) -> Path:
-        """同じ入力と設定なら前の結果を使う。途中で止まった結果が残らないよう、出来てから名前を付ける。"""
+        """途中で止まった結果が残らないよう、出来てから名前を付ける。"""
         folder = private_dir(self.cache / group)
         path = folder / f"{digest([__version__, PIPELINE, group, key])[:24]}{suffix}"
         # 同じ範囲を 2 度使う構成案では、並べて進める仕事のキーが重なる。先の 1 つを待って、その結果を使う

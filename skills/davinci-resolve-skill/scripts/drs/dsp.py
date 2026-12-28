@@ -1,4 +1,4 @@
-"""声の判定と音声の処理。numpy と ONNX Runtime が要るので、setup が用意した Python で別プロセスとして動かす。"""
+"""声の判定と音声の処理。numpy などが要るので、別のプロセスで動かす。"""
 
 import json
 import subprocess
@@ -38,7 +38,6 @@ def db(x):
 
 
 def channel_mode(stereo):
-    """左右が別々の話者のマイクか、同じ音かを見分ける。"""
     a, b = stereo[:, 0], stereo[:, 1]
     if a.std() < 1e-5 or b.std() < 1e-5:
         return "shared", 1.0
@@ -133,14 +132,13 @@ def split_speakers(prob, level):
 
 
 def voice_gain(speaking, level, wide):
-    """声の大きさを VOICE_DB に近づける増幅。声が少なければ、素材全体の値を使う。"""
     here = level[speaking]
     base = here if len(here) > 30 else wide
     return float(np.clip(VOICE_DB - np.median(base), -12, 18)) if len(base) else 0.0
 
 
 def segment_gain(speaking, level):
-    """話者を分けられない録音で、発話ごとに大きさをそろえる。発話の間は前後の値でつなぐ。"""
+    """話者を分けられない録音で使う。"""
     marks = segments(speaking, gap=6, shortest=8)
     if not marks:
         return np.zeros(len(level))
@@ -150,7 +148,6 @@ def segment_gain(speaking, level):
 
 
 def to_samples(gain_db, count):
-    """ブロックごとの増幅を滑らかにつなぎ、サンプルごとの倍率にする。"""
     k = np.hanning(7)[1:-1]
     padded = np.pad(gain_db, 2, mode="edge")
     smooth = np.convolve(padded, k / k.sum(), "valid")
@@ -159,7 +156,7 @@ def to_samples(gain_db, count):
 
 
 def calm_places(prob, level, count=16):
-    """声が無く、大きさの揺れが少ない 2 秒間を選ぶ。戻り値は開始の時刻。
+    """戻り値は開始の時刻。
 
     静かな所を選ぶだけでは息切れが混ざる。息は 1、2 秒の周期で大きさが変わるので、
     その間ずっと一定の音は、風、沢、虫など、息ではないものと考えられる。
@@ -189,11 +186,7 @@ def calm_places(prob, level, count=16):
 
 
 def ambience(bank, count, level_db):
-    """選んだ所と同じ音色の、一定の音を合成して、指定の長さと大きさの環境音にする。
-
-    録音をそのままつなぐと、小さな息や足音が混ざり、繰り返しも目立つ。
-    周波数ごとの大きさだけを使い、時間の変化は捨てるので、リズムのある音は残らない。
-    """
+    """録音をそのままつなぐと、小さな息や足音が混ざり、繰り返しも目立つので、同じ音色の音を合成する。"""
     if level_db <= -89 or not len(bank):
         return np.zeros(count, np.float32)
     size, loop = 4096, RATE * 20
@@ -279,7 +272,7 @@ def read_wav(path):
 
 
 def song_slice(songs, begin, count):
-    """つないだ曲の、begin から count サンプル。begin は繰り返しも含めた通しの位置。"""
+    """begin は繰り返しも含めた通しの位置。"""
     out, lap, loop = np.zeros((count, 2), np.float32), songs["lap"], songs["loop"]
     rise = np.sin(np.linspace(0, np.pi / 2, lap, dtype=np.float32))[:, None] if lap else np.zeros((0, 1), np.float32)
     # 前の周の最後の曲が、この周の始めに重なることがある
@@ -305,8 +298,7 @@ def song_slice(songs, begin, count):
 
 
 def song_gain(levels, begin, count, fade, total):
-    """場面ごとの音量を、fade 秒かけて滑らかに変える倍率。完成品の終わりでは消していく。"""
-    step = RATE // 100  # 10 ms ごとに計算し、間は直線でつなぐ
+    step = RATE // 100  # 10 ms
     half = max(1, int(fade * 50))
     at = begin + np.arange(-half, count // step + half + 2) * step
     ends, values = np.array([e for e, _ in levels]), np.array([v for _, v in levels])
@@ -338,8 +330,8 @@ def join(job):
 
 
 def hold_peaks(audio, limit=0.8):
-    """limit を超える山を、前後も含めて滑らかに下げる。波形の形を保つので、音が割れない。"""
-    size = RATE // 1000  # 1 ms ごとに考える
+    """山だけを切り詰めると音が割れるので、前後も含めて滑らかに下げる。"""
+    size = RATE // 1000  # 1 ms
     count = -(-len(audio) // size)
     peak = np.zeros(count * size, np.float32)
     peak[:len(audio)] = np.abs(audio).max(1)
@@ -357,7 +349,7 @@ def hold_peaks(audio, limit=0.8):
 
 
 def score(job):
-    """仕上げた会話に曲を加える。曲の大きさは、会話の大きさ (talk) を基準にする。"""
+    """talk は会話の大きさ。曲の大きさの基準にする。"""
     out, used = read_wav(job["wav"]).copy(), job["used"]
     gain = song_gain(job["levels"], job["at"], used, job["fade"], job["total"]) * 10 ** ((job["talk"] - job["song_level"]) / 20)
     out[:used] += song_slice(job["songs"], job["at"], used) * gain
@@ -400,7 +392,6 @@ def main():
         write_wav(payload["out"], join(payload))
         result = {}
     elif command == "frames":
-        # 縮小した白黒の画像の列から、動き、画面の変化、明るさを 1 秒ごとに求める
         w, h, fps = payload["width"], payload["height"], payload["fps"]
         g = np.fromfile(payload["raw"], np.uint8)
         g = g[:len(g) // (w * h) * w * h].reshape(-1, h, w).astype(np.float32)

@@ -1,4 +1,4 @@
-"""GPX の読み取り、撮影の時刻との照合、地図を出す場面の決定、地図の画像の取得。"""
+"""GPX の照合と、地図の範囲と画像。"""
 
 import bisect
 import math
@@ -52,7 +52,7 @@ def read(path: str) -> list:
 
 
 def distance(a: tuple, b: tuple) -> float:
-    """2 点の間の距離 (m)。"""
+    """単位は m。"""
     y = math.radians((a[1] + b[1]) / 2)
     return EARTH * math.hypot(math.radians(b[1] - a[1]), math.radians(b[2] - a[2]) * math.cos(y))
 
@@ -66,7 +66,7 @@ class Track:
             self.metres.append(self.metres[-1] + distance(a, b))
 
     def at(self, clock: float) -> dict | None:
-        """その時刻の位置。GPX の点の間は、時刻の割合で補う。範囲の外なら None。"""
+        """範囲の外なら None。"""
         if not self.clock[0] <= clock <= self.clock[-1]:
             return None
         i = min(len(self.clock) - 1, max(1, bisect.bisect_left(self.clock, clock)))
@@ -77,7 +77,7 @@ class Track:
 
 
 def _nearest(a: tuple, b: tuple, spot: tuple) -> float:
-    """点 a と b を結ぶ線と、spot との、最も近い所の距離 (m)。"""
+    """点 a と b を結ぶ線と、spot との間。単位は m。"""
     flat = lambda p: (math.radians(p[2] - spot[2]) * math.cos(math.radians(spot[1])) * EARTH, math.radians(p[1] - spot[1]) * EARTH)
     (x, y), (x2, y2) = flat(a), flat(b)
     dx, dy = x2 - x, y2 - y
@@ -110,7 +110,7 @@ class View:
             raise SkillError("map.hide_ends_m が長すぎて、ルートが残りません。始めと終わりから、これより離れた所が要ります")
 
     def find(self, here: dict | None) -> dict | None:
-        """at() で求めた位置の、出してよい所の中での番号と距離。隠す所なら None。"""
+        """隠す所なら None。"""
         if here is None or here["index"] not in self.index:
             return None
         i = self.index[here["index"]]
@@ -145,7 +145,7 @@ def shot_clock(source: dict) -> float | None:
 
 
 def clock_at(scene: dict, seconds: float) -> float | None:
-    """場面の始めから seconds 秒 (完成品の秒) の、撮影の時刻。"""
+    """seconds は、場面の始めからの完成品の秒。"""
     begin = shot_clock(scene["file"])
     if begin is None:
         return None
@@ -153,10 +153,7 @@ def clock_at(scene: dict, seconds: float) -> float | None:
 
 
 def choose(scenes: list, highlights: list = ()) -> tuple:
-    """地図を出す場面と、出す長さを決める。戻り値は (軌跡, {場面の番号: 秒数})。
-
-    始めと終わり、早送りにしないと決めた区間、前に出した所から every_km 進んだ所、show を on にした場面に出す。
-    """
+    """戻り値は (軌跡, {場面の番号: 秒数})。"""
     p = scenes[0]["params"]["map"]
     if not p["track"]:
         return None, {}
@@ -203,13 +200,13 @@ def _ranges(track: Track, scenes: list) -> str:
 
 # 地図の画像
 def pixel(lat: float, lon: float, zoom: int, tile: int = 256) -> tuple:
-    """ウェブメルカトル図法での、画像の中の位置。"""
+    """ウェブメルカトル図法。"""
     size = tile * 2 ** zoom
     return (lon + 180) / 360 * size, (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * size
 
 
 def frame(view: View) -> dict:
-    """地図に入れる範囲と、使う縮尺を決める。隠した所は、範囲を決めるのに使わない。"""
+    """地図の範囲から隠した場所を推し量れないように、出してよい所だけで決める。"""
     spec, points = MAPS[SOURCE], view.points
     for zoom in range(spec["zoom"][1], spec["zoom"][0] - 1, -1):
         xs, ys = zip(*(pixel(p[1], p[2], zoom, spec["tile"]) for p in points))
@@ -224,7 +221,7 @@ def frame(view: View) -> dict:
 
 
 def tiles(area: dict) -> list:
-    """要る地図の画像を、手元に無い分だけ取る。戻り値は [x, y, ファイル] の並び。"""
+    """戻り値は [x, y, ファイル] の並び。"""
     spec, z, out = MAPS[SOURCE], area["zoom"], []
     folder, size = private_dir(cache_root() / "tiles" / SOURCE), spec["tile"]
     wanted = [(x, y) for y in range(area["y"] // size, (area["y"] + area["height"]) // size + 1)

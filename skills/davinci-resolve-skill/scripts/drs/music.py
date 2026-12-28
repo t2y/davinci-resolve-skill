@@ -1,4 +1,4 @@
-"""音楽。曲を同じ大きさにそろえて順番につなぎ、場面に合わせて音量を変えながら、完成品の全体に流す。"""
+"""曲の用意と音量。"""
 
 import json
 import math
@@ -19,7 +19,6 @@ CHAIN = ("silenceremove=start_periods=1:start_threshold=-45dB,areverse,silencere
 
 
 def find(where: str | None) -> list:
-    """曲のファイル。フォルダーなら、中の曲を名前の順に並べる。あとから足した曲も、次の実行から使われる。"""
     if not where:
         return []
     path = Path(where).expanduser()
@@ -59,7 +58,7 @@ def _length(path: Path) -> int:
 
 
 def playlist(project, where: str | None) -> dict | None:
-    """つないだ曲の並び。starts は、1 周の中で各曲が始まる位置 (サンプル)。"""
+    """starts は、1 周の中で各曲が始まる位置 (サンプル)。"""
     files = find(where)
     if not files:
         return None
@@ -74,14 +73,14 @@ def playlist(project, where: str | None) -> dict | None:
 
 
 def level(scene: dict) -> float:
-    """場面での曲の音量 (会話との差、dB)。"""
+    """単位は、会話との差 (dB)。"""
     p = scene["params"]["audio"]
     treatment = p["normal" if scene["kind"] == "normal" else "fast"]
     return p["music_db"] if treatment == "music" else p["music_under_db"]
 
 
 def plan_levels(scenes: list) -> list:
-    """[終わりの位置 (サンプル), 音量] の並び。完成品の始めから数える。"""
+    """戻り値は [終わりの位置 (サンプル), 音量] の並び。完成品の始めから数える。"""
     out, at = [], 0
     for s in scenes:
         at += round(s["out"] / Fraction(s["fps"]) * RATE)
@@ -94,7 +93,6 @@ def wanted(scenes: list) -> bool:
 
 
 def summary(songs: dict | None, seconds: float) -> dict | None:
-    """利用者に示す、曲の順番と繰り返しの回数。"""
     if not songs:
         return None
     once = songs["loop"] / RATE

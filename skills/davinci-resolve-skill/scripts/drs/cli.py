@@ -1,4 +1,4 @@
-"""コマンドの引数と表示。結果は標準出力に JSON で出し、途中の知らせは標準エラーに出す。"""
+"""コマンドの引数と表示。結果の JSON だけを標準出力に出し、エージェントがそのまま読めるようにする。"""
 
 import argparse
 import json
@@ -217,7 +217,7 @@ def _review_folder(out: Path) -> Path:
 
 @contextmanager
 def _single(a, op):
-    """1 本の動画に 1 つの機能だけを使う準備と後始末。長くかかるものは、解析も始めずに断る。"""
+    """長くかかるものは、解析も始めずに断る。"""
     changes = parse_set([f"{op}.{s}" if "." not in s.partition("=")[0] else s for s in a.set or []])
     out = Path(a.output).expanduser().resolve()
     settings = out.with_name(f"{out.stem}-settings.json")
@@ -260,7 +260,7 @@ def _single(a, op):
 
 
 def _deliver(job, op: str, checked: dict, saved: dict | None = None, shown: dict | None = None) -> None:
-    """使った設定を残し、結果を表示する。saved は両方に、shown は表示だけに加える。"""
+    """saved は設定のファイルにも残し、shown は表示だけに使う。"""
     saved = saved or {}
     write_json(job.settings, {"params": {op: job.params[op]}, "result": checked, **saved})
     show({"file": str(job.out), "settings": str(job.settings), **checked, **saved, **(shown or {})})
@@ -336,7 +336,6 @@ def cmd_map(a):
 
 
 def _whole(project, params):
-    """1 本の動画の全体を、1 つの場面として扱う。"""
     source = project.sources()[0]
     n = min(scene_frames({"start": 0, "end": source["duration"], "speed": 1}, source["fps"], source["fps"])["out"], last_frame(source))
     return {"id": 1, "kind": "normal", "speed": 1, "start": 0, "stop": source["duration"], "at": 0, "first": 0, "end_frame": n, "out": n,
@@ -344,7 +343,6 @@ def _whole(project, params):
 
 
 def _picture(project, scene, out, effects) -> dict:
-    """映像だけを作り直し、元の音声を付けて置く。"""
     source, n = scene["file"], scene["out"]
     size = {k: source[k] // 2 * 2 for k in ("width", "height")}
     picture, ready = render_scene(project, scene, size, effects, mbps=45, share=True), project.cache / "single.mp4"

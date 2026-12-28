@@ -1,4 +1,4 @@
-"""場面の映像を中間ファイルにする。早送り、ぼかし、揺れの補正、地図、fps と大きさの変換を、1 回の書き出しで行う。"""
+"""場面の映像の中間ファイル。画質を落とさないように、変換を 1 回の書き出しにまとめる。"""
 
 import math
 import os
@@ -17,11 +17,11 @@ MARGIN = 3  # 滑らかにする時間の幅の何倍を、場面の前後も測
 
 @dataclass(frozen=True)
 class Effects:
-    """1 つの場面の画素を変えるもの。1 回の書き出しで、ぼかし、揺れの補正、地図の順にかける。"""
+    """1 つの場面の画素を変えるもの。"""
 
-    fix: dict | None = None  # measure_fix の結果
-    hide: dict | None = None  # blur.hidden の結果
-    card: dict | None = None  # overlay.card の結果
+    fix: dict | None = None
+    hide: dict | None = None
+    card: dict | None = None
 
     @property
     def warp(self) -> dict | None:
@@ -45,7 +45,6 @@ def threads() -> int:
 
 
 def frame_indexes(count: int, speed: float, source_fps: str, output_fps: str) -> list:
-    """完成品の各コマに使う、場面の始めから数えた素材のコマの番号。"""
     return stepped(count, frame_step(speed, source_fps, output_fps))
 
 
@@ -55,13 +54,11 @@ def stepped(count: int, step: Fraction) -> list:
 
 
 def fitted(source: dict, width: int, height: int) -> tuple:
-    """縦横比を保って width x height に収めた大きさ。"""
     scale = min(Fraction(width, source["width"]), Fraction(height, source["height"]))
     return int(source["width"] * scale) // 2 * 2, int(source["height"] * scale) // 2 * 2
 
 
 def frame_reader(path, first: int, fps: str, count: int, step: Fraction, width: int, height: int, level: str, onboard: bool, tail: str = "") -> list:
-    """必要なコマだけを、指定の大きさで読む ffmpeg の引数。"""
     start = max(0.0, (first - 0.5) / float(Fraction(fps)))
     # 間引くコマを先に捨て、4K の画像を GPU から取り出す量を減らす
     pick = f"select='gte(n,round(selected_n*{step.numerator}/{step.denominator}))'" if step > 1 else "null"
@@ -103,13 +100,13 @@ def color_filters(source: dict) -> tuple:
 
 
 def layer(shown: dict, lead: float = 0.0) -> tuple:
-    """カードを重ねるための (ffmpeg の入力の引数, 映像 [v] に重ねて [o] にするフィルター)。lead は、場面の前に余分に付けた秒数。"""
+    """lead は、場面の前に余分に付けた秒数。"""
     return (["-itsoffset", f"{shown['at'] + lead:.6f}", "-i", shown["file"]],
             f"scale=out_color_matrix=bt709:out_range=tv,format=yuva420p10le[c];[v][c]overlay=x={shown['x']}:y={shown['y']}:eof_action=pass:format=yuv420p10[o]")
 
 
 def handles(scene: dict, wanted: int) -> tuple:
-    """つなぎの重ね合わせに使う、場面の前後の余りのコマ数 (完成品のコマ)。"""
+    """単位は完成品のコマ。"""
     step = step_of(scene)
     return min(wanted, int(scene["first"] / step)), min(wanted, max(0, int((last_frame(scene["file"]) - scene["end_frame"]) / step)))
 
@@ -121,13 +118,13 @@ def with_handles(scene: dict, before: int, after: int) -> dict:
 
 
 def strength(scene: dict) -> dict:
-    """場面の速さに合う補正の強さ。早送りでは、ゆっくりした揺れも速く見えるので、別の値を使う。"""
+    """早送りでは、ゆっくりした揺れも速く見えるので、別の値を使う。"""
     p, head = scene["params"]["stabilize"], "fast_" if scene["kind"] == "fast" else ""
     return {k: p[head + k] for k in ("smooth_seconds", "max_zoom")}
 
 
 def motion_file(project: Project, scene: dict, video) -> Path:
-    """コマごとのカメラの動きと、揺れの補正の値のファイル。補正をしなくても、ぼかす人を追うために使う。"""
+    """補正をしなくても、ぼかす人を追うために使う。"""
     p, source = strength(scene), scene["file"]
     margin = math.ceil(MARGIN * p["smooth_seconds"] * scene["speed"] * Fraction(source["fps"]))
     job = {"first": scene["first"], "end": scene["end_frame"], "from": max(0, scene["first"] - margin), "to": min(last_frame(source), scene["end_frame"] + margin),
@@ -147,7 +144,7 @@ def motion_file(project: Project, scene: dict, video) -> Path:
 
 
 def measure_fix(project: Project, scene: dict, video) -> dict | None:
-    """揺れを測り、補正が要る場面なら、補正の値のファイルと大きさを返す。"""
+    """補正が要らなければ None。"""
     p = scene["params"]["stabilize"]
     if p["method"] == "off":
         return None
@@ -157,7 +154,6 @@ def measure_fix(project: Project, scene: dict, video) -> dict | None:
 
 
 def warp_proxy(project: Project, scene: dict, proxy, width: int, height: int, fix: dict, offset: int) -> Path:
-    """下見に使う軽い写しに、本番と同じ補正をかける。間引かずに、場面の全部のコマを残す。"""
     count = scene["end_frame"] - scene["first"]
     start = max(0.0, (scene["first"] - 0.5) / float(Fraction(scene["file"]["fps"])))
     level, marks = color_filters(probe(Path(proxy)))
@@ -175,7 +171,7 @@ def warp_proxy(project: Project, scene: dict, proxy, width: int, height: int, fi
 
 def render_scene(project: Project, scene: dict, output: dict, effects: Effects = UNTOUCHED, offset: int = 0, mbps: float = INTERMEDIATE_MBPS,
                  share: bool = False, lead: float = 0.0) -> Path:
-    """場面を中間ファイルにする。offset は補正を測った始まりから場面までのコマ数、lead は地図を出す前に余分に付けた秒数。"""
+    """offset は補正を測った始まりから場面までのコマ数、lead は地図を出す前に余分に付けた秒数。"""
     source, count = scene["file"], scene["out"]
     size = {"width": output["width"], "height": output["height"]}
     width, height = fitted(source, **size)

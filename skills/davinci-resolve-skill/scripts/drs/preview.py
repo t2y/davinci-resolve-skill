@@ -1,4 +1,4 @@
-"""軽い写しで全編をつないだ下見と、ぼかす場所を決めるための画像。"""
+"""下見。"""
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,7 +15,7 @@ from .video import concat, layer, threads, warp_proxy
 
 
 def _labels(project: Project, scene: dict, start: float) -> str:
-    """場面の番号と元の時刻を入れる。文字はファイルで渡し、フィルターの記号と混ざらないようにする。"""
+    """文字はファイルで渡し、フィルターの記号と混ざらないようにする。"""
     folder = private_dir(project.cache / "labels")
     drawn = []
     # 早送りの前に入れるので、時刻は素材の中の時刻として進む
@@ -86,7 +86,7 @@ def _stable_proxy(project: Project, shot: Shot, signals: dict) -> Path | None:
 
 
 def look(project: Project, out: Path, at=None, time=None, count: int = 4, every: float = 0.5) -> dict:
-    """ぼかす場所を決めるための、目盛り付きの画像。at は (場面, 素材の時刻)、time は完成品の時刻。"""
+    """at は (場面, 素材の時刻)、time は完成品の時刻。"""
     plan = project.plan()
     scenes = prepare(project, plan)
     if time is not None:

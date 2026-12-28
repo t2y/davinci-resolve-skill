@@ -1,4 +1,4 @@
-"""地図のカードを場面ごとに作り、出す隅を決める。"""
+"""場面に重ねる地図のカード。"""
 
 import tempfile
 from fractions import Fraction
@@ -17,7 +17,7 @@ LOOKS = 5  # 隅を選ぶために調べるコマ数
 
 
 def shape(area: dict, wide: float, size: dict, tall: bool) -> dict:
-    """カードの大きさ (画素)。縦に長い地図では、画面からはみ出さないように幅を縮める。"""
+    """縦に長い地図でも、画面からはみ出さないようにする。"""
     ratio = area["height"] / area["width"]
     parts = lambda w: {"width": w // 2 * 2, "map": round(w * ratio / 2) * 2, "graph": round(w * 0.22 / 2) * 2 if tall else 0, "foot": max(12, round(w * 0.055 / 2) * 2)}
     total = lambda c: c["map"] + c["graph"] + c["foot"]
@@ -30,7 +30,6 @@ def shape(area: dict, wide: float, size: dict, tall: bool) -> dict:
 
 
 def positions(card: dict, size: dict) -> dict:
-    """隅ごとの、カードの左上の位置 (画素)。"""
     edge = round(EDGE * size["width"])
     xs = {"left": edge, "right": size["width"] - card["width"] - edge}
     ys = {"top": edge, "bottom": size["height"] - card["height"] - edge}
@@ -38,7 +37,7 @@ def positions(card: dict, size: dict) -> dict:
 
 
 def _place(project: Project, scene: dict, seconds: float, proxy: str, card: dict, size: dict) -> str:
-    """カードを出す間の映像から、空いている隅を選ぶ。下見と本番で同じになるように、どちらも軽い写しで調べる。"""
+    """下見と本番で同じ隅になるように、どちらも軽い写しで調べる。"""
     wanted = scene["params"]["map"]["place"]
     if wanted != "auto":
         return wanted
@@ -60,7 +59,7 @@ def _place(project: Project, scene: dict, seconds: float, proxy: str, card: dict
 
 
 def card(project: Project, scene: dict, track: Track, seconds: float, size: dict, proxy: str) -> dict:
-    """場面に重ねるカード。at は、場面の始めからの秒。"""
+    """at は、場面の始めからの秒。"""
     p, spec, fps = scene["params"]["map"], MAPS[SOURCE], float(Fraction(scene["fps"]))
     view = View(track, p["hide_ends_m"])
     area, points = frame(view), view.points

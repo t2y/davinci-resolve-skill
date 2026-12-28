@@ -1,4 +1,4 @@
-"""揺れの補正の機能の宣言。計算は numpy と OpenCV が要るので motion.py にある。"""
+"""揺れの補正の機能の宣言。"""
 
 from ..params import Operation, Param
 

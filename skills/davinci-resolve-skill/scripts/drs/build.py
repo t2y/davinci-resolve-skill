@@ -1,4 +1,4 @@
-"""本番と完成。同意のある構成案を Resolve で書き出し、確かめてから渡す。"""
+"""本番と完成。"""
 
 import re
 from contextlib import contextmanager
@@ -26,10 +26,7 @@ def frame_rate_name(fps: str) -> str:
 
 
 def join_scenes(project: Project, jobs: list) -> tuple:
-    """中間ファイルを、画質を変えずに 1 本につなぐ。戻り値は (並べ方の指示, つないだファイル)。
-
-    Resolve は、素材のファイルの数だけ GPU のメモリーを使う。場面ごとに分けて渡すと、8 GB の GPU では、4K の 13 場面で足りなくなった。
-    """
+    """Resolve は、素材のファイルの数だけ GPU のメモリーを使う。場面ごとに分けて渡すと、8 GB の GPU では、4K の 13 場面で足りなくなった。"""
     folder = project.cache / "scene"
     parts = [j for j in jobs if Path(j["video"]).parent == folder]
     files = list(dict.fromkeys(j["video"] for j in parts))
@@ -50,7 +47,7 @@ def safe_name(title: str) -> str:
 
 def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = False, single: bool = False,
           review: Path | None = None) -> dict:
-    """single は、1 本の動画を短くする単独の実行。段階ごとの同意は求めない。長いものは、始める前に cli.py が断る。"""
+    """single は、1 本の動画を短くする単独の実行。段階ごとの同意は求めない。"""
     plan, signals = project.plan(), load_signals(project)
     scenes, output = prepare(project, plan), project.data["output"]
     cost = estimate(scenes)
@@ -72,7 +69,6 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
         if s["kind"] == "fast" or shot.effects:
             video, first = str(render_scene(project, shot.whole, output, shot.effects, lead=shot.before / float(Fraction(s["fps"])))), shot.before
             end = first + s["out"]
-        # 隣り合う 2 つの場面の両方に余りがあるときだけ重ねる
         room = min(shot.after, made[i].before) if i < len(made) else 0
         jobs.append({"id": s["id"], "video": video, "first": first, "end": end, "audio": str(wav), "out": s["out"], "dissolve": room * 2,
                      "stabilize": bool(fix and fix["method"] == "resolve")})
@@ -131,7 +127,7 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
 
 @contextmanager
 def _explained(single: bool):
-    """Resolve の書き出しの失敗に、試すことを添える。単独の実行では、中間ファイルを消すので続きからは作れない。"""
+    """単独の実行では中間ファイルが残らないので、続きからは作れない。"""
     try:
         yield
     except SkillError as e:
@@ -144,7 +140,6 @@ def _explained(single: bool):
 
 
 def finish(project: Project, overwrite: bool = False) -> dict:
-    """利用者が draft を最後まで確かめたあとに、draft の付かない名前にする。"""
     project.require("draft")
     record = project.record("draft")
     draft = Path(record["file"])

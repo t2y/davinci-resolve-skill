@@ -1,4 +1,4 @@
-"""地図のカードを描き、透明度の付いた動画にする。出す隅も選ぶ。numpy と OpenCV が要るので、別プロセスとして動かす。"""
+"""地図のカードの描画。numpy などが要るので、別のプロセスで動かす。"""
 
 import json
 import subprocess
@@ -12,7 +12,7 @@ FADE = 0.4  # 秒
 
 
 def _path(image, points, breaks, colour, width):
-    """線を描く。breaks の点からは、前とつながずに描き始める。"""
+    """breaks は、前の点とつながない点の番号。"""
     import cv2
 
     for part in np.split(points, [b for b in breaks if b < len(points)]):
@@ -27,7 +27,6 @@ def _dot(image, at, radius, colour):
 
 
 def background(job):
-    """タイルを並べ、ルート全体を描いた地図。"""
     import cv2
 
     image = np.full((job["height"], job["width"], 3), 240, np.uint8)
@@ -42,7 +41,6 @@ def background(job):
 
 
 def profile(metres, heights, now, width, height):
-    """標高のグラフ。歩いた所を塗り、距離と標高を書く。"""
     import cv2
 
     image, low, high = np.full((height, width, 3), 255, np.uint8), heights.min(), max(heights.max(), heights.min() + 30)
@@ -62,7 +60,6 @@ def profile(metres, heights, now, width, height):
 
 
 def draw(job):
-    """コマごとの位置を描き、ffmpeg に渡す。同じ絵が続くときは描き直さない。"""
     import cv2
 
     base, route = background(job), np.array(job["route"], float)
@@ -100,7 +97,6 @@ def draw(job):
 
 
 def corners(job):
-    """四隅のうち、人と細かい物の少ない隅を選ぶ。"""
     import cv2
     from people import People
 

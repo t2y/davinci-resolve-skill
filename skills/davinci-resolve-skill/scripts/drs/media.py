@@ -1,4 +1,4 @@
-"""素材の形式を読み、続きのファイルと重複を見分ける。元のファイルは読むだけにする。"""
+"""素材の形式と、続きのファイルの見分け。"""
 
 import json
 import math
@@ -19,7 +19,7 @@ RATES = [Fraction(n, d) for n, d in ((24000, 1001), (24, 1), (25, 1), (30000, 10
 
 
 def _packets(path: Path, stream: int, interval: str | None) -> list:
-    """(始まり, 終わり) の時刻。音声と映像の中身は復号しない。"""
+    """戻り値は (始まり, 終わり) の時刻。"""
     pick = ["-read_intervals", interval] if interval else []
     raw = run(["ffprobe", "-v", "error", *pick, "-select_streams", str(stream), "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", path],
               capture=True, timeout=1800).stdout
@@ -33,10 +33,7 @@ def _packets(path: Path, stream: int, interval: str | None) -> list:
 
 
 def _length(path: Path, stream: dict, container: dict) -> float | None:
-    """流れの実際の長さ。
-
-    MKV は流れごとの長さを持たないので、始まりと終わりの近くの時刻から求める。
-    """
+    """MKV は流れごとの長さを持たないので、始まりと終わりの近くの時刻から求める。"""
     if {"mov", "mp4"} & set(container["format_name"].split(",")) and stream.get("duration"):
         return float(stream["duration"])
     index, begin = stream["index"], float(container.get("start_time") or 0)
@@ -113,7 +110,6 @@ def check_unchanged(sources: list) -> None:
 
 
 def name_time(source: dict):
-    """名前の中の撮影時刻。無ければ None。"""
     m = re.search(r"(20\d{6})[_-]?(\d{6})", Path(source["path"]).name)
     if m:
         try:
@@ -124,7 +120,6 @@ def name_time(source: dict):
 
 
 def _shot_at(source: dict):
-    """名前の中の撮影時刻。無ければ、埋め込まれた時刻を使う。"""
     if named := name_time(source):
         return named
     if source.get("created"):
@@ -136,7 +131,6 @@ def _shot_at(source: dict):
 
 
 def relate(sources: list) -> dict:
-    """撮影順に並べ、続きのファイルと、ほかをつないだだけのファイルを見つける。"""
     items = sorted(sources, key=lambda s: (_shot_at(s) or datetime.max, s["duration"], s["path"]))
     follows, duplicates = [], []
     for i, big in enumerate(items):
@@ -162,7 +156,7 @@ def relate(sources: list) -> dict:
 
 
 def uneven(source: dict) -> bool:
-    """コマの間隔が一定でない動画か。スマートフォンや画面の録画に多く、映像と音声がずれることがある。"""
+    """スマートフォンや画面の録画に多く、映像と音声がずれることがある。"""
     try:
         average, nominal = Fraction(source["avg_fps"]), Fraction(source["fps"])
     except (TypeError, ValueError, ZeroDivisionError):
@@ -188,7 +182,6 @@ def scan(paths: list) -> dict:
 
 
 def choose_output(sources: list) -> dict:
-    """解像度と fps を元の動画に合わせる。混在するときは、合計時間の長いものにする。"""
     def longest(key):
         total = {}
         for s in sources:
@@ -201,7 +194,6 @@ def choose_output(sources: list) -> dict:
 
 
 def frame_count(path: Path) -> int:
-    """映像のコマの数。MOV と MP4 では、読み通さずに分かる。"""
     text = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "default=nk=1:nw=1", path], capture=True, timeout=60).stdout
     return int(text.split()[0])
 
@@ -211,7 +203,6 @@ def frames(seconds: float, fps: str) -> int:
 
 
 def source_time(scene: dict, frame: float) -> float:
-    """場面の素材の、コマ番号に当たる時刻 (秒)。"""
     return frame / float(Fraction(scene["file"]["fps"]))
 
 
@@ -226,7 +217,7 @@ def last_frame(source: dict) -> int:
 
 
 def scene_frames(scene: dict, source_fps: str, output_fps: str) -> dict:
-    """場面を、素材のコマ番号と完成品のコマ数に直す。end_frame のコマは含まない。"""
+    """end_frame のコマは含まない。"""
     out = max(1, frames((scene["end"] - scene["start"]) / scene["speed"], output_fps))
     first = frames(scene["start"], source_fps)
     span = round(out * frame_step(scene["speed"], source_fps, output_fps))
