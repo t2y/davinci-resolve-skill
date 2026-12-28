@@ -1,4 +1,4 @@
-# davinci-resolve-skill
+# davinci resolve skill
 
 AI エージェントが、画面なしの DaVinci Resolve Studio と ffmpeg を使って動画を編集するための skill です。
 [Agent Skills](https://agentskills.io) の形式で配布します。主に Claude Code で使うことを想定しています。
