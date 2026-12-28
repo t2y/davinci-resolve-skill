@@ -19,7 +19,7 @@ from .params import load_profile, parse_set, resolve_params
 from .project import STAGES, Project, need_space
 from .util import SkillError, cache_root, hms, info, parse_time, place, private_dir, read_json, run, write_json
 from .verify import verify
-from .video import measure_fix, motion_file, render_scene
+from .video import Effects, measure_fix, motion_file, render_scene
 
 
 def show(value) -> None:
@@ -301,7 +301,7 @@ def cmd_stabilize(a):
         fix = measure_fix(project, scene, scene["file"]["path"])
         if not fix:
             raise SkillError(f"揺れが小さいので、補正しませんでした。それでも補正するなら --set from_shake=0 を付けてください (今は {params['stabilize']['from_shake']:g})")
-        checked = _picture(project, scene, out, fix=fix)
+        checked = _picture(project, scene, out, Effects(fix=fix))
         [stable] = scenes.stable_table([scene], [fix])
         _deliver(job, "stabilize", checked, {"stabilized": stable})
 
@@ -317,7 +317,7 @@ def cmd_blur(a):
                 raise SkillError(f"blur.add の時刻が、動画の長さを超えています: {area['points']}")
         found = blur.hidden(project, scene, motion_file(project, scene, scene["file"]["path"]))
         blur.check(found, out)
-        checked = _picture(project, scene, out, hide=found)
+        checked = _picture(project, scene, out, Effects(hide=found))
         rows = blur.table([scene], [found])
         checks = blur.review(project, out, _review_folder(out), [scene], [scene], [found])
         _deliver(job, "blur", checked, {"blurred": rows}, {"review": checks})
@@ -337,7 +337,7 @@ def cmd_map(a):
             raise SkillError(f"動画が短すぎて、地図を出せません。{track.SHORTEST:g} 秒以上の動画を使ってください")
         size = {k: scene["file"][k] // 2 * 2 for k in ("width", "height")}
         made = overlay.card(project, scene, route, shown[1], size, scene["file"]["path"])
-        checked = _picture(project, scene, out, card=made)
+        checked = _picture(project, scene, out, Effects(card=made))
         _deliver(job, "map", checked, {"map": scenes.map_table([scene], [made])})
 
 
@@ -349,11 +349,11 @@ def _whole(project, params):
             "fps": source["fps"], "file": source, "params": params}
 
 
-def _picture(project, scene, out, fix=None, hide=None, card=None) -> dict:
+def _picture(project, scene, out, effects) -> dict:
     """映像だけを作り直し、元の音声を付けて置く。"""
     source, n = scene["file"], scene["out"]
     size = {k: source[k] // 2 * 2 for k in ("width", "height")}
-    picture, ready = render_scene(project, scene, size, fix, mbps=45, share=True, hide=hide, card=card), project.cache / "single.mp4"
+    picture, ready = render_scene(project, scene, size, effects, mbps=45, share=True), project.cache / "single.mp4"
     sound = ["-i", source["path"], "-map", "0:v:0", "-map", "1:a:0"] if source["audio"] else ["-map", "0:v:0"]
     keep = [] if (source["audio"] or {}).get("codec") in COPYABLE_AUDIO else ["-c:a", "aac", "-b:a", "320k"]
     run(["ffmpeg", "-v", "error", "-y", "-i", picture, *sound, "-c", "copy", *keep, "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",

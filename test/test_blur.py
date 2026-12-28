@@ -224,8 +224,8 @@ class RenderTest(TempCase):
                 found = blur.hidden(project, scene, video.motion_file(project, scene, path))
                 self.assertTrue(found["any"])
                 size = {"width": 640, "height": 360}
-                bare = self.detail(video.render_scene(project, scene, size, None))
-                done = self.detail(video.render_scene(project, scene, size, None, hide=found))
+                bare = self.detail(video.render_scene(project, scene, size))
+                done = self.detail(video.render_scene(project, scene, size, video.Effects(hide=found)))
                 self.assertEqual(len(done), scene["out"])
                 self.assertGreater(bare.min(), 140)
                 self.assertLess(done.max(), 90)
@@ -253,7 +253,7 @@ class RenderTest(TempCase):
         path = self.moving()
         project, scene = self.scene(path, target="off", add=[{"points": [[2, 0.0, 0.0, 1.0, 1.0]], "from": 2, "to": 3}])
         found = blur.hidden(project, scene, video.motion_file(project, scene, path))
-        light = self.detail(video.render_scene(project, scene, {"width": 640, "height": 360}, None, hide=found))
+        light = self.detail(video.render_scene(project, scene, {"width": 640, "height": 360}, video.Effects(hide=found)))
         fps = float(Fraction(scene["fps"]))
         self.assertLess(light[round(fps) + 1:round(2 * fps) - 1].max(), 30)
         self.assertGreater(light[:round(fps) - 2].min(), 140)
@@ -288,7 +288,7 @@ class RenderTest(TempCase):
         broken = self.tmp / "broken.json"
         write_json(broken, data)
         with self.assertRaises(SkillError):
-            video.render_scene(project, scene, {"width": 640, "height": 360}, None, hide={**found, "file": str(broken)})
+            video.render_scene(project, scene, {"width": 640, "height": 360}, video.Effects(hide={**found, "file": str(broken)}))
 
     def test_確認用の一覧に_怪しい所を載せる(self):
         path = self.moving(seconds=12)

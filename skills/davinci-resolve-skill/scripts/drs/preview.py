@@ -7,7 +7,7 @@ from . import blur
 from .analyze import font, gpu, load_signals
 from .media import fingerprint, probe, source_time
 from .project import Project, need_space
-from .scenes import all_fixes, map_table, prepare, scene_card, stable_table, widened
+from .scenes import Shot, prepare, report, shots, widened
 from .sound import RATE, master, scene_tracks
 from .util import SkillError, digest, hms, info, place, private_dir, run, write_json
 from .verify import verify
@@ -38,23 +38,22 @@ def preview(project: Project) -> dict:
     need_space(project.folder, plan["seconds"] * 2.5e6 / 8)
     tracks = scene_tracks(project, scenes, signals)
     wavs, others = tracks["wavs"], tracks["events"]
-    wide, fixes = all_fixes(project, plan, scenes, signals)
+    size = project.data["output"]
+    width, height = 960, round(size["height"] * 960 / size["width"] / 2) * 2
+    # ぼかしは時間がかかるので、見本で確かめる
+    made = shots(project, plan, scenes, signals, {"width": width, "height": height}, hide=False)
     with ThreadPoolExecutor(max(1, threads() // 3)) as pool:
-        stable = list(pool.map(lambda three: _stable_proxy(project, *three, signals), zip(scenes, wide, fixes)))
-    cards = []
-    for s, wav, fix, steady in zip(scenes, wavs, fixes, stable):
+        stable = list(pool.map(lambda m: _stable_proxy(project, m, signals), made))
+    for shot, wav, steady in zip(made, wavs, stable):
+        s, fix, shown = shot.scene, shot.effects.fix, shot.effects.card
         proxy = signals[s["source"]]["proxy"]
         start = seek = source_time(s, s["first"])
         if steady:
             proxy, seek = str(steady), 0.0
-        size = project.data["output"]
-        width, height = 960, round(size["height"] * 960 / size["width"] / 2) * 2
         graph = (f"{_labels(project, s, start)},setpts=(PTS-STARTPTS)/{s['speed']},fps={s['fps']},tpad=stop_mode=clone:stop_duration=1,"
                  f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:-1:-1,setsar=1")
         span = source_time(s, s["end_frame"] - s["first"])
         encode = ["-c:v", "h264_nvenc", "-preset", "p2", "-b:v", "2M"] if gpu() else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"]
-        shown = scene_card(project, s, {"width": width, "height": height}, signals)
-        cards.append(shown)
         extra, over = layer(shown) if shown else ([], "")
         draw = ["-filter_complex", f"[0:v]{graph}[v];[2:v]{over}", "-map", "[o]"] if shown else ["-map", "0:v:0", "-vf", graph]
         key = [fingerprint(s["file"]), graph, s["out"], wav.name, Path(fix["file"]).name if fix else None, [Path(shown["file"]).name, over] if shown else None]
@@ -73,16 +72,17 @@ def preview(project: Project) -> dict:
     ready.unlink()
     project.mark("preview.json", {"plan": digest(plan), "file": str(out)})
     write_json(project.folder / "other_voices.json", others)
-    return {"file": str(out), **checked, "scenes": len(scenes), "stabilized": stable_table(scenes, fixes), "music": tracks["music"], "other_voices": others,
-            "blurred": False, "map": map_table(scenes, cards)}
+    return {"file": str(out), **checked, "scenes": len(scenes), **report([(m.scene, m.effects) for m in made]), "blurred": False, "music": tracks["music"],
+            "other_voices": others}
 
 
-def _stable_proxy(project: Project, scene: dict, wide: dict, fix: dict | None, signals: dict) -> Path | None:
+def _stable_proxy(project: Project, shot: Shot, signals: dict) -> Path | None:
+    scene, fix = shot.scene, shot.effects.fix
     if not fix:
         return None
     proxy = signals[scene["source"]]["proxy"]
     shape = probe(Path(proxy))
-    return warp_proxy(project, scene, proxy, shape["width"], shape["height"], fix, scene["first"] - wide["first"])
+    return warp_proxy(project, scene, proxy, shape["width"], shape["height"], fix, scene["first"] - shot.whole["first"])
 
 
 def look(project: Project, out: Path, at=None, time=None, count: int = 4, every: float = 0.5) -> dict:

@@ -1,6 +1,7 @@
 """構成案の場面を、コマ番号、揺れの補正、ぼかす範囲、地図に直す。下見、見本、本番で同じ結果を使う。"""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from fractions import Fraction
 
 from . import blur, overlay, track
@@ -8,7 +9,7 @@ from .media import frame_step, last_frame, scene_frames
 from .project import Project
 from .sound import check_music
 from .util import SkillError, info
-from .video import handles, measure_fix, motion_file, threads, with_handles
+from .video import Effects, handles, measure_fix, motion_file, threads, with_handles
 
 RESOLVE_NOTE = "注意: 下見と見本では、Resolve の補正の代わりに、この skill の補正で見せます。Resolve の仕上がりは本番で確かめてください"
 
@@ -41,6 +42,37 @@ def prepare(project: Project, plan: dict) -> list:
     return [{**s, "track": route, "map": shown.get(s["id"])} for s in scenes]
 
 
+@dataclass(frozen=True)
+class Shot:
+    """構成案の 1 つの場面と、画素を変えるもの。whole は、つなぎの重ね合わせの分だけ前後に広げた範囲。"""
+
+    scene: dict
+    whole: dict
+    before: int
+    after: int
+    effects: Effects
+
+
+def shots(project: Project, plan: dict, scenes: list, signals: dict, size: dict, hide: bool = True) -> list:
+    """場面ごとの補正、ぼかし、地図を決める。下見、見本、本番で同じ範囲を測り、同じ拡大率にする。"""
+    wide = [widened(plan, s) for s in scenes]
+    wholes = [w for w, _, _ in wide]
+    if any(s["params"]["stabilize"]["method"] == "resolve" for s in scenes):
+        info(RESOLVE_NOTE)
+    # 測るのは CPU の仕事なので、並べて進める
+    with ThreadPoolExecutor(threads()) as pool:
+        fixes = list(pool.map(lambda w: measure_fix(project, w, signals[w["source"]]["proxy"]), wholes))
+    hides = _hidden(project, wholes, signals) if hide else [None] * len(scenes)
+    return [Shot(s, *w, Effects(fix, found, scene_card(project, s, size, signals))) for s, w, fix, found in zip(scenes, wide, fixes, hides)]
+
+
+def report(rows: list) -> dict:
+    """かけた処理のまとめ。結果の表示と設定の記録に使う。rows は (場面, Effects) の並び。"""
+    scenes, effects = [s for s, _ in rows], [e for _, e in rows]
+    return {"stabilized": stable_table(scenes, [e.fix for e in effects]), "blurred": blur.table(scenes, [e.hide for e in effects]),
+            "map": map_table(scenes, [e.card for e in effects])}
+
+
 def scene_card(project: Project, scene: dict, size: dict, signals: dict) -> dict | None:
     """場面に出す地図。出さない場面では None。"""
     return overlay.card(project, scene, scene["track"], scene["map"], size, signals[scene["source"]]["proxy"]) if scene.get("map") else None
@@ -60,21 +92,11 @@ def widened(plan: dict, scene: dict) -> tuple:
     return with_handles(scene, before, after), before, after
 
 
-def all_fixes(project: Project, plan: dict, scenes: list, signals: dict) -> tuple:
-    """つなぎの分を含む場面と、その揺れの補正。下見、見本、本番で同じ範囲を測り、同じ拡大率にする。"""
-    wide = [widened(plan, s)[0] for s in scenes]
-    if any(s["params"]["stabilize"]["method"] == "resolve" for s in scenes):
-        info(RESOLVE_NOTE)
-    # 測るのは CPU の仕事なので、並べて進める
-    with ThreadPoolExecutor(threads()) as pool:
-        return wide, list(pool.map(lambda s: measure_fix(project, s, signals[s["source"]]["proxy"]), wide))
-
-
-def all_hidden(project: Project, scenes: list, wide: list, signals: dict) -> list:
+def _hidden(project: Project, wide: list, signals: dict) -> list:
     """つなぎの分を含む場面ごとの、ぼかす範囲。"""
     todo = [w for w in wide if blur.wanted(w)]
     if not todo:
-        return [None] * len(scenes)
+        return [None] * len(wide)
     with ThreadPoolExecutor(threads()) as pool:
         motions = list(pool.map(lambda w: motion_file(project, w, signals[w["source"]]["proxy"]), todo))
     found = iter(blur.hide_all(project, todo, motions))

@@ -12,11 +12,11 @@ from .media import source_time
 from .ops import REGISTRY
 from .params import refused, resolve_params
 from .project import RECORDS, Project, need_space
-from .scenes import RESOLVE_NOTE, prepare, scene_card, stable_table, widened
+from .scenes import RESOLVE_NOTE, prepare, report, scene_card, widened
 from .sound import check_music, master, scene_tracks
 from .util import SkillError, digest, hms, info, private_dir, read_json, run
 from .verify import verify
-from .video import measure_fix, motion_file, render_scene, step_of
+from .video import Effects, measure_fix, motion_file, render_scene, step_of
 
 
 def pick_samples(scenes: list, signals: dict, count: int = 2, length: int = 15, crowd=()) -> list:
@@ -165,13 +165,13 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
                 wide = widened(plan, scene)[0]
                 span = {**wide, "speed": speed, "params": params, "end_frame": max(wide["end_frame"], clip["end_frame"])}
             hide = blur.hidden(project, shown, motion_file(project, span, proxy), span)
-        picture = render_scene(project, clip, project.data["output"], fix, offset=shift, mbps=40, share=True, hide=hide,
-                               card=_sample_card(project, shown, seconds, signals))
+        effects = Effects(fix, hide, _sample_card(project, shown, seconds, signals))
+        picture = render_scene(project, clip, project.data["output"], effects, offset=shift, mbps=40, share=True)
         [wav] = scene_tracks(project, [{**clip, "params": params}], signals, balance)["wavs"]
         label = f"x{speed:g}-{name}" if fast else name
         out, raw = folder / f"scene{scene['id']:03d}-{int(t):05d}s-{label}.mp4", project.cache / "sample-joined.mkv"
         made.append({"scene": scene["id"], "at": hms(t), "case": label, "file": str(out), "settings": {k: params[k] for k in ("audio", "stabilize", "blur", "map")},
-                     "stabilized": stable_table([scene], [fix]), "blurred": blur.table([shown], [hide])})
+                     **report([(shown, effects)])})
         run(["ffmpeg", "-v", "error", "-y", "-i", picture, "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-t", f"{seconds:.6f}", raw], timeout=300)
         if fast or name != "before":
             # もう一度大きくすると、曲や環境音だけが大きくなり、本番とのつり合いが変わる

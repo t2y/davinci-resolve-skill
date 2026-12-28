@@ -203,7 +203,7 @@ class CardTest(Scenes, TempCase):
         self.assertLessEqual(got["width"], 1280 * 0.23)
         self.assertLessEqual(made["y"] + got["height"], 720)
         for lead in (0.0, 1.0):
-            out = video.render_scene(project, scene, size, None, card=made, lead=lead)
+            out = video.render_scene(project, scene, size, video.Effects(card=made), lead=lead)
             self.assertEqual(probe(out)["duration"], 10)
             card, rest = self.light(out, made["x"] + 20, made["y"] + 20, 100, 60), self.light(out, 1280 - 200, 20, 100, 60)
             self.assertLess(max(rest) - min(rest), 3)

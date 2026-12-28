@@ -2,6 +2,7 @@
 
 import math
 import os
+from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
@@ -12,6 +13,30 @@ from .util import read_json, run, write_json
 
 INTERMEDIATE_MBPS = 100
 MARGIN = 3  # 滑らかにする時間の幅の何倍を、場面の前後も測るか。これより遠くは結果にほとんど影響しない
+
+
+@dataclass(frozen=True)
+class Effects:
+    """1 つの場面の画素を変えるもの。1 回の書き出しで、ぼかし、揺れの補正、地図の順にかける。"""
+
+    fix: dict | None = None  # measure_fix の結果
+    hide: dict | None = None  # blur.hidden の結果
+    card: dict | None = None  # overlay.card の結果
+
+    @property
+    def warp(self) -> dict | None:
+        """この skill がかける補正。Resolve に任せるものは含まない。"""
+        return self.fix if self.fix and self.fix["method"] == "auto" else None
+
+    @property
+    def blur(self) -> dict | None:
+        return self.hide if self.hide and self.hide["any"] else None
+
+    def __bool__(self) -> bool:
+        return bool(self.warp or self.blur or self.card)
+
+
+UNTOUCHED = Effects()
 
 
 def threads() -> int:
@@ -148,17 +173,16 @@ def warp_proxy(project: Project, scene: dict, proxy, width: int, height: int, fi
     return project.cached("preview-stable", [fingerprint(scene["file"]), scene["first"], scene["end_frame"], Path(fix["file"]).name, offset], ".mkv", make)
 
 
-def render_scene(project: Project, scene: dict, output: dict, fix: dict | None, offset: int = 0, mbps: float = INTERMEDIATE_MBPS,
-                 share: bool = False, hide: dict | None = None, card: dict | None = None, lead: float = 0.0) -> Path:
-    """場面を中間ファイルにする。fix があれば補正を、hide があればぼかしを、card があれば地図を加える。offset は、fix を測った始まりから場面までのコマ数。"""
+def render_scene(project: Project, scene: dict, output: dict, effects: Effects = UNTOUCHED, offset: int = 0, mbps: float = INTERMEDIATE_MBPS,
+                 share: bool = False, lead: float = 0.0) -> Path:
+    """場面を中間ファイルにする。offset は補正を測った始まりから場面までのコマ数、lead は地図を出す前に余分に付けた秒数。"""
     source, count = scene["file"], scene["out"]
     size = {"width": output["width"], "height": output["height"]}
     width, height = fitted(source, **size)
     # 余白は補正のあとで足す。先に足すと、余白まで一緒に回る
     level, marks = color_filters(source)
     pad = f"{marks},pad={size['width']}:{size['height']}:-1:-1,setsar=1"
-    warp = fix if fix and fix["method"] == "auto" else None
-    blur = hide if hide and hide["any"] else None
+    warp, blur, card = effects.warp, effects.blur, effects.card
     onboard = gpu_reads(source)
     key = [fingerprint(source), scene["first"], scene["end_frame"], scene["speed"], count, scene["fps"], size, mbps, share, gpu(), onboard,
            [Path(warp["file"]).name, offset] if warp else None,
@@ -172,7 +196,7 @@ def render_scene(project: Project, scene: dict, output: dict, fix: dict | None, 
     limit = max(900, count)
 
     def make(out):
-        if warp or blur or card:
+        if effects:
             draw = ["-filter_complex", f"[0:v]{pad}[v];[1:v]{over};[o]{marks}[p]", "-map", "[p]"] if card else ["-vf", pad]
             write = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "p010le", "-s", f"{width}x{height}", "-r", scene["fps"],
                      "-i", "-", *extra, *draw, *encoder(mbps, share, **size), "-map_metadata", "-1", str(out)]

@@ -223,7 +223,7 @@ class StabilizeTest(TempCase):
         params = {"stabilize": {"method": "auto", "from_shake": 0.5, "max_zoom": 1.3, "smooth_seconds": 0.5, "fast_max_zoom": 1.3, "fast_smooth_seconds": 0.5}}
         scene = {"id": 1, "kind": "fast", "speed": 3, "first": 15, "end_frame": 135, "out": 40, "fps": "30/1", "file": source, "params": params}
         fix = video.measure_fix(project, scene, path)
-        out = video.render_scene(project, scene, {"width": 960, "height": 540}, fix)
+        out = video.render_scene(project, scene, {"width": 960, "height": 540}, video.Effects(fix))
         self.assertAlmostEqual(probe(out)["duration"], 40 / 30, delta=0.01)
         self.assertLess(fix["after"], fix["before"] * 0.5)
         # 拡大の上限だけを変えたときは、動きを測り直さない
@@ -300,7 +300,7 @@ class StabilizeTest(TempCase):
                 fix = video.measure_fix(project, scene, path)
                 size = {"width": source["width"], "height": source["height"]}
                 for made in (fix, None):
-                    got = probe(video.render_scene(project, scene, size, made))
+                    got = probe(video.render_scene(project, scene, size, video.Effects(made)))
                     self.assertEqual((got["duration"], got["width"]), (2.0, source["width"]))
                     self.assertNotEqual(got["matrix"], "gbr")
 
@@ -355,7 +355,7 @@ class StabilizeTest(TempCase):
             for gpu in {False, real_gpu}:
                 for made in (fix, None):
                     with self.subTest(name, gpu=gpu, 補正=bool(made)), mock.patch.object(video, "gpu", lambda gpu=gpu: gpu):
-                        out = video.render_scene(project, scene, {"width": 320, "height": 180}, made)
+                        out = video.render_scene(project, scene, {"width": 320, "height": 180}, video.Effects(made))
                         self.assertAlmostEqual(light(out), want, delta=1.5)
                         got = probe(out)
                         self.assertEqual((got["matrix"], got["primaries"], got["transfer"], got["full_range"]), (matrix, primaries, transfer, False))
@@ -370,7 +370,7 @@ class StabilizeTest(TempCase):
         params = {"stabilize": {"method": "auto", "from_shake": 0.5, "max_zoom": 1.3, "smooth_seconds": 0.5, "fast_max_zoom": 1.3, "fast_smooth_seconds": 0.5}}
         scene = {"id": 1, "kind": "normal", "speed": 1, "first": 0, "end_frame": 60, "out": 60, "fps": "30/1", "file": source, "params": params}
         fix = video.measure_fix(project, scene, source["path"])
-        out = video.render_scene(project, scene, {"width": 640, "height": 480}, fix)
+        out = video.render_scene(project, scene, {"width": 640, "height": 480}, video.Effects(fix))
         raw = subprocess.run(["ffmpeg", "-v", "error", "-i", out, "-vf", "format=gray", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
         frames = np.frombuffer(raw, np.uint8).reshape(-1, 480, 640)
         self.assertEqual(len(frames), 60)

@@ -10,7 +10,7 @@ from .analyze import load_signals
 from .estimate import estimate
 from .media import check_unchanged, frame_count
 from .project import Project, need_space
-from .scenes import all_fixes, all_hidden, map_table, prepare, scene_card, stable_table, widened
+from .scenes import prepare, report, shots
 from .sound import master, scene_tracks
 from .util import SkillError, digest, hms, info, place, private_dir, write_json
 from .verify import verify
@@ -65,17 +65,15 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     need_space(folder, cost["output_bytes"])
     tracks = scene_tracks(project, scenes, signals)
     jobs, wavs, sound = [], tracks["wavs"], tracks["audible"]
-    spare = [widened(plan, s)[1:] for s in scenes]
-    wide, fixes = all_fixes(project, plan, scenes, signals)
-    hides = all_hidden(project, scenes, wide, signals)
-    cards = [scene_card(project, s, output, signals) for s in scenes]
-    for i, (s, whole, wav, (before, after), fix, hide, shown) in enumerate(zip(scenes, wide, wavs, spare, fixes, hides, cards), 1):
+    made = shots(project, plan, scenes, signals, output)
+    for i, (shot, wav) in enumerate(zip(made, wavs), 1):
+        s, fix = shot.scene, shot.effects.fix
         video, first, end = s["file"]["path"], s["first"], s["end_frame"]
-        if s["kind"] == "fast" or fix and fix["method"] == "auto" or hide and hide["any"] or shown:
-            video, first = str(render_scene(project, whole, output, fix, hide=hide, card=shown, lead=before / float(Fraction(s["fps"])))), before
+        if s["kind"] == "fast" or shot.effects:
+            video, first = str(render_scene(project, shot.whole, output, shot.effects, lead=shot.before / float(Fraction(s["fps"])))), shot.before
             end = first + s["out"]
         # 隣り合う 2 つの場面の両方に余りがあるときだけ重ねる
-        room = min(after, spare[i][0]) if i < len(scenes) else 0
+        room = min(shot.after, made[i].before) if i < len(made) else 0
         jobs.append({"id": s["id"], "video": video, "first": first, "end": end, "audio": str(wav), "out": s["out"], "dissolve": room * 2,
                      "stabilize": bool(fix and fix["method"] == "resolve")})
         info(f"  場面 {s['id']} の準備: 済み ({i}/{len(scenes)})")
@@ -118,16 +116,15 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     rendered[0].unlink()
     if joined and not mark.exists():
         joined.unlink()  # 場面ごとの中間ファイルから、すぐに作り直せる
-    stable = stable_table(scenes, fixes)
-    write_json(folder / f"{safe_name(plan['title'])}-settings.json", {"plan": plan, "output": output, "result": checked, "stabilized": stable, "music": tracks["music"],
-                                                                      "blurred": blur.table(scenes, hides), "map": map_table(scenes, cards)})
-    checks = None
+    applied = report([(m.scene, m.effects) for m in made])
+    write_json(folder / f"{safe_name(plan['title'])}-settings.json", {"plan": plan, "output": output, "result": checked, "music": tracks["music"], **applied})
+    checks, wide, hides = None, [m.whole for m in made], [m.effects.hide for m in made]
     if any(hides):
         info("見落としを確かめるための一覧を作ります")
         blur.remember(project, wide, hides)
         checks = blur.review(project, final, review or project.folder / "review", scenes, wide, hides)
     project.mark("draft.json", {"plan": digest(plan), "file": str(final), "size": final.stat().st_size, "mtime_ns": final.stat().st_mtime_ns})
-    return {"file": str(final), **checked, "stabilized": stable, "blurred": blur.table(scenes, hides), "review": checks, "map": map_table(scenes, cards), "music": tracks["music"],
+    return {"file": str(final), **checked, **applied, "review": checks, "music": tracks["music"],
             "dissolves": done.get("dissolves"),
             "dissolves_planned": sum(j["dissolve"] > 0 for j in jobs), "drp": str(package) if package else None}
 
