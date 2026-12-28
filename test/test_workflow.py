@@ -1,8 +1,10 @@
 """段階ごとの同意、使い回し、書き出し。Resolve の代わりに、並べ方の指示どおりの動画を作る。"""
 
+import io
 import json
 import sys
-from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -10,7 +12,7 @@ import numpy as np
 from drs import analyze, build, cli, environment, session
 from drs.media import probe
 from drs.project import Project
-from drs.util import SkillError, file_sha256, write_json
+from drs.util import SkillError, file_sha256, private_dir, write_json
 from drs.verify import verify
 
 from .helpers import TempCase, ffmpeg, make_video
@@ -41,7 +43,8 @@ class WorkflowTest(TempCase):
         s = self.project.sources()[0]
         n = int(s["duration"] / 0.032)
         voice = self.tmp / "voice.npz"
-        np.savez(voice, prob=np.ones((2, n), np.float32), level=np.full((2, n), -20, np.float32), mode="shared")
+        np.savez(voice, prob=np.ones((2, n), np.float32), level=np.full((2, n), -20, np.float32), mode="shared",
+                 bank=np.random.default_rng(0).normal(0, 0.01, (2, 96000)).astype(np.float32))
         sec = int(s["duration"])
         signal = {"source": "s01", "duration": sec, "voice": [0.5] * sec, "motion": [1.0] * sec, "change": [0.1] * sec, "light": [90] * sec,
                   "voice_file": str(voice), "proxy": str(self.video)}
@@ -127,7 +130,7 @@ class WorkflowTest(TempCase):
         folder = self.project.cache / "preview"
         first = {p.name: p.stat().st_mtime_ns for p in folder.iterdir()}
         plan = json.loads((self.project.folder / "edit.json").read_text())
-        plan["scenes"][0]["params"] = {"audio": {"gate_db": 3}}
+        plan["scenes"][1]["params"] = {"audio": {"fast_ambience_db": -50}}
         write_json(self.project.folder / "edit.json", plan)
         self.approve("plan")
         build.preview(self.project)
@@ -135,6 +138,91 @@ class WorkflowTest(TempCase):
         self.assertEqual(len(first), 2)
         self.assertEqual(len(set(second) - set(first)), 1)
         self.assertTrue(all(second[k] == v for k, v in first.items()))
+
+    def test_古い見本とdraftには同意できない(self):
+        self.ready()
+        build.build(self.project)
+        self.approve("draft")
+        self.set_plan(8, audio={"gate_db": 5})
+        self.approve("plan")
+        with self.assertRaisesRegex(SkillError, "今の構成案の下見がまだ"):
+            self.approve("preview")
+        build.preview(self.project)
+        self.approve("preview")
+        for stage, message in (("sample", "今の構成案の見本がまだ"), ("draft", "今の構成案の本番の draftがまだ")):
+            with self.subTest(stage), self.assertRaisesRegex(SkillError, message):
+                self.approve(stage)
+        with self.assertRaisesRegex(SkillError, "同意が無い"):
+            build.finish(self.project)
+
+    def test_共有しているフォルダーの権限を変えない(self):
+        shared = self.tmp / "shared"
+        shared.mkdir()
+        shared.chmod(0o775)
+        Project(shared).create([self.tmp / "src"], "default")
+        self.assertEqual(shared.stat().st_mode & 0o777, 0o775)
+        Project(self.tmp / "new").create([self.tmp / "src"], "default")
+        self.assertEqual((self.tmp / "new").stat().st_mode & 0o777, 0o700)
+
+    def test_同じフォルダーを同時に作っても失敗しない(self):
+        for i in range(50):
+            with ThreadPoolExecutor(4) as pool:
+                list(pool.map(lambda _, i=i: private_dir(self.tmp / f"many{i}" / "a"), range(4)))
+
+    def single(self, name, *args):
+        with redirect_stdout(io.StringIO()):
+            return cli.main([name, str(self.video), "-o", str(self.tmp / f"{name}.mp4"), *args])
+
+    def fake_voice(self, project, source):
+        data = json.loads((self.project.cache / "signals.json").read_text())["signals"][0]
+        return {"mode": "shared", "voice": data["voice"], "file": data["voice_file"]}
+
+    def test_音声だけを単独で整える(self):
+        with mock.patch.object(analyze, "_voice", self.fake_voice):
+            self.assertEqual(self.single("audio", "--set", "gate_db=7"), 0)
+        self.assertAlmostEqual(verify(self.tmp / "audio.mp4")["seconds"], 12, delta=0.1)
+        self.assertEqual(json.loads((self.tmp / "audio-settings.json").read_text())["params"]["audio"]["gate_db"], 7)
+        self.assertEqual(self.single("audio"), 1)
+        self.assertEqual([p.name for p in environment.data_root().parent.joinpath("cache").glob("single-*")], [])
+
+    def test_単独で短くするとき_tmpに完成品を書かない(self):
+        used = []
+
+        def fake_analyze(project):
+            used.append(project.folder)
+            data = json.loads((self.project.cache / "signals.json").read_text())
+            write_json(project.cache / "signals.json", data)
+
+        with mock.patch.object(cli, "analyze", fake_analyze):
+            self.assertEqual(self.single("condense", "--set", "target_seconds=6", "--set", "min_scene=1"), 0)
+        self.assertAlmostEqual(verify(self.tmp / "condense.mp4")["seconds"], 6, delta=0.1)
+        self.assertTrue(used[0].is_relative_to(self.tmp / "cache"))
+        self.assertTrue((self.tmp / "condense-settings.json").is_file())
+
+    def test_長い動画の単独の実行は_解析を始めずに断る(self):
+        long = {**probe(self.video), "duration": 7200.0}
+        with mock.patch.object(cli, "probe", lambda p: long), mock.patch.object(cli.Project, "create", side_effect=AssertionError("始めた")):
+            for name in ("audio", "condense"):
+                with self.subTest(name):
+                    self.assertEqual(self.single(name), 1)
+
+    def test_早送りの場面は_速さを変えた見本を作れる(self):
+        self.approve("brief", "plan")
+        build.preview(self.project)
+        self.approve("preview")
+        made = build.sample(self.project, [(2, 5)], [{"audio": {"fast": "mute"}}], length=5, speeds=[1.5, 3])["samples"]
+        self.assertEqual([m["case"] for m in made], ["x1.5-now", "x1.5-variant1", "x3-now", "x3-variant1"])
+        self.assertAlmostEqual(made[0]["seconds"], 4.57, delta=0.1)
+        self.assertAlmostEqual(made[2]["seconds"], 2.23, delta=0.1)
+
+    def test_見本の場所の案内は_実際の書き方と一致する(self):
+        self.approve("brief", "plan")
+        build.preview(self.project)
+        self.approve("preview")
+        with mock.patch.object(build, "pick_samples", lambda *a, **k: []), self.assertRaises(SkillError) as caught:
+            build.sample(self.project)
+        example = str(caught.exception).split("--at ")[-1].rstrip(")")
+        self.assertEqual(cli._places([example]), [(3, 750.0)])
 
     def test_途中で止まっても_終わった分から再開する(self):
         self.approve("brief", "plan")

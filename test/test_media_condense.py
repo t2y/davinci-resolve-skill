@@ -64,8 +64,21 @@ class CondenseTest(TempCase):
         scenes = suggest([sig], condense(target_seconds=120, normal_ratio=0.5))
         normal = [s for s in scenes if s["kind"] == "normal"]
         self.assertTrue(any(s["start"] < 260 and s["end"] > 200 for s in normal))
-        fill_speeds(scenes, 120, 16)
+        fill_speeds(scenes, 120, 8)
         self.assertAlmostEqual(sum((s["end"] - s["start"]) / s["speed"] for s in scenes), 120, places=0)
+
+    def test_収まらないつなぎは_速くせずに短い区間に分けて全体から選ぶ(self):
+        sig = signal(n=3000)
+        sig["voice"][1000:1060] = [0.9] * 60
+        p = condense(target_seconds=300, max_speed=4, fast_piece=6)
+        scenes = suggest([sig], p)
+        fast = [s for s in scenes if s["kind"] == "fast"]
+        speed = fill_speeds(scenes, 300, 4)
+        self.assertGreater(speed, 3)
+        self.assertTrue(all(s["end"] - s["start"] <= 24 for s in fast))
+        self.assertEqual(scenes, sorted(scenes, key=lambda s: s["start"]))
+        for third in range(3):
+            self.assertTrue(any(third * 1000 <= s["start"] < (third + 1) * 1000 for s in fast), third)
 
     def test_指定した時間を残し_除く(self):
         scenes = suggest([signal()], condense(target_seconds=120), {"s01": {"keep": [[100, 120]], "skip": [[300, 400]]}})
@@ -75,9 +88,19 @@ class CondenseTest(TempCase):
     def test_暗い所と長い静止を除く(self):
         dark, still = signal("s01"), signal("s02", motion=0.0)
         dark["light"][0:300] = [2] * 300
+        dark["light"][400:410] = [2] * 10
         scenes = suggest([dark, still, signal("s03")], condense(target_seconds=300, drop_still_seconds=5))
         self.assertFalse(any(s["source"] == "s02" for s in scenes))
-        self.assertFalse(any(s["source"] == "s01" and s["start"] < 280 for s in scenes))
+        self.assertFalse(any(s["source"] == "s01" and (s["start"] < 300 or s["start"] < 410 and s["end"] > 400) for s in scenes))
+
+    def test_静止は_区切り方によらず続いた長さで除く(self):
+        for target in (60, 120, 180, 600):
+            for limit, kept in ((60, 0), (100, 0), (299, 0), (300, 300)):
+                with self.subTest(target=target, limit=limit):
+                    sig = signal(n=900)
+                    sig["motion"][300:600] = [0.0] * 300
+                    scenes = suggest([sig], condense(target_seconds=target, drop_still_seconds=limit, max_speed=100))
+                    self.assertEqual(sum(max(0, min(s["end"], 600) - max(s["start"], 300)) for s in scenes), kept)
 
     def test_どの素材からも選ぶ(self):
         loud = signal("s01", voice=0.9)

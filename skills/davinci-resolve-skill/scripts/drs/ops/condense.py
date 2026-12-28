@@ -9,14 +9,15 @@ OPERATION = Operation(
     stage="before",
     params={
         "target_seconds": Param("number", 600, "目標の長さ (秒)", 1, 86400),
-        "max_speed": Param("number", 16, "早送りの上限 (倍)", 1.5, 100),
+        "max_speed": Param("number", 8, "早送りの上限 (倍)。収まらない分は切る", 1.5, 100),
+        "fast_piece": Param("number", 8, "切りながら早送りにするときの、1 回の長さ (完成品の秒)", 2, 600),
         "normal_ratio": Param("number", 0.6, "完成品のうち等速にする割合", 0.05, 1),
         "weight_voice": Param("number", 1.0, "声のある所を選ぶ重み", 0, 10),
         "weight_motion": Param("number", 0.5, "動きの大きい所を選ぶ重み", 0, 10),
         "weight_change": Param("number", 0.5, "画面の様子が変わる所を選ぶ重み", 0, 10),
-        "min_scene": Param("number", 12, "等速の場面の最短 (秒)", 1, 600),
+        "min_scene": Param("number", 12, "等速の場面の最短 (秒)。目標が短いときは、これより短くなる", 1, 600),
         "max_scene": Param("number", 75, "等速の場面の最長 (秒)", 2, 3600),
-        "drop_dark": Param("number", 12, "平均の明るさがこれ未満の所を除く (0-255)", 0, 255),
+        "drop_dark": Param("number", 12, "明るさがこれ未満の状態が 3 秒以上続く所を除く (0-255)", 0, 255),
         "drop_still_seconds": Param("number", 60, "声も動きも無い時間がこれより続けば除く (秒)", 5, 3600),
         "keep": Param("ranges", [], "必ず等速で残す時間。素材が 1 本のときに使う"),
         "skip": Param("ranges", [], "必ず除く時間。素材が 1 本のときに使う"),
@@ -27,6 +28,7 @@ OPERATION = Operation(
 
 # 隣の画像との明るさの差 (0-255) の平均。三脚に置いた動画の雑音より少し大きい値にする
 STILL_MOTION = 0.4
+DARK_SECONDS = 3
 
 
 def fill_speeds(scenes: list, target: float, max_speed: float) -> float:
@@ -68,11 +70,32 @@ def _overlaps(a, b, ranges) -> bool:
     return any(a < y and x < b for x, y in ranges)
 
 
-def _cut(signal: dict, p: dict, keep: list, skip: list) -> list:
+def _runs(flags: list, shortest: float) -> list:
+    """続けて真になる区間のうち、shortest 秒以上のもの。"""
+    out, begin = [], None
+    for t, flag in enumerate([*flags, False]):
+        if flag and begin is None:
+            begin = t
+        elif not flag and begin is not None:
+            if t - begin >= shortest:
+                out.append([begin, t])
+            begin = None
+    return out
+
+
+def _unwanted(signal: dict, p: dict) -> list:
+    """除く区間。場面に区切ると長さが分からなくなるので、区切る前の 1 秒ごとの値で調べる。"""
+    still = [v < 0.02 and m < STILL_MOTION for v, m in zip(signal["voice"], signal["motion"])]
+    dark = [x < p["drop_dark"] for x in signal["light"]]
+    # 「これより続けば」なので、ちょうどの長さは残す
+    return _runs(still, p["drop_still_seconds"] + 0.001) + _runs(dark, DARK_SECONDS)
+
+
+def _cut(signal: dict, p: dict, *ranges: list) -> list:
     """1 秒ごとの手がかりから、声の途切れた所を境目にして素材を区切る。"""
     voice, n = signal["voice"], int(signal["duration"])
     edges = {0, n}
-    for a, b in [*keep, *skip]:
+    for a, b in [r for group in ranges for r in group]:
         edges |= {min(n, max(0, int(a))), min(n, max(0, int(b + 0.999)))}
     hard, cuts = sorted(edges), []
     for a, b in zip(hard, hard[1:]):
@@ -88,6 +111,61 @@ def _cut(signal: dict, p: dict, keep: list, skip: list) -> list:
     return [(a, b) for a, b in zip(cuts, cuts[1:]) if b > a]
 
 
+def _normal(b: dict) -> dict:
+    reason = "必ず残す指定" if b["keep"] else f"声 {b['voice'] * 100:.0f}%、点数 {b['score']:.2f}"
+    return {"source": b["source"], "start": b["start"], "end": b["end"], "kind": "normal", "speed": 1, "reason": reason}
+
+
+def _fast(source: str, start: float, end: float, reason: str) -> dict:
+    return {"source": source, "start": start, "end": end, "kind": "fast", "speed": "auto", "reason": reason}
+
+
+def _number(scenes: list) -> list:
+    return [{**s, "id": i} for i, s in enumerate(scenes, 1)]
+
+
+def _with_pieces(blocks: list, chosen: set, signals: dict, room: float, piece: float) -> list:
+    """早送りに収まらないとき、つなぎの所を短い区間に絞り、間を切る。
+
+    速さを上げると何が起きているか分からなくなり、点数の低い所をまとめて除くと 1 日の流れが飛ぶ。
+    そこで、つなぎの長さに応じて区間の数を割り当て、等間隔に、画面の変化の大きい所を選ぶ。
+    """
+    order, spans = [], []  # 完成品の順。つなぎは [素材, 開始, 終了]
+    for b in blocks:
+        if b["drop"]:
+            continue
+        if id(b) in chosen:
+            order.append(b)
+        elif order and isinstance(order[-1], list) and order[-1][0] == b["source"] and order[-1][2] == b["start"]:
+            order[-1][2] = b["end"]
+        else:
+            order.append([b["source"], b["start"], b["end"]])
+            spans.append(order[-1])
+    piece, picked, left = max(1, int(piece)), {id(s): 0 for s in spans}, room
+    while True:
+        # まだ割り当ての少ないつなぎから順に、1 つずつ増やす
+        able = [s for s in spans if (picked[id(s)] + 1) * piece <= s[2] - s[1] or picked[id(s)] == 0]
+        able = [s for s in able if min(piece, s[2] - s[1]) <= left]
+        if not able:
+            break
+        best = max(able, key=lambda s: (s[2] - s[1]) / (picked[id(s)] + 1))
+        picked[id(best)] += 1
+        left -= min(piece, best[2] - best[1])
+    scenes = []
+    for item in order:
+        if not isinstance(item, list):
+            scenes.append(_normal(item))
+            continue
+        source, start, end = item
+        change = signals[source]["change"]
+        for k in range(picked[id(item)]):
+            low, high = start + (end - start) * k // picked[id(item)], start + (end - start) * (k + 1) // picked[id(item)]
+            length = min(piece, high - low)
+            at = max(range(low, high - length + 1), key=lambda t: sum(change[t:t + length]))
+            scenes.append(_fast(source, at, at + length, "つなぎ (前後を切った)"))
+    return scenes
+
+
 def suggest(signals: list, p: dict, overrides: dict | None = None) -> list:
     """素材ごとの手がかりから、場面の案を作る。
 
@@ -98,19 +176,19 @@ def suggest(signals: list, p: dict, overrides: dict | None = None) -> list:
     for order, sig in enumerate(signals):
         o = overrides.get(sig["source"], {})
         keep, skip = o.get("keep", []), o.get("skip", [])
-        for a, b in _cut(sig, p, keep, skip):
+        unwanted = _unwanted(sig, p)
+        for a, b in _cut(sig, p, keep, skip, unwanted):
             mean = lambda key: sum(sig[key][a:b]) / max(1, len(sig[key][a:b]))
             blocks.append({
                 "source": sig["source"], "order": order, "start": a, "end": b,
-                "voice": mean("voice"), "motion": mean("motion"), "change": mean("change"), "light": mean("light"),
-                "keep": _overlaps(a, b, keep), "skip": _overlaps(a, b, skip),
+                "voice": mean("voice"), "motion": mean("motion"), "change": mean("change"),
+                "keep": _overlaps(a, b, keep), "skip": _overlaps(a, b, skip) or _overlaps(a, b, unwanted),
             })
     ranks = {k: _ranks([b[k] for b in blocks]) for k in ("motion", "change")}
     for i, b in enumerate(blocks):
         b["score"] = (p["weight_voice"] * b["voice"] + p["weight_motion"] * ranks["motion"][i]
                       + p["weight_change"] * ranks["change"][i])
-        still = b["voice"] < 0.02 and b["motion"] < STILL_MOTION and b["end"] - b["start"] >= p["drop_still_seconds"]
-        b["drop"] = not b["keep"] and (b["skip"] or still or b["light"] < p["drop_dark"])
+        b["drop"] = b["skip"] and not b["keep"]
     alive = [b for b in blocks if not b["drop"]]
     if not alive:
         raise SkillError("残せる場面がありません。drop_dark や skip の指定を見直してください")
@@ -133,13 +211,10 @@ def suggest(signals: list, p: dict, overrides: dict | None = None) -> list:
                 used += length
         if used >= target:
             raise SkillError(f"必ず残す場面だけで {used:.0f} 秒あり、目標の {target:.0f} 秒を超えています")
-        fast = [b for b in alive if id(b) not in chosen]
         room = (target - used) * p["max_speed"]
-        # 上限の速さでも収まらない分は、点数の低い所から除く
-        for b in sorted(fast, key=lambda b: b["score"]):
-            if sum(x["end"] - x["start"] for x in fast if not x["drop"]) <= room:
-                break
-            b["drop"] = True
+        rest = [b for b in alive if id(b) not in chosen]
+        if sum(b["end"] - b["start"] for b in rest) > room:
+            return _number(_with_pieces(blocks, chosen, {s["source"]: s for s in signals}, room, p["fast_piece"] * p["max_speed"]))
     scenes = []
     for b in blocks:
         if b["drop"]:
@@ -149,9 +224,5 @@ def suggest(signals: list, p: dict, overrides: dict | None = None) -> list:
         if last and last["source"] == b["source"] and last["kind"] == kind == "fast" and last["end"] == b["start"]:
             last["end"] = b["end"]
             continue
-        reason = "必ず残す指定" if b["keep"] else (f"声 {b['voice'] * 100:.0f}%、点数 {b['score']:.2f}" if kind == "normal" else "つなぎ")
-        scenes.append({"source": b["source"], "start": b["start"], "end": b["end"], "kind": kind,
-                       "speed": 1 if kind == "normal" else "auto", "reason": reason})
-    for i, s in enumerate(scenes, 1):
-        s["id"] = i
-    return scenes
+        scenes.append(_normal(b) if kind == "normal" else _fast(b["source"], b["start"], b["end"], "つなぎ"))
+    return _number(scenes)

@@ -16,6 +16,7 @@ from .util import SkillError, hms, info, private_dir, read_json, run, write_json
 PROXY_WIDTH = 960
 STILL_EVERY = 10  # 秒
 SIGNAL = {"width": 160, "height": 90, "fps": 2}
+VOICE_FORMAT = 3  # 声の判定の結果の形。変えたら数を増やし、前の結果を使わないようにする
 DSP = Path(__file__).with_name("dsp.py")
 
 
@@ -85,14 +86,14 @@ def _decode(project: Project, source: dict) -> dict:
 def _voice(project: Project, source: dict) -> dict:
     folder = private_dir(project.cache / "analysis" / source["id"])
     stamp, out = folder / "voice.json", folder / "voice.npz"
-    if stamp.is_file() and read_json(stamp)["source"] == fingerprint(source):
-        return read_json(stamp)
+    if stamp.is_file() and (old := read_json(stamp))["source"] == fingerprint(source) and old.get("format") == VOICE_FORMAT:
+        return old
     if not source["audio"]:
         record = {"mode": "none", "correlation": None, "voice": []}
     else:
         record = dsp("voice", {"source": source["path"], "model": str(require_model("vad")), "out": str(out)},
                      timeout=max(300, source["duration"]))
-    record |= {"source": fingerprint(source), "file": str(out)}
+    record |= {"source": fingerprint(source), "format": VOICE_FORMAT, "file": str(out)}
     write_json(stamp, record)
     return record
 
@@ -141,6 +142,14 @@ def analyze(project: Project) -> dict:
         })
     write_json(project.folder / "analysis.json", report)
     return report
+
+
+def voice_only(project: Project) -> None:
+    """音声だけを使う処理のための、映像を読まない軽い解析。"""
+    [source] = project.sources()
+    v = _voice(project, source)
+    signal = {"source": source["id"], "duration": source["duration"], "voice": v["voice"], "mics": v["mode"], "voice_file": v["file"]}
+    write_json(project.cache / "signals.json", {"sources": [fingerprint(source)], "signals": [signal]})
 
 
 def load_signals(project: Project) -> dict:

@@ -2,20 +2,19 @@
 
 import argparse
 import json
-import os
 import shutil
 import tempfile
 from pathlib import Path
 
 from . import __version__, build, environment, session
-from .analyze import analyze, load_signals
+from .analyze import analyze, gpu, load_signals, voice_only
 from .editplan import check_brief
-from .media import scan
+from .media import probe, scan
 from .ops import REGISTRY
 from .ops.condense import suggest
 from .params import load_profile, parse_set, resolve_params
-from .project import STAGES, Project
-from .util import SkillError, hms, info, parse_time, read_json, write_json
+from .project import STAGES, Project, need_space
+from .util import SkillError, cache_root, hms, info, parse_time, place, private_dir, read_json, write_json
 from .verify import verify
 
 
@@ -132,7 +131,7 @@ def _places(items):
 
 
 def cmd_sample(a):
-    show(build.sample(Project(a.work), _places(a.at), [parse_set(v.split(",")) for v in a.variant or []], a.length))
+    show(build.sample(Project(a.work), _places(a.at), [parse_set(v.split(",")) for v in a.variant or []], a.length, a.speed))
 
 
 def cmd_build(a):
@@ -158,72 +157,85 @@ def cmd_verify(a):
     show(verify(Path(a.file), a.seconds))
 
 
+def single_seconds(op: str, source: dict, target: float) -> float:
+    """単独の実行にかかる時間の見込み。解析を始める前に、動画の長さだけから求める。"""
+    length = source["duration"]
+    if op == "audio":
+        # 全体を一度にメモリーへ読むので、長い動画は時間が短くても断る
+        return 10 + length / 6
+    return 60 + (length / 7 + length / 12 + target / 3 if gpu() else length * 3 + target * 4)
+
+
 def _single(a, op):
-    """1 本の動画に 1 つの機能だけを使う。"""
+    """1 本の動画に 1 つの機能だけを使う。長くかかるものは、解析も始めずに断る。"""
     changes = parse_set([f"{op}.{s}" if "." not in s.partition("=")[0] else s for s in a.set or []])
     out = Path(a.output).expanduser().resolve()
+    settings = out.with_name(f"{out.stem}-settings.json")
     if out.suffix.lower() != ".mp4":
         raise SkillError("出力の名前は .mp4 にしてください")
     if out == Path(a.file).expanduser().resolve():
         raise SkillError("出力は、元の動画と別のファイルにしてください")
-    if out.exists() and not a.overwrite:
-        raise SkillError(f"{out} がすでにあります。置き換えてよいか利用者に確かめ、よければ --overwrite を付けてください")
+    for path in (out, settings):
+        if path.exists() and not a.overwrite:
+            raise SkillError(f"{path} がすでにあります。置き換えてよいか利用者に確かめ、よければ --overwrite を付けてください")
     if set(changes) - {op}:
         raise SkillError(f"このコマンドで指定できるのは {op} だけです")
-    work = Path(tempfile.mkdtemp(prefix="drs-single-"))
+    params = resolve_params(REGISTRY, load_profile(a.profile)["params"], changes)
+    source, target = probe(Path(a.file).expanduser()), params["condense"]["target_seconds"]
+    seconds = single_seconds(op, source, target)
+    if seconds > build.SHORT_JOB:
+        raise SkillError(f"{hms(source['duration'])} の動画なので、{hms(seconds)} かかる見込みです。"
+                         "`resolve-skill new` から始めて、段階ごとに確かめながら作ってください")
+    size = min(target, source["duration"]) * 45e6 / 8 if op == "condense" else source["size"] * 1.1
+    need_space(out.parent, size)
+    # 完成品と同じ大きさのファイルを作るので、メモリー上に置かれることのある /tmp は使わない
+    work = Path(tempfile.mkdtemp(prefix="single-", dir=private_dir(cache_root())))
+    need_space(work, size * 3)
     project = Project(work / "work")
     try:
         project.create([a.file], a.profile)
-        analyze(project)
-        return project, changes, out, work
+        (voice_only if op == "audio" else analyze)(project)
+        return project, changes, params, out, settings, work
     except BaseException:
         project.clean()
         shutil.rmtree(work, ignore_errors=True)
         raise
 
 
-def _place(source: Path, out: Path) -> None:
-    out.parent.mkdir(parents=True, exist_ok=True)
-    part = out.with_name(f".{out.name}.part")
-    shutil.copyfile(source, part)
-    os.replace(part, out)
-
-
 def cmd_audio(a):
-    project, changes, out, work = _single(a, "audio")
+    project, _, params, out, settings, work = _single(a, "audio")
     try:
         source = project.sources()[0]
-        params = resolve_params(REGISTRY, load_profile(a.profile)["params"], changes)
+        if not source["audio"]:
+            raise SkillError("この動画には音声がありません")
         fps = source["fps"]
         n = build.scene_frames({"start": 0, "end": source["duration"], "speed": 1}, fps, fps)["out"]
         scene = {"id": 1, "kind": "normal", "start": 0, "end": n, "out": n, "at": 0, "fps": fps, "file": source, "params": params}
-        wav, events = build.scene_audio(project, scene, load_signals(project))
+        [wav], events = build.scene_tracks(project, [scene], load_signals(project))
         joined, ready = project.cache / "single.mkv", project.cache / "single.mp4"
         build.run(["ffmpeg", "-v", "error", "-y", "-i", source["path"], "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
                    "-t", f"{source['duration']:.6f}", joined], timeout=1800)
         build.master(joined, ready, params["audio"]["target_lufs"], ["-c:v", "copy"])
         checked = verify(ready, source["duration"], clean=True, sound=params["audio"]["normal"] != "mute")
-        _place(ready, out)
-        show({"file": str(out), **checked, "other_voices": events})
+        place(ready, out)
+        write_json(settings, {"params": {"audio": params["audio"]}, "result": checked})
+        show({"file": str(out), "settings": str(settings), **checked, "other_voices": events})
     finally:
         project.clean()
         shutil.rmtree(work, ignore_errors=True)
 
 
 def cmd_condense(a):
-    project, changes, out, work = _single(a, "condense")
+    project, changes, params, out, settings, work = _single(a, "condense")
     try:
-        target = resolve_params(REGISTRY, load_profile(a.profile)["params"], changes)["condense"]["target_seconds"]
-        write_json(project.folder / "brief.json", {k: "単独の実行" for k in read_json(project.folder / "brief.json")} | {"target_seconds": target})
-        check_brief(read_json(project.folder / "brief.json"))
+        brief = {k: "単独の実行" for k in read_json(project.folder / "brief.json")} | {"target_seconds": params["condense"]["target_seconds"]}
+        write_json(project.folder / "brief.json", check_brief(brief))
         write_json(project.folder / "edit.json", _suggest(project, changes, {}))
-        cost = build.estimate(build._prepare(project, project.plan()))
-        if cost["seconds"] > build.SHORT_JOB:
-            raise SkillError(f"{hms(cost['seconds'])} かかる見込みです。`resolve-skill new` から始めて、段階ごとに確かめながら作ってください")
         table = _table(project)
         made = build.build(project, skip_short=True)
-        _place(Path(made["file"]), out)
-        show({**made, "file": str(out), "scenes": table["scenes"]})
+        place(Path(made["file"]), out)
+        place(Path(made["file"]).with_name(f"{Path(made['file']).name.removesuffix('-draft.mp4')}-settings.json"), settings)
+        show({**made, "file": str(out), "settings": str(settings), "scenes": table["scenes"]})
     finally:
         project.clean()
         shutil.rmtree(work, ignore_errors=True)
@@ -263,6 +275,7 @@ def parser():
     q = add("sample", cmd_sample, "本番の画質で短い見本を作る", True)
     q.add_argument("--at", action="append", metavar="場面@時刻")
     q.add_argument("--variant", action="append", metavar="機能.名前=値,…", help="設定を変えた案を足す")
+    q.add_argument("--speed", action="append", type=float, metavar="倍", help="早送りの場面で比べる速さ")
     q.add_argument("--length", type=int, default=15, choices=range(5, 31), metavar="5-30")
     q = add("build", cmd_build, "本番の draft を作る", True)
     q.add_argument("-o", "--output", help="書き出すフォルダー")

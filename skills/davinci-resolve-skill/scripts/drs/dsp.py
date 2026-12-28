@@ -13,6 +13,8 @@ BLOCK = HOP / VAD_RATE  # 声の判定の単位。32 ms
 RATE = 48000
 VOICE_DB = -22.0  # そろえた声の大きさ。最後に全体の音量を合わせるので、余裕を残した値にする
 SPEECH, SPEECH_EDGE = 0.5, 0.35
+BANK_SECONDS = 2.0
+OVERLAP = 0.15  # 秒。場面の境目で前後の音を重ねる長さ
 
 
 def read_audio(path, rate, channels, start=None, seconds=None, filters=None):
@@ -75,7 +77,12 @@ def analyze_voice(source, model, out):
     level = np.stack([db((t[:n * HOP].reshape(n, HOP) ** 2).mean(1)) for t in tracks]).astype(np.float32)
     if mode == "shared":
         prob, level = np.repeat(prob, 2, 0), np.repeat(level, 2, 0)
-    np.savez(out, prob=prob, level=level, mode=mode)
+    places = calm_places(prob, level)
+    # 低い振動や扱う音は、繰り返すと目立つので除く
+    bank = [read_audio(source, RATE, 1, at, BANK_SECONDS, "highpass=f=120")[:, 0] for at in places]
+    bank = [b for b in bank if len(b) >= int(RATE * BANK_SECONDS) - 1]
+    length = min(map(len, bank), default=0)
+    np.savez(out, prob=prob, level=level, mode=mode, bank=np.array([b[:length] for b in bank], np.float32))
     per = max(1, round(1 / BLOCK))
     speaking = prob.max(0) > SPEECH
     seconds = [float(speaking[int(t / BLOCK):int(t / BLOCK) + per].mean()) for t in range(int(n * BLOCK))]
@@ -151,32 +158,54 @@ def to_samples(gain_db, count):
     return (10 ** (np.interp(at, np.arange(len(smooth)), smooth) / 20)).astype(np.float32)
 
 
-def ambience(mono, quiet, count, level_db):
-    """声と大きな音の無い所をつないで、指定の長さと大きさの環境音を作る。"""
-    size, fade = int(RATE * 1.0), int(RATE * 0.25)
-    if level_db <= -89 or len(mono) < size:
+def calm_places(prob, level, count=16):
+    """声が無く、大きさの揺れが少ない 2 秒間を選ぶ。戻り値は開始の時刻。
+
+    静かな所を選ぶだけでは息切れが混ざる。息は 1、2 秒の周期で大きさが変わるので、
+    その間ずっと一定の音は、風、沢、虫など、息ではないものと考えられる。
+    """
+    size = int(BANK_SECONDS / BLOCK)
+    talk, loud = widen(prob.max(0) > SPEECH_EDGE, 15, 15), level.max(0)
+    found = []
+    for i in range(0, len(loud) - size, size // 2):
+        if not talk[i:i + size].any():
+            low, high = np.percentile(loud[i:i + size], (5, 95))
+            found.append((float(high - low), float(np.median(loud[i:i + size])), i))
+    if not found:
+        return []
+    # マイクの途切れのような無音は除く。風が直に当たるような大きな音も除く。
+    # 揺れの少ない所が足りなくても、息の混ざる所で数を増やさない
+    found = sorted(f for f in found if f[1] > -85)
+    quiet = np.median([f[1] for f in found]) + 3 if found else 0
+    found = [f for f in found if f[1] <= quiet]
+    usable = [f for f in found if f[0] <= found[0][0] + 3]
+    picked = []
+    for _, _, i in usable:
+        if all(abs(i - j) >= size for j in picked):
+            picked.append(i)
+        if len(picked) == count:
+            break
+    return [i * BLOCK for i in sorted(picked)]
+
+
+def ambience(bank, count, level_db):
+    """選んだ所と同じ音色の、一定の音を合成して、指定の長さと大きさの環境音にする。
+
+    録音をそのままつなぐと、小さな息や足音が混ざり、繰り返しも目立つ。
+    周波数ごとの大きさだけを使い、時間の変化は捨てるので、リズムのある音は残らない。
+    """
+    if level_db <= -89 or not len(bank):
         return np.zeros(count, np.float32)
-    picks = []
-    for i in range(0, len(mono) - size + 1, size // 2):
-        a, b = int(i / RATE / BLOCK), int((i + size) / RATE / BLOCK)
-        if quiet[a:b].size and quiet[a:b].all():
-            picks.append((float((mono[i:i + size] ** 2).mean()), i))
-    if not picks:
-        return np.zeros(count, np.float32)
-    picks.sort()
-    # 最も静かな所はマイクの途切れのことがあるので避け、大きめの所も息や風が多いので使わない
-    middle = picks[len(picks) // 10: max(len(picks) // 10 + 1, len(picks) // 2)]
-    starts = sorted(i for _, i in middle)
-    out, pos, k = np.zeros(count + size, np.float32), 0, 0
-    ramp = np.sin(np.linspace(0, np.pi / 2, fade, dtype=np.float32))
-    window = np.ones(size, np.float32)
-    window[:fade], window[-fade:] = ramp, ramp[::-1]
-    while pos < count:
-        piece = mono[starts[k % len(starts)]:][:size]
-        rms = np.sqrt((piece ** 2).mean()) + 1e-9
-        out[pos:pos + size] += piece / rms * window
-        pos, k = pos + size - fade, k + 1
-    return out[:count] * 10 ** (level_db / 20)
+    size, loop = 4096, RATE * 20
+    frames = np.concatenate([b[:len(b) // size * size].reshape(-1, size) for b in bank]) * np.hanning(size)
+    # 足音のような一瞬の音に引きずられないよう、周波数ごとに小さめの値を採る
+    tone = np.percentile(np.abs(np.fft.rfft(frames, axis=1)), 30, axis=0)
+    weight = np.interp(np.linspace(0, 1, loop // 2 + 1), np.linspace(0, 1, len(tone)), tone)
+    phase = np.random.default_rng(0).uniform(0, 2 * np.pi, len(weight))
+    # 逆変換の結果は終わりと始まりがつながるので、継ぎ目なく繰り返せる
+    sound = np.fft.irfft(weight * np.exp(1j * phase), loop)
+    sound *= 10 ** (level_db / 20) / (np.sqrt((sound ** 2).mean()) + 1e-12)
+    return np.resize(sound, count).astype(np.float32)
 
 
 def render(job):
@@ -192,7 +221,13 @@ def render(job):
         out = track[(np.arange(count) + at) % len(track)] * 10 ** (-6 / 20)
     elif treatment == "original" and job["source"]:
         raw = read_audio(job["source"], RATE, 2, start, seconds)[:count]
+        n = max(1, int(np.ceil(len(raw) / RATE / BLOCK)))
+        hush = in_ranges(n, start, p["mute"]) & ~in_ranges(n, start, p["restore"])
         out[:len(raw)] = raw
+        if hush.any():
+            bed = ambience(np.load(job["voice"])["bank"], len(raw), p["ambience_db"])[:, None]
+            gain = to_samples(np.where(hush, -80.0, 0.0), len(raw))[:, None]
+            out[:len(raw)] = raw * gain + bed * (1 - gain)
     elif treatment in ("voice", "ambience") and job["source"]:
         data = np.load(job["voice"])
         mode = str(data["mode"]) if p["mics"] == "auto" else p["mics"]
@@ -201,13 +236,11 @@ def render(job):
         if prob.shape[1] == 0:
             return out, events
         n = prob.shape[1]
-        clean = f"afftdn=nr={p['denoise']}" if p["denoise"] and treatment == "voice" else None
+        if treatment == "ambience":
+            return np.repeat(ambience(data["bank"], count, p["fast_ambience_db"])[:, None], 2, 1), events
+        clean = f"afftdn=nr={p['denoise']}" if p["denoise"] else None
         raw = read_audio(job["source"], RATE, 2, start, seconds, clean)
         talk = prob.max(0) > SPEECH
-        loud = level.max(0) > np.percentile(level.max(0), 60)
-        quiet = ~widen(talk, 8, 12) & ~loud
-        if treatment == "ambience":
-            return np.repeat(ambience(raw.mean(1), quiet, count, p["fast_ambience_db"])[:, None], 2, 1), events
         raw = raw[:count]
         restore, mute = in_ranges(n, start, p["restore"]), in_ranges(n, start, p["mute"])
         other = np.zeros(n, bool)
@@ -240,14 +273,32 @@ def render(job):
                 out[:len(raw), 1] += voice * np.sin(angle) * 2 ** 0.5
             else:
                 out[:len(raw), c] += voice
-        out += ambience(raw.mean(1), quiet, count, p["ambience_db"])[:, None]
-    fade = min(int(RATE * 0.02), count // 2)
-    if fade:
-        ramp = np.linspace(0, 1, fade, dtype=np.float32)[:, None]
-        out = out.copy()
-        out[:fade] *= ramp
-        out[-fade:] *= ramp[::-1]
+        out += ambience(data["bank"], count, p["ambience_db"])[:, None]
     return out, events
+
+
+def read_wav(path):
+    with wave.open(str(path), "rb") as w:
+        return np.frombuffer(w.readframes(w.getnframes()), "<i2").reshape(-1, 2).astype(np.float32) / 32768
+
+
+def join(job):
+    """場面の頭に前の場面の続きを重ねて、境目で音が急に変わらないようにする。
+
+    used は完成品で使う長さ。そのあとの余りは使われないので、終わりの処理は used に合わせる。
+    """
+    here, used = read_wav(job["wav"]), job["used"]
+    out = np.zeros((job["samples"], 2), np.float32)
+    out[:used] = here[:used]
+    lap = min(int(RATE * OVERLAP), used // 2)
+    rise = np.sin(np.linspace(0, np.pi / 2, lap, dtype=np.float32))[:, None]
+    out[:lap] *= rise
+    if job["before"]:
+        tail = read_wav(job["before"])[job["before_used"]:][:lap]
+        out[:len(tail)] += tail * rise[::-1][:len(tail)]
+    if job["last"]:
+        out[used - lap:used] *= rise[::-1]
+    return out
 
 
 def write_wav(path, audio):
@@ -269,6 +320,9 @@ def main():
         audio, events = render(payload)
         write_wav(payload["out"], audio)
         result = {"events": events}
+    elif command == "join":
+        write_wav(payload["out"], join(payload))
+        result = {}
     elif command == "frames":
         # 縮小した白黒の画像の列から、動き、画面の変化、明るさを 1 秒ごとに求める
         w, h, fps = payload["width"], payload["height"], payload["fps"]

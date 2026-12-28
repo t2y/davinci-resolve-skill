@@ -17,6 +17,8 @@ STAGES = {
     "draft": "本番の draft",
 }
 
+RECORDS = {"preview": "preview.json", "sample": "samples.json", "draft": "draft.json"}
+
 
 class Project:
     """利用者が選んだ作業フォルダー。小さい指示と記録はここに、大きい中間ファイルは cache に置く。"""
@@ -65,12 +67,8 @@ class Project:
         base = [__version__, [fingerprint(s) for s in self.data["sources"]], self.brief()]
         if stage != "brief":
             base.append(self.plan())
-        if stage in ("sample", "draft"):
-            name = {"sample": "samples.json", "draft": "draft.json"}[stage]
-            record = self.cache / name
-            if not record.is_file():
-                raise SkillError(f"{STAGES[stage]}がまだありません")
-            base.append(read_json(record))
+        if stage in RECORDS:
+            base.append(self.record(stage))
         return digest([stage, base])
 
     def approvals(self) -> dict:
@@ -82,8 +80,8 @@ class Project:
             raise SkillError(f"段階は {', '.join(STAGES)} のどれかです: {stage}")
         if not quote.strip():
             raise SkillError("利用者の発言をそのまま引用してください")
-        if stage == "preview" and not self.is_current("preview.json"):
-            raise SkillError("今の構成案の下見がまだありません。`resolve-skill preview` を実行してください")
+        if stage in RECORDS and not Path(self.record(stage)["file"]).exists():
+            raise SkillError(f"{STAGES[stage]}のファイルがありません。作り直してください")
         records = self.approvals()
         records[stage] = {"digest": self.stage_digest(stage), "quote": quote,
                           "at": datetime.now().astimezone().isoformat(timespec="seconds")}
@@ -107,12 +105,14 @@ class Project:
     def mark(self, name: str, value: dict) -> None:
         write_json(self.cache / name, value)
 
-    def is_current(self, name: str) -> bool:
-        path = self.cache / name
-        if not path.is_file():
-            return False
-        record = read_json(path)
-        return record.get("plan") == digest(self.plan()) and Path(record["file"]).is_file()
+    def record(self, stage: str) -> dict:
+        """段階の成果物の記録。今の構成案から作ったものでなければ、無いのと同じに扱う。"""
+        path = self.cache / RECORDS[stage]
+        found = read_json(path) if path.is_file() else None
+        if not found or found.get("plan") != digest(self.plan()):
+            command = {"draft": "build"}.get(stage, stage)
+            raise SkillError(f"今の構成案の{STAGES[stage]}がまだありません。`resolve-skill {command}` を実行してください")
+        return found
 
     def cached(self, group: str, key, suffix: str, make) -> Path:
         """同じ入力と設定なら前の結果を使う。途中で止まった結果が残らないよう、出来てから名前を付ける。"""

@@ -24,7 +24,8 @@
 |---|---|
 | 場面を短く、長く | その場面の `start` と `end` |
 | ここも残したい | 早送りの場面を分け、その間を `normal` にする |
-| 早送りが速すぎる | `condense.target_seconds` を長くするか、早送りの場面を減らす |
+| 早送りが速すぎる | `condense.max_speed` を下げて `suggest` をやり直すか、早送りの場面を短く切る |
+| 早送りの音が気になる | `audio.fast_ambience_db` を下げるか、`audio.fast` を `music` か `mute` にする |
 | 笑い声や相づちが消えた | その場面の `audio.restore` に時刻を足す |
 | 他人の声が残っている | その場面の `audio.mute` に時刻を足す |
 | 他人との会話を残したい | その場面の `audio.restore` に時刻を足す |

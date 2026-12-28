@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,10 +24,25 @@ def data_root() -> Path:
 
 
 def private_dir(path: Path) -> Path:
-    """他人の顔や会話を含むファイルを置くので、本人だけが読めるようにする。"""
-    path.mkdir(parents=True, exist_ok=True)
-    path.chmod(0o700)
+    """他人の顔や会話を含むファイルを置くので、作るときに本人だけが読めるようにする。
+
+    既にあるフォルダーは利用者が共有していることがあるので、権限を変えない。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # 並んで動く処理が同じフォルダーを作ることがある
+    path.mkdir(mode=0o700, exist_ok=True)
     return path
+
+
+def place(source: Path, out: Path) -> None:
+    """途中で止まっても、書きかけのファイルが完成品の名前で残らないように置く。"""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    part = out.with_name(f".{out.name}.part")
+    try:
+        shutil.copyfile(source, part)
+        part.replace(out)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def info(message: str) -> None:

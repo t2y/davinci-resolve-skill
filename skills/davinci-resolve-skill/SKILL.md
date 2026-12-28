@@ -38,7 +38,8 @@ metadata:
 | 数分の動画を短くする | `resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60` |
 | 長い動画、複数の動画、内容を相談しながら作るもの | 次の「段階を踏む編集」 |
 
-単独のコマンドも、長くかかる見込みなら途中で止まり、段階を踏むように知らせる。
+単独のコマンドは、5 分より長くかかる見込みなら、何も始めずに止まり、段階を踏むように知らせる。
+使った設定は、出力と同じ場所の `-settings.json` に残る。
 
 ## 段階を踏む編集
 
@@ -58,7 +59,8 @@ metadata:
 5. **下見**：`resolve-skill preview -w <作業フォルダー>`
    `preview.mp4` を利用者に見てもらう。他人の声の候補があれば、残すかどうかを尋ねる。同意を `preview` に記録する。
 6. **見本**：`resolve-skill sample -w <作業フォルダー>`
-   処理の前と後を聞き比べてもらう。迷う所は `--variant audio.gate_db=10` で別の案を作る。同意を `sample` に記録する。
+   処理の前と後を聞き比べてもらう。迷う所は `--variant audio.gate_db=10` で別の案を作る。
+   早送りは `--at 3@0:12:30 --speed 4 --speed 8` のように、速さを変えて比べてもらう。同意を `sample` に記録する。
 7. **本番**：`resolve-skill build -w <作業フォルダー>`
    かかる時間を先に伝える。できるのは `-draft.mp4` である。Resolve で仕上げを続けたい利用者には `--drp` を付ける。
 8. **完成**：利用者が draft を最後まで確かめたら、同意を `draft` に記録し、`resolve-skill finish -w <作業フォルダー>`

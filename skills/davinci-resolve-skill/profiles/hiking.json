@@ -3,7 +3,7 @@
   "params": {
     "condense": {
       "target_seconds": 3600,
-      "max_speed": 16,
+      "max_speed": 4,
       "normal_ratio": 0.58,
       "weight_voice": 1.0,
       "weight_motion": 0.4,
@@ -12,7 +12,6 @@
     "audio": {
       "normal": "voice",
       "fast": "ambience",
-      "gate_db": 20,
       "others_voice": "remove"
     }
   }

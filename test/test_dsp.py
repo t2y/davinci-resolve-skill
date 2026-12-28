@@ -36,7 +36,8 @@ class DspTest(TempCase):
         at = (np.arange(n) + 0.5) * dsp.BLOCK
         spoken = [(at >= 2) & (at < 8), (at >= 10) & (at < 16)]
         prob = np.stack([m.astype(np.float32) for m in (spoken if separate else [spoken[0] | spoken[1]] * 2)])
-        np.savez(self.tmp / "v.npz", prob=prob, level=level_, mode="separate" if separate else "shared")
+        np.savez(self.tmp / "v.npz", prob=prob, level=level_, mode="separate" if separate else "shared",
+                 bank=np.random.default_rng(2).normal(0, 0.01, (3, dsp.RATE * 2)).astype(np.float32))
         return path, stereo
 
     def render(self, path, kind="normal", **params):
@@ -93,7 +94,43 @@ class DspTest(TempCase):
         removed, _, _ = self.render(path, gate_db=0, level_voices=False, others_voice="remove")
         self.assertGreater(kept(25, 26) - removed(25, 26), 20)
 
+    def test_元の音のままの区間でも消せる(self):
+        path, stereo = self.make()
+        at, _, _ = self.render(path, normal="original", mute=[[2, 8]])
+        self.assertLess(at(3, 7), -60)
+        self.assertAlmostEqual(at(11, 15, 1), level(stereo[11 * dsp.RATE:15 * dsp.RATE, 1]), delta=0.5)
+
+    def test_場面の境目で音が急に変わらない(self):
+        used, extra = dsp.RATE * 2, int(dsp.RATE * 0.2)
+        for name, value in (("a", 0.4), ("b", -0.4)):
+            dsp.write_wav(self.tmp / f"{name}.wav", np.full((used + extra, 2), value, np.float32))
+        job = {"used": used, "samples": used + 1600, "before_used": used}
+        first = dsp.join({**job, "wav": self.tmp / "a.wav", "before": None, "last": False})
+        second = dsp.join({**job, "wav": self.tmp / "b.wav", "before": self.tmp / "a.wav", "last": True})
+        whole = np.concatenate([first[:used], second[:used]])[:, 0]
+        self.assertLess(np.abs(np.diff(whole)).max(), 0.002)
+        self.assertLess(abs(whole[0]), 0.001)
+        # 完成品で使う最後の所で消えている
+        self.assertLess(np.abs(whole[-240:]).max(), 0.03)
+        self.assertAlmostEqual(whole[used // 2], 0.4, places=2)
+
+    def test_環境音は_息のように大きさの揺れる所を避けて選ぶ(self):
+        n = int(60 / dsp.BLOCK)
+        at = np.arange(n) * dsp.BLOCK
+        level = np.where(at < 40, -46 + 8 * np.sin(2 * np.pi * at / 1.5), -50.0)
+        level[at >= 55] = -99  # マイクの途切れ
+        prob = np.zeros((2, n))
+        prob[:, (at >= 45) & (at < 47)] = 1.0
+        places = dsp.calm_places(prob, np.stack([level, level]))
+        self.assertTrue(places)
+        for t in places:
+            self.assertTrue(39 <= t <= 53, t)
+            self.assertFalse(43 < t < 47, t)
+
     def test_早送りの区間は指定した大きさの環境音になる(self):
         at, _, out = self.render(self.make()[0], kind="fast", fast_ambience_db=-34)
         self.assertAlmostEqual(at(5, 25), -34, delta=2)
+        # 息のようなリズムが無く、大きさが一定である
+        each = [at(t / 4, t / 4 + 0.25) for t in range(4, 116)]
+        self.assertLess(max(each) - min(each), 3)
         self.assertEqual(len(out), self.seconds * dsp.RATE)

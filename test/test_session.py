@@ -63,9 +63,42 @@ class SessionTest(TempCase):
         self.addCleanup(other.wait)
         self.addCleanup(other.kill)
         started = session._stat(other.pid)[2]
-        write_json(session.state_file(), {"pid": other.pid, "started": started + 1})
+        for name, change in (("記録より前", {"started": started + 1}), ("記録より後", {"started": started - 1}), ("OS の再起動", {"boot": "別"})):
+            with self.subTest(name):
+                write_json(session.state_file(), {"pid": other.pid, "started": started, "boot": session._boot(), "token": "x", **change})
+                self.assertEqual(session.stop(), "none")
+                time.sleep(0.2)
+                self.assertIsNone(other.poll())
+
+    def leftover(self, token):
+        """本体が先に終わり、同じセッションの子だけが残った状態を作る。"""
+        code = ("import os,subprocess,sys; p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)']); print(p.pid)")
+        leader = subprocess.Popen([sys.executable, "-c", code], start_new_session=True, stdout=subprocess.PIPE, text=True,
+                                  env={**os.environ, "DRS_LAUNCH": token})
+        started = session._stat(leader.pid)[2]
+        child = int(leader.stdout.readline())
+        leader.wait()
+        leader.stdout.close()
+        self.addCleanup(subprocess.run, ["kill", "-9", str(child)], capture_output=True)
+        write_json(session.state_file(), {"pid": leader.pid, "started": started, "boot": session._boot(), "token": "mine"})
+        return child
+
+    def running(self, pid):
+        stat = session._stat(pid)
+        return bool(stat) and stat[0] != "Z"
+
+    def test_本体が消えて残った子は_目印が合うものだけ終了する(self):
+        mine = self.leftover("mine")
+        self.assertEqual(session.stop(), "kill")
+        self.assertFalse(self.running(mine))
+        other = self.leftover("other")
         self.assertEqual(session.stop(), "none")
-        self.assertIsNone(other.poll())
+        self.assertTrue(self.running(other))
+
+    def test_初回の案内画面で止まらない(self):
+        os.environ["FAKE_MODE"] = "welcome"
+        session.start()
+        self.assertEqual(session.stop(), "quit")
 
     def test_終了に応じないときは強制終了する(self):
         os.environ["FAKE_MODE"] = "stubborn"

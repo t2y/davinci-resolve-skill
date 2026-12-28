@@ -99,3 +99,10 @@ class E2ETest(unittest.TestCase):
         self.assertEqual((found["width"], found["fps"]), (1920, "25/1"))
         self.assertAlmostEqual(found["duration"], 10, delta=0.1)
         self.assertIn("すでにあります", self.command("condense", self.tmp / "still.mp4", "-o", out, ok=False))
+
+    def test_音声だけを_単独で整える(self):
+        out = self.tmp / "audio.mp4"
+        made = self.command("audio", self.tmp / "shaky.mp4", "-o", out, "--set", "gate_db=6")
+        self.assertAlmostEqual(made["seconds"], 24, delta=0.1)
+        self.assertEqual(json.loads(Path(made["settings"]).read_text(encoding="utf-8"))["params"]["audio"]["gate_db"], 6)
+        self.assertEqual(set(probe(out)["streams"]), {"video", "audio"})
