@@ -114,7 +114,7 @@
       "lane": "agent",
       "type": "security",
       "label": "見落としの確認",
-      "sublabel": "review/ をすべて見る"
+      "sublabel": "ぼかしを使ったとき"
     },
     {
       "id": "watch",
@@ -186,7 +186,7 @@
       "id": "sheets",
       "from": "build",
       "to": "review",
-      "label": "一覧を作る",
+      "label": "review/ を見る",
       "variant": "emphasis"
     },
     {

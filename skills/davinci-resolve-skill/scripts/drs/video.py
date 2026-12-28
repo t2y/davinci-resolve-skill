@@ -1,4 +1,4 @@
-"""場面の映像を中間ファイルにする。早送り、揺れの補正、fps と大きさの変換を、1 回の書き出しで行う。"""
+"""場面の映像を中間ファイルにする。早送り、ぼかし、揺れの補正、地図、fps と大きさの変換を、1 回の書き出しで行う。"""
 
 import math
 import os
@@ -217,4 +217,3 @@ def concat(parts: list, out: Path) -> None:
     listing.write_text("".join("file '" + str(p).replace("'", "'\\''") + "'\n" for p in parts), encoding="utf-8")
     run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy", out], timeout=3600)
     listing.unlink()
-

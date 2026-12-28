@@ -21,7 +21,7 @@ def job_seconds(source: float, out: float, measured: bool, warp: bool, rendered:
 
 
 def estimate(scenes: list) -> dict:
-    """本番にかかる時間とディスクの見込み。GPU のある PC で測った速さを元にする。
+    """本番にかかる時間とディスクの見込み。
 
     揺れは測るまで分からないので、補正を行う設定なら、すべての場面を補正するものとして見積もる。
     """

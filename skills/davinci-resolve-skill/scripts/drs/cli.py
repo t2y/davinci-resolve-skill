@@ -206,12 +206,6 @@ def cmd_verify(a):
     show(verify(Path(a.file), a.seconds))
 
 
-
-
-
-
-
-
 # 変換せずに mp4 に入れられ、広く再生できる形式
 COPYABLE_VIDEO = {"h264", "hevc", "av1", "mpeg4", "mpeg2video", "vp9"}
 COPYABLE_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}

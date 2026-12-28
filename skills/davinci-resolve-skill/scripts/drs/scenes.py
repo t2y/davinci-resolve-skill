@@ -1,4 +1,4 @@
-"""構成案の場面を、コマ番号、揺れの補正、ぼかす範囲、地図に直す。下見、見本、本番で同じ結果を使う。"""
+"""構成案の場面から、コマ番号、揺れの補正、ぼかす範囲、地図を求める。"""
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -15,7 +15,7 @@ RESOLVE_NOTE = "注意: 下見と見本では、Resolve の補正の代わりに
 
 
 def compile_scenes(project: Project, plan: dict) -> list:
-    """構成案の場面を、コマ番号と音声の仕事に直す。"""
+    """構成案の場面に、素材のコマ番号と、完成品の中の位置を加える。"""
     sources = {s["id"]: s for s in project.sources()}
     fps, at, out = project.data["output"]["fps"], 0, []
     for scene in plan["scenes"]:
@@ -54,7 +54,7 @@ class Shot:
 
 
 def shots(project: Project, plan: dict, scenes: list, signals: dict, size: dict, hide: bool = True) -> list:
-    """場面ごとの補正、ぼかし、地図を決める。下見、見本、本番で同じ範囲を測り、同じ拡大率にする。"""
+    """下見と本番で使う、場面ごとの補正、ぼかし、地図を決める。見本 (samples.py) も同じ範囲を測るので、拡大率は同じになる。"""
     wide = [widened(plan, s) for s in scenes]
     wholes = [w for w, _, _ in wide]
     if any(s["params"]["stabilize"]["method"] == "resolve" for s in scenes):

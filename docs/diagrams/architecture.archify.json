@@ -68,14 +68,14 @@
       "type": "backend",
       "label": "場面ごとの処理",
       "sublabel": "補正、ぼかし、地図、音",
-      "tag": "scenes.py"
+      "tag": "scenes, sound"
     },
     {
       "id": "workers",
       "type": "backend",
       "label": "計算のプロセス",
       "sublabel": "OpenCV、ONNX、NumPy",
-      "tag": "motion, people, dsp"
+      "tag": "motion, people, dsp, card"
     },
     {
       "id": "ffmpeg",
