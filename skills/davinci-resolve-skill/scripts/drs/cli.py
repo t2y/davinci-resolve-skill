@@ -5,8 +5,10 @@ import json
 import math
 import shutil
 import tempfile
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import __version__, blur, build, environment, overlay, session, track
 from .analyze import analyze, gpu, load_signals, voice_only
@@ -248,8 +250,9 @@ def _review_folder(out: Path) -> Path:
     return out.with_name(f"{out.stem}-review")
 
 
+@contextmanager
 def _single(a, op):
-    """1 本の動画に 1 つの機能だけを使う。長くかかるものは、解析も始めずに断る。"""
+    """1 本の動画に 1 つの機能だけを使う準備と後始末。長くかかるものは、解析も始めずに断る。"""
     changes = parse_set([f"{op}.{s}" if "." not in s.partition("=")[0] else s for s in a.set or []])
     out = Path(a.output).expanduser().resolve()
     settings = out.with_name(f"{out.stem}-settings.json")
@@ -285,16 +288,22 @@ def _single(a, op):
         project.create([a.file], a.profile)
         if op in ("audio", "condense"):
             (voice_only if op == "audio" else analyze)(project)
-        return project, changes, params, out, settings, work
-    except BaseException:
+        yield SimpleNamespace(project=project, changes=changes, params=params, out=out, settings=settings)
+    finally:
         project.clean()
         shutil.rmtree(work, ignore_errors=True)
-        raise
+
+
+def _deliver(job, op: str, checked: dict, saved: dict | None = None, shown: dict | None = None) -> None:
+    """使った設定を残し、結果を表示する。saved は両方に、shown は表示だけに加える。"""
+    saved = saved or {}
+    write_json(job.settings, {"params": {op: job.params[op]}, "result": checked, **saved})
+    show({"file": str(job.out), "settings": str(job.settings), **checked, **saved, **(shown or {})})
 
 
 def cmd_audio(a):
-    project, _, params, out, settings, work = _single(a, "audio")
-    try:
+    with _single(a, "audio") as job:
+        project, params, out = job.project, job.params, job.out
         source = project.sources()[0]
         if not source["audio"]:
             raise SkillError("この動画には音声がありません")
@@ -309,16 +318,12 @@ def cmd_audio(a):
         build.master(joined, ready, None, ["-c:v", "copy"])
         checked = verify(ready, source["duration"], clean=True, sound=audible, track=True)
         place(ready, out)
-        write_json(settings, {"params": {"audio": params["audio"]}, "result": checked})
-        show({"file": str(out), "settings": str(settings), **checked, "music": tracks["music"], "other_voices": events})
-    finally:
-        project.clean()
-        shutil.rmtree(work, ignore_errors=True)
+        _deliver(job, "audio", checked, shown={"music": tracks["music"], "other_voices": events})
 
 
 def cmd_stabilize(a):
-    project, _, params, out, settings, work = _single(a, "stabilize")
-    try:
+    with _single(a, "stabilize") as job:
+        project, params, out = job.project, job.params, job.out
         if params["stabilize"]["method"] != "auto":
             raise SkillError("単独で使えるのは method=auto だけです。Resolve の補正は `resolve-skill new` から始めて使ってください")
         scene = _whole(project, params)
@@ -327,16 +332,12 @@ def cmd_stabilize(a):
             raise SkillError(f"揺れが小さいので、補正しませんでした。それでも補正するなら --set from_shake=0 を付けてください (今は {params['stabilize']['from_shake']:g})")
         checked = _picture(project, scene, out, fix=fix)
         [stable] = build.stable_table([scene], [fix])
-        write_json(settings, {"params": {"stabilize": params["stabilize"]}, "result": checked, "stabilized": stable})
-        show({"file": str(out), "settings": str(settings), **checked, "stabilized": stable})
-    finally:
-        project.clean()
-        shutil.rmtree(work, ignore_errors=True)
+        _deliver(job, "stabilize", checked, {"stabilized": stable})
 
 
 def cmd_blur(a):
-    project, _, params, out, settings, work = _single(a, "blur")
-    try:
+    with _single(a, "blur") as job:
+        project, params, out = job.project, job.params, job.out
         scene = _whole(project, params)
         if not blur.wanted(scene):
             raise SkillError("blur.target が off で、blur.add もないので、ぼかす所がありません")
@@ -348,16 +349,12 @@ def cmd_blur(a):
         checked = _picture(project, scene, out, hide=found)
         rows = blur.table([scene], [found])
         checks = blur.review(project, out, _review_folder(out), [scene], [scene], [found])
-        write_json(settings, {"params": {"blur": params["blur"]}, "result": checked, "blurred": rows})
-        show({"file": str(out), "settings": str(settings), **checked, "blurred": rows, "review": checks})
-    finally:
-        project.clean()
-        shutil.rmtree(work, ignore_errors=True)
+        _deliver(job, "blur", checked, {"blurred": rows}, {"review": checks})
 
 
 def cmd_map(a):
-    project, _, params, out, settings, work = _single(a, "map")
-    try:
+    with _single(a, "map") as job:
+        project, params, out = job.project, job.params, job.out
         p = params["map"]
         if not p["track"]:
             raise SkillError("--set track=GPX のファイル を指定してください")
@@ -370,12 +367,7 @@ def cmd_map(a):
         size = {k: scene["file"][k] // 2 * 2 for k in ("width", "height")}
         made = overlay.card(project, scene, route, shown[1], size, scene["file"]["path"])
         checked = _picture(project, scene, out, card=made)
-        table = build.map_table([scene], [made])
-        write_json(settings, {"params": {"map": p}, "result": checked, "map": table})
-        show({"file": str(out), "settings": str(settings), **checked, "map": table})
-    finally:
-        project.clean()
-        shutil.rmtree(work, ignore_errors=True)
+        _deliver(job, "map", checked, {"map": build.map_table([scene], [made])})
 
 
 def _whole(project, params):
@@ -402,12 +394,12 @@ def _picture(project, scene, out, fix=None, hide=None, card=None) -> dict:
 
 
 def cmd_condense(a):
-    project, changes, params, out, settings, work = _single(a, "condense")
-    try:
+    with _single(a, "condense") as job:
+        project, params, out = job.project, job.params, job.out
         brief = {k: "単独の実行" for k in read_json(project.folder / "brief.json")} | {
             "highlights": [], "target_seconds": params["condense"]["target_seconds"]}
         write_json(project.folder / "brief.json", check_brief(brief))
-        write_json(project.folder / "edit.json", _suggest(project, changes, {}))
+        write_json(project.folder / "edit.json", _suggest(project, job.changes, {}))
         table = _table(project)
         folder = _review_folder(out)
         made = build.build(project, single=True, review=folder)
@@ -415,11 +407,8 @@ def cmd_condense(a):
         if made["review"]:
             # 一覧は draft から作るので、書いてある動画のパスを、渡す動画のものに直す
             write_json(folder / "review.json", read_json(folder / "review.json") | {"file": str(out)})
-        place(Path(made["file"]).with_name(f"{Path(made['file']).name.removesuffix('-draft.mp4')}-settings.json"), settings)
-        show({**made, "file": str(out), "settings": str(settings), "scenes": table["scenes"]})
-    finally:
-        project.clean()
-        shutil.rmtree(work, ignore_errors=True)
+        place(Path(made["file"]).with_name(f"{Path(made['file']).name.removesuffix('-draft.mp4')}-settings.json"), job.settings)
+        show({**made, "file": str(out), "settings": str(job.settings), "scenes": table["scenes"]})
 
 
 def parser():
