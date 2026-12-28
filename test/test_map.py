@@ -104,7 +104,13 @@ class TrackTest(Scenes, TempCase):
         self.assertEqual(clock("GX_20260502_200000.mp4", "2026-05-03T01:00:01Z"), want)
         self.assertEqual(clock("GX010001.MP4", "2026-05-03T01:00:00Z"), want)
         self.assertIsNone(clock("a.mp4", None))
-        # 埋め込まれた時刻が、録画の始まりでも終わりでも、同じ時刻になる
+        # 録画の始まりの時刻が埋め込まれていれば、長さや、時計の少しの差によらない
+        for seconds in (5, 600, 899, 900, 1799, 1800, 1801, 1810, 3599, 3601, 5400):
+            for late in (-10, -1, 0, 1, 10):
+                with self.subTest(seconds, late=late):
+                    made = (BEGIN + timedelta(seconds=late)).isoformat()
+                    self.assertEqual(track.shot_clock({"path": "/v/A_20260503100000.mp4", "created": made, "duration": seconds}), want)
+        # 録画の終わりの時刻でも、長さが 30 分の倍数に近くなければ、同じ時刻になる
         for minutes in (1, 8, 14, 20, 25, 50):
             for made in (BEGIN, BEGIN + timedelta(minutes=minutes)):
                 with self.subTest(minutes, made=made):
@@ -244,6 +250,22 @@ class CardTest(Scenes, TempCase):
             with self.subTest(hide), self.assertRaisesRegex(SkillError, "長すぎて"):
                 track.View(t, hide)
         self.assertEqual((len(track.View(t, 0).points), track.View(t, 0).breaks), (len(t.points), []))
+
+    def test_隠した所をはさむ線は_つながない(self):
+        out, y = self.tmp / "line.png", 100
+        flat = lambda xs: [[float(x), float(y)] for x in xs]
+        now = {"x": 500.0, "y": float(y), "metres": 150.0, "ele": None, "index": 3}
+        for name, breaks, joined in (("切れる", [2], False), ("続く", [], True)):
+            with self.subTest(name):
+                write = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", "600x212", "-r", "30", "-i", "-", "-vf", "format=gray",
+                         "-update", "1", str(out)]
+                analyze.worker("card.py", "draw", {
+                    "width": 600, "height": 200, "tiles": [], "route": flat((50, 150, 450, 550)), "breaks": breaks, "metres": [0, 100, 100, 200], "heights": None,
+                    "fps": 30, "places": [now] * 3, "card": {"width": 600, "map": 200, "graph": 0, "foot": 12}, "write": write}, timeout=60)
+                raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout
+                row = np.frombuffer(raw, np.uint8).reshape(212, 600)[y].astype(int)
+                self.assertTrue(row[100] < 200 and row[470] < 200 and row[535] < 200, "線は、切れ目の両側にある")
+                self.assertEqual(bool((row[180:420] < 230).any()), joined)
 
     def test_出典の帯がある(self):
         project, scene, path = self.scene()

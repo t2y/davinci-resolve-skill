@@ -122,7 +122,7 @@ def shot_clock(source: dict) -> float | None:
     """撮影を始めた時刻 (UNIX 時間)。
 
     ファイル名の時刻は、現地の時刻のことが多い。埋め込まれた時刻 (UTC) との差から、時差を求める。
-    埋め込まれた時刻が録画の終わりの機器もあるので、始めとみなした場合と終わりとみなした場合のうち、差が 30 分の倍数に近い方を使う。
+    埋め込まれた時刻は、録画の始まりとみなす。それでは時差として合わず、録画の終わりとみなせば合うときだけ、終わりとして扱う。
     """
     named, made = name_time(source), None
     if source.get("created"):
@@ -134,7 +134,10 @@ def shot_clock(source: dict) -> float | None:
         return made.timestamp() if made else None
     if made:
         gap = (named - made.replace(tzinfo=None)).total_seconds()
-        gap = min((gap, gap + (source.get("duration") or 0)), key=lambda g: abs(g - round(g / 1800) * 1800))
+        whole = lambda g: abs(g - round(g / 1800) * 1800) <= 60  # 時差は 30 分の倍数で、時計の差は 1 分以内とみなす
+        ended = gap + (source.get("duration") or 0)
+        if not whole(gap) and whole(ended):
+            gap = ended
         quarters = round(gap / 900)
         # 差が無いときは、埋め込まれた時刻も現地の時刻だとみなす
         if quarters and abs(quarters) <= 14 * 4:
