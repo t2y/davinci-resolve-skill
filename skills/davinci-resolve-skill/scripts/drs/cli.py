@@ -225,7 +225,7 @@ def single_seconds(op: str, source: dict, target: float, params: dict) -> float:
 
 
 def _condense_seconds(source: dict, target: float, params: dict) -> float:
-    """短縮にかかる時間の上限。場面は解析するまで決まらないので、項ごとに、最も長くなる場合の値を使う。"""
+    """短縮にかかる時間の見込み。場面は解析するまで決まらないので、人を探す時間と動きの測定は、長くなる場合の値を使う。"""
     length, out, fastest = source["duration"], min(target, source["duration"]), params["condense"]["max_speed"]
     fps, used = float(Fraction(source["fps"])), min(length, target * fastest)
     look = blur.most_looks(used, out, fps, params["blur"]) / blur.look_rate()
