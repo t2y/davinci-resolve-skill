@@ -1,0 +1,147 @@
+"""作業フォルダー、段階ごとの同意、中間成果物の使い回し。"""
+
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+from . import __version__
+from .editplan import check_brief, check_plan, empty_brief
+from .media import check_unchanged, fingerprint, scan
+from .util import SkillError, cache_root, digest, info, private_dir, read_json, write_json
+
+STAGES = {
+    "brief": "要望書",
+    "plan": "構成案",
+    "preview": "下見",
+    "sample": "見本",
+    "draft": "本番の draft",
+}
+
+
+class Project:
+    """利用者が選んだ作業フォルダー。小さい指示と記録はここに、大きい中間ファイルは cache に置く。"""
+
+    def __init__(self, folder):
+        self.folder = Path(folder).expanduser().resolve()
+        self.cache = cache_root() / "work" / digest(str(self.folder))[:16]
+
+    # 素材
+    def create(self, paths, profile: str) -> dict:
+        if (self.folder / "project.json").exists():
+            raise SkillError(f"{self.folder} には、もう project.json があります。別のフォルダーを指定してください")
+        found = scan(paths)
+        inside = [s["path"] for s in found["sources"] if Path(s["path"]).is_relative_to(self.folder)]
+        if inside:
+            raise SkillError("作業フォルダーは、素材のフォルダーとは別の場所にしてください")
+        data = {"tool": __version__, "profile": profile, **found}
+        private_dir(self.folder)
+        write_json(self.folder / "project.json", data)
+        write_json(self.folder / "brief.json", empty_brief())
+        return data
+
+    @property
+    def data(self) -> dict:
+        return read_json(self.folder / "project.json")
+
+    def sources(self) -> list:
+        found = self.data["sources"]
+        check_unchanged(found)
+        return found
+
+    def brief(self) -> dict:
+        return check_brief(read_json(self.folder / "brief.json"))
+
+    def plan(self) -> dict:
+        plan = read_json(self.folder / "edit.json")
+        plan.setdefault("profile", self.data["profile"])
+        # 目標の長さは要望書が元になる。構成案に書いてあれば、そちらを優先する
+        params = plan.setdefault("params", {})
+        params["condense"] = {"target_seconds": self.brief()["target_seconds"], **params.get("condense", {})}
+        return check_plan(plan, self.sources())
+
+    # 同意
+    def stage_digest(self, stage: str) -> str:
+        """段階の内容を表すハッシュ。前の段階の内容を含むので、上流が変われば同意も無効になる。"""
+        base = [__version__, [fingerprint(s) for s in self.data["sources"]], self.brief()]
+        if stage != "brief":
+            base.append(self.plan())
+        if stage in ("sample", "draft"):
+            name = {"sample": "samples.json", "draft": "draft.json"}[stage]
+            record = self.cache / name
+            if not record.is_file():
+                raise SkillError(f"{STAGES[stage]}がまだありません")
+            base.append(read_json(record))
+        return digest([stage, base])
+
+    def approvals(self) -> dict:
+        path = self.folder / "approvals.json"
+        return read_json(path) if path.is_file() else {}
+
+    def approve(self, stage: str, quote: str) -> None:
+        if stage not in STAGES:
+            raise SkillError(f"段階は {', '.join(STAGES)} のどれかです: {stage}")
+        if not quote.strip():
+            raise SkillError("利用者の発言をそのまま引用してください")
+        if stage == "preview" and not self.is_current("preview.json"):
+            raise SkillError("今の構成案の下見がまだありません。`resolve-skill preview` を実行してください")
+        records = self.approvals()
+        records[stage] = {"digest": self.stage_digest(stage), "quote": quote,
+                          "at": datetime.now().astimezone().isoformat(timespec="seconds")}
+        write_json(self.folder / "approvals.json", records)
+
+    def approved(self, stage: str) -> bool:
+        record = self.approvals().get(stage)
+        try:
+            return bool(record) and record["digest"] == self.stage_digest(stage)
+        except SkillError:
+            return False
+
+    def require(self, *stages) -> None:
+        missing = [s for s in stages if not self.approved(s)]
+        if missing:
+            names = "、".join(f"{STAGES[s]} ({s})" for s in missing)
+            raise SkillError(f"利用者の同意が無いか、同意のあとに内容が変わっています: {names}。"
+                             "内容を示して確かめ、`resolve-skill approve` で記録してください")
+
+    # 使い回し
+    def mark(self, name: str, value: dict) -> None:
+        write_json(self.cache / name, value)
+
+    def is_current(self, name: str) -> bool:
+        path = self.cache / name
+        if not path.is_file():
+            return False
+        record = read_json(path)
+        return record.get("plan") == digest(self.plan()) and Path(record["file"]).is_file()
+
+    def cached(self, group: str, key, suffix: str, make) -> Path:
+        """同じ入力と設定なら前の結果を使う。途中で止まった結果が残らないよう、出来てから名前を付ける。"""
+        folder = private_dir(self.cache / group)
+        path = folder / f"{digest([__version__, group, key])[:24]}{suffix}"
+        if path.is_file():
+            return path
+        part = path.with_name(f"part-{path.stem}{suffix}")
+        part.unlink(missing_ok=True)
+        try:
+            make(part)
+            if not part.is_file() or part.stat().st_size == 0:
+                raise SkillError(f"{group} の結果ができませんでした")
+            part.replace(path)
+        finally:
+            part.unlink(missing_ok=True)
+        return path
+
+    def clean(self) -> int:
+        size = sum(f.stat().st_size for f in self.cache.rglob("*") if f.is_file()) if self.cache.is_dir() else 0
+        shutil.rmtree(self.cache, ignore_errors=True)
+        return size
+
+
+def need_space(folder: Path, needed: float) -> None:
+    folder = Path(folder)
+    while not folder.exists():
+        folder = folder.parent
+    free = shutil.disk_usage(folder).free
+    info(f"使うディスクの見込み: {needed / 1e9:.1f} GB (空き {free / 1e9:.0f} GB)")
+    if needed * 1.1 > free:
+        raise SkillError(f"ディスクの空きが足りません。{needed * 1.1 / 1e9:.1f} GB 以上が要ります")

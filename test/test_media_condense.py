@@ -1,0 +1,112 @@
+from drs import media
+from drs.editplan import check_plan
+from drs.ops import REGISTRY
+from drs.ops.condense import fill_speeds, suggest
+from drs.params import resolve_params
+from drs.util import SkillError
+
+from .helpers import TempCase, make_video, source
+
+
+def signal(sid="s01", n=600, voice=0.0, motion=2.0, change=0.2, light=100):
+    return {"source": sid, "duration": n, "voice": [voice] * n, "motion": [motion] * n, "change": [change] * n, "light": [light] * n}
+
+
+def condense(**values):
+    return resolve_params(REGISTRY, {"condense": values})["condense"]
+
+
+class MediaTest(TempCase):
+    def test_続きのファイルと結合済みの重複を見分ける(self):
+        a = source(name="X_20260101100000_01.mp4", duration=600)
+        b = source(name="X_20260101101001_02.mp4", duration=300)
+        c = source(name="X_20260101120000_03.mp4", duration=100)
+        joined = source(name="X_20260101100000_01-02.mp4", duration=900.2)
+        got = media.relate([c, joined, b, a])
+        self.assertEqual(got["order"], [a["path"], b["path"], c["path"]])
+        self.assertEqual(got["continues"], [[a["path"], b["path"]]])
+        self.assertEqual(got["duplicates"], [{"path": joined["path"], "parts": [a["path"], b["path"]]}])
+
+    def test_出力は合計時間の長い形式に合わせる(self):
+        got = media.choose_output([source(duration=100, fps="60000/1001"), source(duration=300)])
+        self.assertEqual((got["fps"], got["mixed_fps"], got["width"]), ("30000/1001", True, 3840))
+
+    def test_コマ番号を正しく計算する(self):
+        cases = [
+            ("同じ fps", 1, "30000/1001", "30000/1001", {"first": 300, "end": 600, "out": 300}),
+            ("59.94 を 29.97 に", 1, "60000/1001", "30000/1001", {"first": 599, "end": 1199, "out": 300}),
+            ("10 倍の早送り", 10, "30000/1001", "30000/1001", {"first": 300, "end": 600, "out": 30}),
+        ]
+        for name, speed, src, out, want in cases:
+            with self.subTest(name):
+                self.assertEqual(media.scene_frames({"start": 10, "end": 20.01, "speed": speed}, src, out), want)
+
+    def test_実際の動画の形式を読む(self):
+        found = media.scan([make_video(self.tmp / "a.mp4", 2, "25")])["sources"][0]
+        self.assertEqual((found["fps"], found["width"], found["audio"]["codec"]), ("25/1", 320, "aac"))
+
+
+class CondenseTest(TempCase):
+    def test_目標の長さになる速さを入れる(self):
+        scenes = [{"start": 0, "end": 2100, "speed": 1}, {"start": 0, "end": 15900, "speed": "auto"}]
+        self.assertAlmostEqual(fill_speeds(scenes, 3600, 16), 10.6)
+        self.assertAlmostEqual(sum((s["end"] - s["start"]) / s["speed"] for s in scenes), 3600, places=1)
+
+    def test_収まらないときは止まる(self):
+        with self.assertRaisesRegex(SkillError, "100 秒ぶん"):
+            fill_speeds([{"start": 0, "end": 300, "speed": "auto"}], 100, 2)
+        with self.assertRaisesRegex(SkillError, "超えています"):
+            fill_speeds([{"start": 0, "end": 300, "speed": 1}, {"start": 0, "end": 9, "speed": "auto"}], 100, 2)
+
+    def test_声のある所を等速で残す(self):
+        sig = signal()
+        sig["voice"][200:260] = [0.8] * 60
+        scenes = suggest([sig], condense(target_seconds=120, normal_ratio=0.5))
+        normal = [s for s in scenes if s["kind"] == "normal"]
+        self.assertTrue(any(s["start"] < 260 and s["end"] > 200 for s in normal))
+        fill_speeds(scenes, 120, 16)
+        self.assertAlmostEqual(sum((s["end"] - s["start"]) / s["speed"] for s in scenes), 120, places=0)
+
+    def test_指定した時間を残し_除く(self):
+        scenes = suggest([signal()], condense(target_seconds=120), {"s01": {"keep": [[100, 120]], "skip": [[300, 400]]}})
+        self.assertTrue(any(s["kind"] == "normal" and s["start"] <= 100 and s["end"] >= 120 for s in scenes))
+        self.assertFalse(any(s["start"] < 400 and s["end"] > 300 for s in scenes))
+
+    def test_暗い所と長い静止を除く(self):
+        dark, still = signal("s01"), signal("s02", motion=0.0)
+        dark["light"][0:300] = [2] * 300
+        scenes = suggest([dark, still, signal("s03")], condense(target_seconds=300, drop_still_seconds=5))
+        self.assertFalse(any(s["source"] == "s02" for s in scenes))
+        self.assertFalse(any(s["source"] == "s01" and s["start"] < 280 for s in scenes))
+
+    def test_どの素材からも選ぶ(self):
+        loud = signal("s01", voice=0.9)
+        scenes = suggest([loud, signal("s02")], condense(target_seconds=300))
+        self.assertEqual({s["source"] for s in scenes if s["kind"] == "normal"}, {"s01", "s02"})
+
+    def test_目標より短い動画は全部を等速で残す(self):
+        scenes = suggest([signal(n=50)], condense(target_seconds=300))
+        self.assertEqual([(s["start"], s["end"]) for s in scenes if s["kind"] == "normal"][-1][1], 50)
+        self.assertTrue(all(s["kind"] == "normal" for s in scenes))
+
+
+class PlanTest(TempCase):
+    def check(self, *scenes, **extra):
+        return check_plan({"scenes": list(scenes), **extra}, [source()])
+
+    def test_正しい構成案(self):
+        got = self.check({"id": 1, "source": "s01", "start": "0:01:00", "end": 90, "params": {"audio": {"gate_db": 3}}},
+                         params={"audio": {"gate_db": 9, "pan": 0.2}})
+        self.assertEqual((got["scenes"][0]["start"], got["seconds"]), (60, 30))
+        self.assertEqual((got["scenes"][0]["params"]["audio"]["gate_db"], got["scenes"][0]["params"]["audio"]["pan"]), (3, 0.2))
+
+    def test_誤りで止まる(self):
+        ok = {"id": 1, "source": "s01", "start": 0, "end": 10}
+        cases = {
+            "逆順": [{**ok, "start": 20}], "素材の外": [{**ok, "end": 9999}], "素材が無い": [{**ok, "source": "s99"}],
+            "番号の重なり": [ok, ok], "知らない項目": [{**ok, "colour": 1}], "等速なのに速い": [{**ok, "speed": 4}],
+            "速さが 0": [{**ok, "kind": "fast", "speed": 0}], "場面が無い": [],
+        }
+        for name, scenes in cases.items():
+            with self.subTest(name), self.assertRaises(SkillError):
+                self.check(*scenes)

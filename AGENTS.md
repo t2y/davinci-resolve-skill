@@ -1,0 +1,43 @@
+# このリポジトリを開発するエージェントへ
+
+画面なしの DaVinci Resolve Studio で動画を編集する skill を、Agent Skills の形式で配布する。
+利用者向けの説明は `README.md` にある。
+
+## 構成
+
+| パス | 中身 |
+|---|---|
+| `skills/davinci-resolve-skill/` | 配布物。手順（`SKILL.md`、`references/`）、値の組（`profiles/`）、コマンド（`scripts/`） |
+| `test/` | Resolve を起動しないテスト |
+| `test/e2e/` | 実際の Resolve を使うテスト |
+| `scripts/check-public` | 公開してはいけない情報の検査 |
+
+`npx skills` が利用者に配るのは `skills/davinci-resolve-skill/` の中だけである。
+
+## 確認方法
+
+コミットする前に、次の 3 つを通す。
+
+```bash
+mise run lint
+mise run test
+mise run check-public
+```
+
+`mise run test` には ffmpeg と numpy が要る。
+Resolve の中の処理（`inside_resolve.py`、`session.py`）か、書き出しの流れを変えたら、`mise run e2e` も通す。
+実行する前に、Resolve が動いていないことを確かめる。動いていれば、人が使っているものとみなして触らない。
+
+## 守ること
+
+- 機能のコードで、動画の種別やプロファイルの名前によって分岐しない。足し方は `references/adding-operations.md` に従う。
+- 利用者の Resolve のプロジェクト、設定、プロセスに触れない。隔離した起動を通さずに Resolve を動かさない。
+- 実際の動画、画像、撮影場所、会話、ホームの絶対パスを、ファイルにもコミットにも書かない。例は `~/Videos/in.mp4` のように書く。
+- Blackmagic の文書とコードを写さない。場所と読み方を示す。
+- 文書は日本語で書く。コミットメッセージは英語で書く。
+- Python のパッケージとモデルは、版とハッシュを固定する。変えたら `references/setup.md` も直す。
+- `SKILL.md` の frontmatter には、Agent Skills の仕様にあるキーだけを書く。`name` はディレクトリ名と一致させ、`description` は 1024 文字以内にする。
+
+## リリース
+
+版を上げるときは、`SKILL.md` の `metadata.version`、`scripts/drs/__init__.py` の `__version__`、`CHANGELOG.md` を一緒に変える。

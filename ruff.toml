@@ -1,0 +1,8 @@
+line-length = 180
+target-version = "py312"
+extend-include = ["skills/davinci-resolve-skill/scripts/resolve-skill"]
+
+[lint]
+select = ["E", "F", "I", "B", "UP"]
+# E731: 短い対応表を読みやすく書く。B023: 使い回しの処理はその場で呼ばれる。UP036: 古い Python での実行を断るため
+ignore = ["E731", "B007", "B023", "B905", "UP036"]

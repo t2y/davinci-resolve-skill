@@ -1,0 +1,99 @@
+"""音声の処理。声の判定の代わりに、合成した声の位置を直接渡す。"""
+
+import wave
+
+import numpy as np
+from drs import dsp
+from drs.ops import REGISTRY
+from drs.params import resolve_params
+
+from .helpers import TempCase
+
+
+def level(x):
+    return 10 * np.log10((x ** 2).mean() + 1e-12)
+
+
+class DspTest(TempCase):
+    seconds = 30
+
+    def make(self, left_db=-30, right_db=-20, noise_db=-34, separate=True):
+        """左の声は 2-8 秒、右の声は 10-16 秒、息に見立てた雑音は 18-22 秒 (左だけ)。残りは小さな環境音。"""
+        t, rng = np.arange(self.seconds * dsp.RATE) / dsp.RATE, np.random.default_rng(1)
+        tone = lambda f, d: np.sin(2 * np.pi * f * t) * 2 ** 0.5 * 10 ** (d / 20)
+        inside = lambda a, b: (t >= a) & (t < b)
+        bed = lambda: rng.normal(0, 10 ** (-60 / 20), len(t))
+        left = bed() + tone(200, left_db) * inside(2, 8) + rng.normal(0, 10 ** (noise_db / 20), len(t)) * inside(18, 22)
+        right = bed() + tone(300, right_db) * inside(10, 16)
+        stereo = np.stack([left, right], 1) if separate else np.repeat((left + right)[:, None], 2, 1)
+        path = self.tmp / "in.wav"
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(2), w.setsampwidth(2), w.setframerate(dsp.RATE)
+            w.writeframes((np.clip(stereo, -1, 1) * 32767).astype("<i2").tobytes())
+        low = dsp.read_audio(path, dsp.VAD_RATE, 2)
+        n = len(low) // dsp.HOP
+        level_ = np.stack([dsp.db((low[:n * dsp.HOP, c].reshape(n, dsp.HOP) ** 2).mean(1)) for c in (0, 1)])
+        at = (np.arange(n) + 0.5) * dsp.BLOCK
+        spoken = [(at >= 2) & (at < 8), (at >= 10) & (at < 16)]
+        prob = np.stack([m.astype(np.float32) for m in (spoken if separate else [spoken[0] | spoken[1]] * 2)])
+        np.savez(self.tmp / "v.npz", prob=prob, level=level_, mode="separate" if separate else "shared")
+        return path, stereo
+
+    def render(self, path, kind="normal", **params):
+        p = resolve_params(REGISTRY, {"audio": {"ambience_db": -90, **params}})["audio"]
+        out, events = dsp.render({"source": str(path), "voice": str(self.tmp / "v.npz"), "kind": kind, "start": 0.0,
+                                  "seconds": float(self.seconds), "samples": self.seconds * dsp.RATE, "params": p})
+        return (lambda a, b, c=0: level(out[int(a * dsp.RATE):int(b * dsp.RATE), c])), events, out
+
+    def test_録音の形を見分ける(self):
+        rng = np.random.default_rng(0)
+        a, b = rng.normal(0, 0.1, 48000), rng.normal(0, 0.1, 48000)
+        self.assertEqual(dsp.channel_mode(np.stack([a, b], 1))[0], "separate")
+        self.assertEqual(dsp.channel_mode(np.stack([a, a], 1))[0], "shared")
+        self.assertEqual(dsp.channel_mode(np.stack([a + b * 0.3, a - b * 0.3], 1))[0], "shared")
+
+    def test_話者の声が同じ大きさになり_中央に置かれる(self):
+        at, _, _ = self.render(self.make()[0])
+        self.assertLess(abs(at(3, 7) - at(11, 15)), 2)
+        self.assertLess(abs(at(3, 7, 0) - at(3, 7, 1)), 0.5)
+
+    def test_同じ音の録音でも発話ごとにそろう(self):
+        at, _, _ = self.render(self.make(separate=False)[0])
+        self.assertLess(abs(at(3, 7) - at(11, 15)), 2)
+
+    def test_声の無い所が指定した幅だけ下がる(self):
+        path, _ = self.make()
+        open_, _, _ = self.render(path, gate_db=0, level_voices=False)
+        shut, _, _ = self.render(path, gate_db=20, level_voices=False)
+        self.assertAlmostEqual(open_(19, 21) - shut(19, 21), 20, delta=1)
+
+    def test_声の区間は切れない(self):
+        path, stereo = self.make()
+        at, _, _ = self.render(path, gate_db=40, level_voices=False)
+        raw = lambda a, b: level(stereo[int(a * dsp.RATE):int(b * dsp.RATE), 0])
+        for a, b in ((2.0, 2.2), (7.8, 8.0)):
+            self.assertLess(abs(at(a, b) - raw(a, b)), 1.5)
+
+    def test_時刻の指定で戻すことと消すことができる(self):
+        path, _ = self.make()
+        at, _, _ = self.render(path, gate_db=40, level_voices=False, restore=[[18, 22]], mute=[[2, 8]])
+        self.assertGreater(at(19, 21), -40)
+        self.assertLess(at(3, 7), -60)
+
+    def test_二人の声ではない候補を挙げ_指定で取り除く(self):
+        path, _ = self.make()
+        data = dict(np.load(self.tmp / "v.npz"))
+        at = (np.arange(data["prob"].shape[1]) + 0.5) * dsp.BLOCK
+        other = (at >= 24) & (at < 27)
+        data["prob"][:, other], data["level"][:, other] = 1.0, -40.0
+        np.savez(self.tmp / "v.npz", **data)
+        _, events, _ = self.render(path)
+        self.assertEqual([(round(e["start"]), round(e["end"])) for e in events], [(24, 27)])
+        kept, _, _ = self.render(path, gate_db=0, level_voices=False)
+        removed, _, _ = self.render(path, gate_db=0, level_voices=False, others_voice="remove")
+        self.assertGreater(kept(25, 26) - removed(25, 26), 20)
+
+    def test_早送りの区間は指定した大きさの環境音になる(self):
+        at, _, out = self.render(self.make()[0], kind="fast", fast_ambience_db=-34)
+        self.assertAlmostEqual(at(5, 25), -34, delta=2)
+        self.assertEqual(len(out), self.seconds * dsp.RATE)

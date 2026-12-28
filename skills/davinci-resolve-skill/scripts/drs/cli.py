@@ -1,0 +1,296 @@
+"""コマンドの引数と表示。結果は標準出力に JSON で出し、途中の知らせは標準エラーに出す。"""
+
+import argparse
+import json
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
+from . import __version__, build, environment, session
+from .analyze import analyze, load_signals
+from .editplan import check_brief
+from .media import scan
+from .ops import REGISTRY
+from .ops.condense import suggest
+from .params import load_profile, parse_set, resolve_params
+from .project import STAGES, Project
+from .util import SkillError, hms, info, parse_time, read_json, write_json
+from .verify import verify
+
+
+def show(value) -> None:
+    print(json.dumps(value, ensure_ascii=False, indent=2, default=str))
+
+
+def cmd_doctor(a):
+    rows = environment.doctor()
+    for state, item, text in rows:
+        print(f"[{state}] {item}: {text}")
+    if any(r[0] == "ng" for r in rows):
+        print("足りないものの入れ方は、skill の references/setup.md にあります。")
+        return 1
+    return 0
+
+
+def cmd_setup(a):
+    environment.setup(a.yes)
+
+
+def cmd_ops(a):
+    show({op.name: {"summary": op.summary, "stage": op.stage, "preview": op.preview, "sample": op.sample,
+                    "params": {k: {f: v for f, v in vars(p).items() if v not in (None, ())} for k, p in op.params.items()}}
+          for op in REGISTRY.values()})
+
+
+def cmd_scan(a):
+    show(scan(a.paths))
+
+
+def cmd_new(a):
+    load_profile(a.profile)
+    data = Project(a.work).create(a.paths, a.profile)
+    show({"work": str(Path(a.work).expanduser().resolve()), "sources": len(data["sources"]),
+          "length": hms(sum(s["duration"] for s in data["sources"])), "output": data["output"],
+          "continues": data["continues"], "duplicates": data["duplicates"]})
+
+
+def cmd_analyze(a):
+    show(analyze(Project(a.work)))
+
+
+def _suggest(project, changes, overrides):
+    profile = project.data["profile"]
+    params = {"condense": {"target_seconds": project.brief()["target_seconds"]}}
+    for op, values in changes.items():
+        params.setdefault(op, {}).update(values)
+    resolved = resolve_params(REGISTRY, load_profile(profile)["params"], params)
+    chosen = {k: resolved["condense"][k] for k in ("keep", "skip") if resolved["condense"][k]}
+    if chosen and len(project.sources()) > 1:
+        raise SkillError("素材が複数あるときは、condense.keep と condense.skip の代わりに --keep と --skip で素材ごとに指定してください")
+    if chosen:
+        merged = {k: chosen.get(k, []) + overrides.get("s01", {}).get(k, []) for k in ("keep", "skip")}
+        overrides = {**overrides, "s01": merged}
+    scenes = suggest([load_signals(project)[s["id"]] for s in project.sources()], resolved["condense"], overrides)
+    return {"title": project.folder.name, "profile": profile, "params": params, "scenes": scenes}
+
+
+def cmd_suggest(a):
+    project = Project(a.work)
+    path = project.folder / "edit.json"
+    if path.exists() and not a.overwrite:
+        raise SkillError(f"{path} がすでにあります。作り直すと手直しが消えます。よければ --overwrite を付けてください")
+    project.require("brief")
+    overrides: dict = {}
+    for kind, items in (("keep", a.keep), ("skip", a.skip)):
+        for item in items or []:
+            source, _, span = item.partition("=")
+            start, dash, end = span.partition("-")
+            if not dash or source not in {s["id"] for s in project.sources()}:
+                raise SkillError(f"--{kind} は s01=0:10:00-0:12:30 の形で指定してください: {item}")
+            overrides.setdefault(source, {}).setdefault(kind, []).append([parse_time(start), parse_time(end)])
+    write_json(path, _suggest(project, parse_set(a.set), overrides))
+    show(_table(project))
+
+
+def _table(project):
+    plan, files = project.plan(), {s["id"]: Path(s["path"]).name for s in project.sources()}
+    normal = sum(s["end"] - s["start"] for s in plan["scenes"] if s["kind"] == "normal")
+    return {"title": plan["title"], "length": hms(plan["seconds"]), "normal": hms(normal), "fast": hms(plan["seconds"] - normal),
+            "scenes": [{"id": s["id"], "source": s["source"], "file": files[s["source"]], "from": hms(s["start"]), "to": hms(s["end"]),
+                        "kind": s["kind"], "speed": s["speed"], "length": hms((s["end"] - s["start"]) / s["speed"]), "reason": s["reason"]}
+                       for s in plan["scenes"]]}
+
+
+def cmd_plan(a):
+    show(_table(Project(a.work)))
+
+
+def cmd_approve(a):
+    Project(a.work).approve(a.stage, a.quote)
+    info(f"{STAGES[a.stage]}への同意を記録しました")
+
+
+def cmd_status(a):
+    project = Project(a.work)
+    show({"work": str(project.folder), "cache": str(project.cache),
+          "stages": {s: "同意あり" if project.approved(s) else "まだ" for s in STAGES}})
+
+
+def cmd_preview(a):
+    show(build.preview(Project(a.work)))
+
+
+def _places(items):
+    out = []
+    for item in items or []:
+        scene, colon, at = item.partition("@")
+        if not colon or not scene.isdigit():
+            raise SkillError(f"--at は 場面の番号@素材の中の時刻 の形で指定してください: {item}")
+        out.append((int(scene), parse_time(at)))
+    return out
+
+
+def cmd_sample(a):
+    show(build.sample(Project(a.work), _places(a.at), [parse_set(v.split(",")) for v in a.variant or []], a.length))
+
+
+def cmd_build(a):
+    show(build.build(Project(a.work), a.output, a.overwrite, a.drp))
+
+
+def cmd_finish(a):
+    if "blur" not in REGISTRY:
+        info("注意: この版には、ぼかしの機能がありません。人の顔などが写っていれば、公開しないでください")
+    show(build.finish(Project(a.work), a.overwrite))
+
+
+def cmd_clean(a):
+    info(f"{Project(a.work).clean() / 1e9:.1f} GB の中間ファイルを消しました")
+
+
+def cmd_stop(a):
+    how = session.stop()
+    info({"none": "この skill が起動した Resolve はありません"}.get(how, f"Resolve を終了しました ({how})"))
+
+
+def cmd_verify(a):
+    show(verify(Path(a.file), a.seconds))
+
+
+def _single(a, op):
+    """1 本の動画に 1 つの機能だけを使う。"""
+    changes = parse_set([f"{op}.{s}" if "." not in s.partition("=")[0] else s for s in a.set or []])
+    out = Path(a.output).expanduser().resolve()
+    if out.suffix.lower() != ".mp4":
+        raise SkillError("出力の名前は .mp4 にしてください")
+    if out == Path(a.file).expanduser().resolve():
+        raise SkillError("出力は、元の動画と別のファイルにしてください")
+    if out.exists() and not a.overwrite:
+        raise SkillError(f"{out} がすでにあります。置き換えてよいか利用者に確かめ、よければ --overwrite を付けてください")
+    if set(changes) - {op}:
+        raise SkillError(f"このコマンドで指定できるのは {op} だけです")
+    work = Path(tempfile.mkdtemp(prefix="drs-single-"))
+    project = Project(work / "work")
+    try:
+        project.create([a.file], a.profile)
+        analyze(project)
+        return project, changes, out, work
+    except BaseException:
+        project.clean()
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+
+
+def _place(source: Path, out: Path) -> None:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    part = out.with_name(f".{out.name}.part")
+    shutil.copyfile(source, part)
+    os.replace(part, out)
+
+
+def cmd_audio(a):
+    project, changes, out, work = _single(a, "audio")
+    try:
+        source = project.sources()[0]
+        params = resolve_params(REGISTRY, load_profile(a.profile)["params"], changes)
+        fps = source["fps"]
+        n = build.scene_frames({"start": 0, "end": source["duration"], "speed": 1}, fps, fps)["out"]
+        scene = {"id": 1, "kind": "normal", "start": 0, "end": n, "out": n, "at": 0, "fps": fps, "file": source, "params": params}
+        wav, events = build.scene_audio(project, scene, load_signals(project))
+        joined, ready = project.cache / "single.mkv", project.cache / "single.mp4"
+        build.run(["ffmpeg", "-v", "error", "-y", "-i", source["path"], "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+                   "-t", f"{source['duration']:.6f}", joined], timeout=1800)
+        build.master(joined, ready, params["audio"]["target_lufs"], ["-c:v", "copy"])
+        checked = verify(ready, source["duration"], clean=True, sound=params["audio"]["normal"] != "mute")
+        _place(ready, out)
+        show({"file": str(out), **checked, "other_voices": events})
+    finally:
+        project.clean()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def cmd_condense(a):
+    project, changes, out, work = _single(a, "condense")
+    try:
+        target = resolve_params(REGISTRY, load_profile(a.profile)["params"], changes)["condense"]["target_seconds"]
+        write_json(project.folder / "brief.json", {k: "単独の実行" for k in read_json(project.folder / "brief.json")} | {"target_seconds": target})
+        check_brief(read_json(project.folder / "brief.json"))
+        write_json(project.folder / "edit.json", _suggest(project, changes, {}))
+        cost = build.estimate(build._prepare(project, project.plan()))
+        if cost["seconds"] > build.SHORT_JOB:
+            raise SkillError(f"{hms(cost['seconds'])} かかる見込みです。`resolve-skill new` から始めて、段階ごとに確かめながら作ってください")
+        table = _table(project)
+        made = build.build(project, skip_short=True)
+        _place(Path(made["file"]), out)
+        show({**made, "file": str(out), "scenes": table["scenes"]})
+    finally:
+        project.clean()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="resolve-skill", description="動画編集の汎用機能を、画面なしの DaVinci Resolve Studio で使う")
+    p.add_argument("--version", action="version", version=__version__)
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def add(name, func, text, work=False):
+        q = sub.add_parser(name, help=text, description=text)
+        q.set_defaults(func=func)
+        if work:
+            q.add_argument("-w", "--work", required=True, help="作業フォルダー")
+        return q
+
+    add("doctor", cmd_doctor, "前提の道具と版を確かめる")
+    add("setup", cmd_setup, "追加の道具を専用の場所に入れる").add_argument("--yes", action="store_true", help="利用者の同意を得たあとに付ける")
+    add("ops", cmd_ops, "機能とパラメーターの一覧")
+    add("scan", cmd_scan, "動画の形式、続きのファイル、重複を調べる").add_argument("paths", nargs="+")
+    q = add("new", cmd_new, "作業フォルダーを作る", True)
+    q.add_argument("paths", nargs="+", help="動画か、動画のあるフォルダー")
+    q.add_argument("--profile", default="default")
+    add("analyze", cmd_analyze, "軽い写しと、場面選びの手がかりを作る", True)
+    q = add("suggest", cmd_suggest, "構成案 edit.json の下書きを作る", True)
+    q.add_argument("--set", action="append", metavar="機能.名前=値")
+    q.add_argument("--keep", action="append", metavar="s01=開始-終了", help="必ず等速で残す時間")
+    q.add_argument("--skip", action="append", metavar="s01=開始-終了", help="必ず除く時間")
+    q.add_argument("--overwrite", action="store_true")
+    add("plan", cmd_plan, "構成案を検査して一覧にする", True)
+    q = add("approve", cmd_approve, "利用者の同意を記録する", True)
+    q.add_argument("stage", choices=list(STAGES))
+    q.add_argument("--quote", required=True, help="利用者の発言の引用")
+    add("status", cmd_status, "段階ごとの同意を表示する", True)
+    add("preview", cmd_preview, "軽い画質で全編の下見を作る", True)
+    q = add("sample", cmd_sample, "本番の画質で短い見本を作る", True)
+    q.add_argument("--at", action="append", metavar="場面@時刻")
+    q.add_argument("--variant", action="append", metavar="機能.名前=値,…", help="設定を変えた案を足す")
+    q.add_argument("--length", type=int, default=15, choices=range(5, 31), metavar="5-30")
+    q = add("build", cmd_build, "本番の draft を作る", True)
+    q.add_argument("-o", "--output", help="書き出すフォルダー")
+    q.add_argument("--overwrite", action="store_true")
+    q.add_argument("--drp", action="store_true", help="Resolve で開けるプロジェクトも書き出す")
+    add("finish", cmd_finish, "確かめ終わった draft を完成品にする", True).add_argument("--overwrite", action="store_true")
+    add("clean", cmd_clean, "中間ファイルを消す", True)
+    add("stop", cmd_stop, "この skill が起動した Resolve を終了する")
+    q = add("verify", cmd_verify, "動画の長さ、映像、音量を確かめる")
+    q.add_argument("file")
+    q.add_argument("--seconds", type=float)
+    for name, func, text in (("audio", cmd_audio, "1 本の動画の音声を整える"), ("condense", cmd_condense, "1 本の動画を短くする")):
+        q = add(name, func, text)
+        q.add_argument("file")
+        q.add_argument("-o", "--output", required=True)
+        q.add_argument("--profile", default="default")
+        q.add_argument("--set", action="append", metavar="名前=値")
+        q.add_argument("--overwrite", action="store_true")
+    return p
+
+
+def main(argv=None) -> int:
+    a = parser().parse_args(argv)
+    try:
+        return a.func(a) or 0
+    except SkillError as e:
+        info(f"エラー: {e}")
+        return 1
+    except KeyboardInterrupt:
+        info("中断しました")
+        return 130

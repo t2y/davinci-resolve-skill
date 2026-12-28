@@ -1,0 +1,101 @@
+"""実際の Resolve を使うテスト。Resolve を終了してから `mise run e2e` で実行する。
+
+利用者のプロジェクトと設定が変わらないことも確かめる。素材は、その都度 ffmpeg で作る。
+"""
+
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from drs import session
+from drs.media import probe
+
+from ..helpers import SCRIPTS, ffmpeg
+
+COMMAND = SCRIPTS / "resolve-skill"
+USER_DATA = Path.home() / ".local/share/DaVinciResolve"
+
+
+def snapshot():
+    """利用者のプロジェクトと設定のハッシュ、書き込まれやすいフォルダーの中身。"""
+    state = {}
+    for folder in (USER_DATA / "Resolve Project Library", USER_DATA / "configs"):
+        for f in sorted(folder.rglob("*")):
+            if f.is_file():
+                state[str(f)] = hashlib.sha256(f.read_bytes()).hexdigest()
+    found = subprocess.run(["xdg-user-dir", "VIDEOS"], capture_output=True, text=True).stdout.strip() if os.path.exists("/usr/bin/xdg-user-dir") else ""
+    for folder in {Path.home() / "Videos", Path(found or Path.home() / "Videos"), Path.home() / "DaVinci Resolve Media"}:
+        state[str(folder)] = sorted(os.listdir(folder)) if folder.is_dir() else None
+    return state
+
+
+class E2ETest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if session.resolve_processes() or session.port_in_use():
+            raise unittest.SkipTest("Resolve が起動中です。終了してから実行してください")
+        cls.holder = tempfile.TemporaryDirectory(prefix="drs-e2e-", dir=Path.home() / ".cache")
+        cls.tmp = Path(cls.holder.name)
+        cls.before = snapshot()
+        # 揺れて回転する 4K、10bit HEVC、左右で違う音
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=3840x2160:r=30000/1001:d=24", "-f", "lavfi", "-i", "sine=f=300:d=24", "-f", "lavfi", "-i",
+               "sine=f=420:d=24", "-filter_complex", "[0]rotate=0.03*sin(6*t):bilinear=0[v];[1][2]join=inputs=2:channel_layout=stereo[a]",
+               "-map", "[v]", "-map", "[a]", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=none", "-pix_fmt", "yuv420p10le",
+               "-c:a", "aac", cls.tmp / "shaky.mp4")
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=3840x2160:r=60000/1001:d=12", "-f", "lavfi", "-i", "sine=f=500:d=12", "-c:v", "libx265", "-preset",
+               "ultrafast", "-x265-params", "log-level=none", "-pix_fmt", "yuv420p10le", "-c:a", "aac", "-ac", "2", cls.tmp / "fast.mp4")
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=25:d=20", "-f", "lavfi", "-i", "sine=f=440:d=20", "-c:v", "libx264", "-preset",
+               "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", cls.tmp / "still.mp4")
+
+    @classmethod
+    def tearDownClass(cls):
+        session.stop()
+        cls.holder.cleanup()
+
+    def tearDown(self):
+        self.assertEqual(snapshot(), self.before, "利用者のプロジェクトか設定が変わりました")
+        self.assertEqual(session.resolve_processes(), [])
+        self.assertFalse(session.port_in_use())
+
+    def command(self, *args, ok=True):
+        env = dict(os.environ, DRS_CACHE=str(self.tmp / "cache"))
+        done = subprocess.run([str(COMMAND), *map(str, args)], capture_output=True, text=True, timeout=300, env=env)
+        self.assertEqual(done.returncode == 0, ok, done.stderr[-2000:])
+        return json.loads(done.stdout) if ok and done.stdout.strip().startswith("{") else done.stderr
+
+    def test_段階を踏んで_fpsの違う素材を1本にする(self):
+        work = self.tmp / "work"
+        self.command("new", "-w", work, self.tmp / "shaky.mp4", self.tmp / "fast.mp4", "--profile", "hiking")
+        self.command("analyze", "-w", work)
+        brief = json.loads((work / "brief.json").read_text()) | dict.fromkeys(
+            ("purpose", "must_have", "avoid", "mood", "sound", "privacy", "publish_to"), "テスト") | {"target_seconds": 14}
+        (work / "brief.json").write_text(json.dumps(brief))
+        ids = {Path(s["path"]).name: s["id"] for s in json.loads((work / "project.json").read_text())["sources"]}
+        edit = {"title": "e2e", "profile": "hiking", "scenes": [
+            {"id": 1, "source": ids["shaky.mp4"], "start": 0, "end": 5, "kind": "normal", "params": {"audio": {"normal": "original"}}},
+            {"id": 2, "source": ids["shaky.mp4"], "start": 5, "end": 21, "kind": "fast"},
+            {"id": 3, "source": ids["fast.mp4"], "start": 2, "end": 7, "kind": "normal", "params": {"audio": {"normal": "original"}}}]}
+        (work / "edit.json").write_text(json.dumps(edit))
+        for stage, make in (("brief", None), ("plan", None), ("preview", ["preview"]), ("sample", ["sample", "--at", "1@1", "--length", "5"])):
+            if make:
+                self.command(make[0], "-w", work, *make[1:])
+            self.command("approve", "-w", work, stage, "--quote", "テスト")
+        made = self.command("build", "-w", work, "--drp")
+        found = probe(Path(made["file"]))
+        self.assertEqual((found["width"], found["fps"], found["codec"], found["pix_fmt"]), (3840, "30000/1001", "hevc", "yuv420p10le"))
+        self.assertAlmostEqual(found["duration"], 14, delta=0.1)
+        self.assertEqual(set(found["streams"]), {"video", "audio"})
+        self.assertGreater(Path(made["drp"]).stat().st_size, 1000)
+        self.assertIn("すでにあります", self.command("build", "-w", work, ok=False))
+
+    def test_性質の違う動画を_単独の機能で短くする(self):
+        out = self.tmp / "short.mp4"
+        self.command("condense", self.tmp / "still.mp4", "-o", out, "--set", "target_seconds=10", "--set", "min_scene=3")
+        found = probe(out)
+        self.assertEqual((found["width"], found["fps"]), (1920, "25/1"))
+        self.assertAlmostEqual(found["duration"], 10, delta=0.1)
+        self.assertIn("すでにあります", self.command("condense", self.tmp / "still.mp4", "-o", out, ok=False))

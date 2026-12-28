@@ -1,0 +1,130 @@
+"""素材の形式を読み、続きのファイルと重複を見分ける。元のファイルは読むだけにする。"""
+
+import json
+import re
+from datetime import datetime
+from fractions import Fraction
+from pathlib import Path
+
+from .util import SkillError, run
+
+VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".mts", ".m4v"}
+
+
+def probe(path: Path) -> dict:
+    path = Path(path)
+    if not path.is_file():
+        raise SkillError(f"{path} がありません")
+    raw = run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path], capture=True, timeout=60).stdout
+    data = json.loads(raw)
+    videos = [s for s in data["streams"] if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")]
+    audios = [s for s in data["streams"] if s["codec_type"] == "audio"]
+    if not videos:
+        raise SkillError(f"{path} に映像がありません")
+    v, stat = videos[0], path.stat()
+    return {
+        "path": str(path.resolve()), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+        "duration": float(v.get("duration") or data["format"]["duration"]),
+        "width": v["width"], "height": v["height"], "fps": v["r_frame_rate"], "avg_fps": v.get("avg_frame_rate"),
+        "codec": v["codec_name"], "pix_fmt": v.get("pix_fmt"), "transfer": v.get("color_transfer"),
+        "audio": {"codec": audios[0]["codec_name"], "channels": audios[0]["channels"], "rate": int(audios[0]["sample_rate"])} if audios else None,
+        "created": (v.get("tags", {}).get("creation_time") or data["format"].get("tags", {}).get("creation_time")),
+        "streams": [s["codec_type"] for s in data["streams"]],
+    }
+
+
+def fingerprint(source: dict) -> list:
+    return [source["path"], source["size"], source["mtime_ns"]]
+
+
+def check_unchanged(sources: list) -> None:
+    for s in sources:
+        path = Path(s["path"])
+        if not path.is_file():
+            raise SkillError(f"素材が見つかりません: {path}")
+        st = path.stat()
+        if [st.st_size, st.st_mtime_ns] != [s["size"], s["mtime_ns"]]:
+            raise SkillError(f"解析のあとに素材が変わっています: {path}。analyze からやり直してください")
+
+
+def _shot_at(source: dict):
+    """名前の中の撮影時刻。無ければ、埋め込まれた時刻を使う。"""
+    m = re.search(r"(20\d{6})[_-]?(\d{6})", Path(source["path"]).name)
+    if m:
+        try:
+            return datetime.strptime("".join(m.groups()), "%Y%m%d%H%M%S")
+        except ValueError:
+            pass
+    if source.get("created"):
+        try:
+            return datetime.fromisoformat(source["created"].replace("Z", "+00:00")).replace(tzinfo=None)
+        except ValueError:
+            pass
+    return None
+
+
+def relate(sources: list) -> dict:
+    """撮影順に並べ、続きのファイルと、ほかをつないだだけのファイルを見つける。"""
+    items = sorted(sources, key=lambda s: (_shot_at(s) or datetime.max, s["duration"], s["path"]))
+    follows, duplicates = [], []
+    for i, big in enumerate(items):
+        start = _shot_at(big)
+        for j in range(len(items)):
+            for k in range(j + 1, len(items) + 1):
+                parts = [s for s in items[j:k] if s is not big]
+                if len(parts) < 2 or _shot_at(parts[0]) != start or start is None:
+                    continue
+                if abs(sum(p["duration"] for p in parts) - big["duration"]) < 1.0:
+                    duplicates.append({"path": big["path"], "parts": [p["path"] for p in parts]})
+                    break
+            else:
+                continue
+            break
+    joined = {d["path"] for d in duplicates}
+    singles = [s for s in items if s["path"] not in joined]
+    for a, b in zip(singles, singles[1:]):
+        ta, tb = _shot_at(a), _shot_at(b)
+        if ta and tb and abs((tb - ta).total_seconds() - a["duration"]) <= 3:
+            follows.append([a["path"], b["path"]])
+    return {"order": [s["path"] for s in singles], "continues": follows, "duplicates": duplicates}
+
+
+def scan(paths: list) -> dict:
+    files = []
+    for p in map(Path, paths):
+        if p.is_dir():
+            files += sorted(f for f in p.iterdir() if f.suffix.lower() in VIDEO_SUFFIXES and not f.name.startswith("."))
+        else:
+            files.append(p)
+    if not files:
+        raise SkillError("動画が見つかりません")
+    sources = [probe(f) for f in dict.fromkeys(f.resolve() for f in files)]
+    rel = relate(sources)
+    by_path = {s["path"]: s for s in sources}
+    ordered = [dict(by_path[p], id=f"s{i:02d}") for i, p in enumerate(rel["order"], 1)]
+    return {"sources": ordered, "continues": rel["continues"], "duplicates": rel["duplicates"], "output": choose_output(ordered)}
+
+
+def choose_output(sources: list) -> dict:
+    """解像度と fps を元の動画に合わせる。混在するときは、合計時間の長いものにする。"""
+    def longest(key):
+        total = {}
+        for s in sources:
+            total[key(s)] = total.get(key(s), 0) + s["duration"]
+        return max(total, key=total.get), len(total) > 1
+
+    fps, mixed_fps = longest(lambda s: s["fps"])
+    size, mixed_size = longest(lambda s: (s["width"], s["height"]))
+    return {"fps": fps, "width": size[0], "height": size[1], "mixed_fps": mixed_fps, "mixed_size": mixed_size}
+
+
+def frames(seconds: float, fps: str) -> int:
+    return int(round(Fraction(seconds).limit_denominator(100000) * Fraction(fps)))
+
+
+def scene_frames(scene: dict, source_fps: str, output_fps: str) -> dict:
+    """場面を、素材のコマ番号と完成品のコマ数に直す。end は含まない。"""
+    out = max(1, frames((scene["end"] - scene["start"]) / scene["speed"], output_fps))
+    first = frames(scene["start"], source_fps)
+    span = int(round(out * Fraction(source_fps) / Fraction(output_fps) * Fraction(scene["speed"]).limit_denominator(100000)))
+    return {"first": first, "end": first + max(1, span), "out": out}

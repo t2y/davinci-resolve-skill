@@ -1,0 +1,19 @@
+# 開発用の設定。skill の利用者には関係しない
+[tools]
+ruff = "0.17.8"
+
+[tasks.lint]
+description = "ruff でスクリプトを検査する"
+run = "ruff check ."
+
+[tasks.test]
+description = "Resolve を起動せずに動くテスト"
+run = "python3 -m unittest discover -s test -t . -v"
+
+[tasks.check-public]
+description = "公開してはいけない情報が無いかを調べる"
+run = "scripts/check-public"
+
+[tasks.e2e]
+description = "実際の Resolve を使うテスト。Resolve を終了してから実行する"
+run = "python3 -m unittest discover -s test/e2e -t . -p e2e_test.py -v"

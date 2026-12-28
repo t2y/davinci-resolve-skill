@@ -1,0 +1,81 @@
+# davinci-resolve-skill
+
+AI エージェントが、画面なしの DaVinci Resolve Studio と ffmpeg を使って動画を編集するための skill です。
+[Agent Skills](https://agentskills.io) の形式で配布します。主に Claude Code で使うことを想定しています。
+
+Blackmagic Design が提供するものではありません。
+
+## できること
+
+| 機能 | 内容 | 状態 |
+|---|---|---|
+| `condense` | 長い動画を目標の長さにする。見せ場を等速で残し、つなぎを早送りにする | 使える |
+| `audio` | 2 人の声の大きさをそろえ、声の無い間の息切れや風を下げる | 使える |
+| `stabilize` | 揺れを抑える | 開発中 |
+| `blur` | 顔などをぼかす | 開発中 |
+
+各機能は、動画の種別に依存しません。
+違いはパラメーターで与え、よく使う値の組はプロファイルにまとめます。
+登山の動画用に `hiking` を同梱しています。
+
+**ぼかしの機能ができるまでは、他人の顔などが写った動画を、この skill の出力のまま公開しないでください。**
+
+## 進め方
+
+動画の編集は時間がかかるので、いきなり完成品を作りません。
+エージェントが動画を解析して要望を尋ね、構成案、軽い下見、短い見本の順に見せます。
+あなたが同意した内容だけで、本番を作ります。
+
+## 安全のための作り
+
+- 元の動画は読むだけです。
+- 設定、プロジェクトの保管先、ホームを分けて Resolve を起動します。普段のプロジェクトと設定には触れません。
+- あなたの Resolve が起動中なら、何もせずに止まります。
+- 終了するのは、この skill が起動したものだけです。
+- 書き出した動画は、長さ、映像、音量を測ってから渡します。
+
+起動中の Resolve は、ポート 1144 をネットワークに向けて開きます。
+この skill は書き出しの間だけ起動しますが、信頼できないネットワークでは使わないでください。
+
+エージェントが見る縮小画像は、AI のサービスに送られます。
+他人が写った動画を扱う前に、それでよいかを確かめてください。
+
+## 前提とインストール
+
+Linux、DaVinci Resolve Studio 21.2.2、ffmpeg、Python 3.12 以上が必要です。
+何も無い状態からの手順は [環境の構築と再構築](skills/davinci-resolve-skill/references/setup.md) にあります。
+
+```bash
+npx skills add <このリポジトリ> -g -a claude-code
+~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill setup --yes
+~/.claude/skills/davinci-resolve-skill/scripts/resolve-skill doctor
+```
+
+## 使い方
+
+エージェントに、普通の言葉で頼みます。
+
+```text
+~/Videos/hike の動画を、会話を残しながら 1 時間くらいにまとめたい
+```
+
+1 本の動画に 1 つの機能だけを使うこともできます。
+
+```bash
+resolve-skill audio in.mp4 -o out.mp4 --set gate_db=20
+resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60
+```
+
+## 使っているもの
+
+| もの | ライセンス | 用途 |
+|---|---|---|
+| [Silero VAD](https://github.com/snakers4/silero-vad) | MIT | 声の有無の判定 |
+| [ONNX Runtime](https://onnxruntime.ai) | MIT | モデルの実行 |
+| [NumPy](https://numpy.org) | BSD-3-Clause | 音声の計算 |
+
+これらは同梱せず、`setup` が公式の配布元から取ります。
+
+## ライセンス
+
+MIT

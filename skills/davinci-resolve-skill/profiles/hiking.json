@@ -1,0 +1,19 @@
+{
+  "description": "体に固定したカメラで撮った、会話の入る長い登山の動画",
+  "params": {
+    "condense": {
+      "target_seconds": 3600,
+      "max_speed": 16,
+      "normal_ratio": 0.58,
+      "weight_voice": 1.0,
+      "weight_motion": 0.4,
+      "weight_change": 0.6
+    },
+    "audio": {
+      "normal": "voice",
+      "fast": "ambience",
+      "gate_db": 20,
+      "others_voice": "remove"
+    }
+  }
+}
