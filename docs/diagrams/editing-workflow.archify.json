@@ -1,0 +1,255 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "段階を踏む編集の流れ",
+    "locale": "ja",
+    "output": "docs/diagrams/editing-workflow.html",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "backend": {
+          "label": "作業"
+        },
+        "security": {
+          "label": "確認と停止"
+        },
+        "external": {
+          "label": "利用者"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "lanes": [
+    {
+      "id": "user",
+      "label": "利用者"
+    },
+    {
+      "id": "agent",
+      "label": "AI エージェント"
+    },
+    {
+      "id": "tool",
+      "label": "resolve-skill"
+    },
+    {
+      "id": "stop",
+      "label": "止まる所",
+      "variant": "exception"
+    }
+  ],
+  "mainPath": [
+    "give",
+    "analyze",
+    "brief",
+    "plan",
+    "preview",
+    "sample",
+    "build",
+    "review",
+    "watch",
+    "finish"
+  ],
+  "nodes": [
+    {
+      "id": "give",
+      "lane": "user",
+      "type": "external",
+      "label": "動画を渡す",
+      "sublabel": "長さや見せ場の希望"
+    },
+    {
+      "id": "analyze",
+      "lane": "tool",
+      "type": "backend",
+      "label": "解析",
+      "sublabel": "声、動き、縮小画像",
+      "tag": "analyze"
+    },
+    {
+      "id": "brief",
+      "lane": "agent",
+      "type": "backend",
+      "label": "ヒアリング",
+      "sublabel": "要望書 brief.json"
+    },
+    {
+      "id": "plan",
+      "lane": "agent",
+      "type": "backend",
+      "label": "構成案",
+      "sublabel": "edit.json を手直し",
+      "tag": "suggest, plan"
+    },
+    {
+      "id": "preview",
+      "lane": "tool",
+      "type": "backend",
+      "label": "下見",
+      "sublabel": "軽い画質で全編",
+      "tag": "preview"
+    },
+    {
+      "id": "sample",
+      "lane": "tool",
+      "type": "backend",
+      "label": "見本",
+      "sublabel": "本番の画質で前後を比較",
+      "tag": "sample"
+    },
+    {
+      "id": "build",
+      "lane": "tool",
+      "type": "backend",
+      "label": "本番",
+      "sublabel": "Resolve で書き出し、検証",
+      "tag": "build"
+    },
+    {
+      "id": "review",
+      "lane": "agent",
+      "type": "security",
+      "label": "見落としの確認",
+      "sublabel": "ぼかしを使ったとき"
+    },
+    {
+      "id": "watch",
+      "lane": "user",
+      "type": "external",
+      "label": "最後まで見る",
+      "sublabel": "draft を確かめる"
+    },
+    {
+      "id": "finish",
+      "lane": "tool",
+      "type": "backend",
+      "label": "完成",
+      "sublabel": "draft の名前を外す",
+      "tag": "finish"
+    },
+    {
+      "id": "nogate",
+      "lane": "stop",
+      "type": "security",
+      "label": "同意が無い",
+      "sublabel": "始めずに止まる"
+    }
+  ],
+  "edges": [
+    {
+      "id": "start",
+      "from": "give",
+      "to": "analyze",
+      "label": "new",
+      "variant": "emphasis"
+    },
+    {
+      "id": "report",
+      "from": "analyze",
+      "to": "brief",
+      "label": "結果を示して尋ねる",
+      "variant": "emphasis"
+    },
+    {
+      "id": "brief-ok",
+      "from": "brief",
+      "to": "plan",
+      "label": "要望書に同意",
+      "variant": "emphasis"
+    },
+    {
+      "id": "plan-ok",
+      "from": "plan",
+      "to": "preview",
+      "label": "構成案に同意",
+      "variant": "emphasis"
+    },
+    {
+      "id": "preview-ok",
+      "from": "preview",
+      "to": "sample",
+      "label": "下見に同意",
+      "variant": "emphasis"
+    },
+    {
+      "id": "sample-ok",
+      "from": "sample",
+      "to": "build",
+      "label": "見本に同意",
+      "variant": "emphasis"
+    },
+    {
+      "id": "sheets",
+      "from": "build",
+      "to": "review",
+      "label": "review/ を見る",
+      "variant": "emphasis"
+    },
+    {
+      "id": "hand",
+      "from": "review",
+      "to": "watch",
+      "label": "draft を渡す",
+      "variant": "emphasis"
+    },
+    {
+      "id": "draft-ok",
+      "from": "watch",
+      "to": "finish",
+      "label": "draft に同意",
+      "variant": "emphasis"
+    },
+    {
+      "id": "blocked",
+      "from": "build",
+      "to": "nogate",
+      "label": "同意が無い",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "ask-again",
+      "from": "nogate",
+      "to": "build",
+      "label": "同意を得て続ける",
+      "variant": "dashed"
+    },
+    {
+      "id": "missed",
+      "from": "review",
+      "to": "plan",
+      "label": "見落としを直す",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "同意の扱い",
+      "items": [
+        "同意は、利用者の発言をそのまま引用して記録する",
+        "内容を変えると、その段階と後の段階の同意は無効になる",
+        "図では本番の前だけに描いたが、下見、見本、完成の前でも、同意が無ければ同じように止まる"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "直しの戻り先",
+      "items": [
+        "どの段階で直しを頼まれても、構成案の場面を変えてやり直す",
+        "変えていない場面は使い回すので、早く終わる"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "短い動画",
+      "items": [
+        "5 分以内に終わる見込みなら、1 つのコマンドだけで処理でき、段階ごとの同意は求めない"
+      ]
+    }
+  ]
+}

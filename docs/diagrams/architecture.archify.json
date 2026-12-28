@@ -1,0 +1,269 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "davinci-resolve-skill のアーキテクチャ",
+    "locale": "ja",
+    "output": "docs/diagrams/architecture.html",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "backend": {
+          "label": "処理"
+        },
+        "database": {
+          "label": "ファイル"
+        },
+        "cloud": {
+          "label": "外部のサービス"
+        },
+        "security": {
+          "label": "安全のための確認"
+        },
+        "external": {
+          "label": "利用者と外部の道具"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "利用者",
+      "sublabel": "要望、同意、最後の判断"
+    },
+    {
+      "id": "agent",
+      "type": "backend",
+      "label": "AI エージェント",
+      "sublabel": "SKILL.md を読んで進める"
+    },
+    {
+      "id": "cli",
+      "type": "backend",
+      "label": "resolve-skill",
+      "sublabel": "コマンドの引数と表示",
+      "tag": "cli.py"
+    },
+    {
+      "id": "gate",
+      "type": "security",
+      "label": "同意の確認",
+      "sublabel": "内容が変わると無効",
+      "tag": "project.py"
+    },
+    {
+      "id": "stages",
+      "type": "backend",
+      "label": "段階ごとの処理",
+      "sublabel": "下見、見本、本番",
+      "tag": "preview, samples, build"
+    },
+    {
+      "id": "shared",
+      "type": "backend",
+      "label": "場面ごとの処理",
+      "sublabel": "補正、ぼかし、地図、音",
+      "tag": "scenes, sound"
+    },
+    {
+      "id": "workers",
+      "type": "backend",
+      "label": "計算のプロセス",
+      "sublabel": "OpenCV、ONNX、NumPy",
+      "tag": "motion, people, dsp, card"
+    },
+    {
+      "id": "ffmpeg",
+      "type": "external",
+      "label": "ffmpeg",
+      "sublabel": "読み込み、変換、検証"
+    },
+    {
+      "id": "session",
+      "type": "security",
+      "label": "隔離した起動",
+      "sublabel": "利用者の Resolve と分ける",
+      "tag": "session.py"
+    },
+    {
+      "id": "resolve",
+      "type": "external",
+      "label": "DaVinci Resolve",
+      "sublabel": "画面なしで場面をつなぐ",
+      "tag": "inside_resolve.py"
+    },
+    {
+      "id": "originals",
+      "type": "database",
+      "label": "元の動画と曲",
+      "sublabel": "読むだけで変えない"
+    },
+    {
+      "id": "work",
+      "type": "database",
+      "label": "作業フォルダー",
+      "sublabel": "要望書、構成案、同意、動画"
+    },
+    {
+      "id": "cache",
+      "type": "database",
+      "label": "中間ファイル",
+      "sublabel": "同じ入力なら使い回す",
+      "tag": "~/.cache"
+    },
+    {
+      "id": "tiles",
+      "type": "cloud",
+      "label": "国土地理院の地図",
+      "sublabel": "要る範囲だけ取る",
+      "tag": "track.py"
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "この skill",
+      "wraps": [
+        "cli",
+        "gate",
+        "stages",
+        "shared",
+        "workers",
+        "session"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "ask",
+      "from": "user",
+      "to": "agent",
+      "label": "要望と同意",
+      "variant": "emphasis"
+    },
+    {
+      "id": "show",
+      "from": "agent",
+      "to": "user",
+      "label": "下見、見本、draft"
+    },
+    {
+      "id": "run",
+      "from": "agent",
+      "to": "cli",
+      "label": "コマンドを実行",
+      "variant": "emphasis"
+    },
+    {
+      "id": "dispatch",
+      "from": "cli",
+      "to": "stages",
+      "label": "段階を呼ぶ",
+      "variant": "emphasis"
+    },
+    {
+      "id": "check",
+      "from": "stages",
+      "to": "gate",
+      "label": "同意が要る",
+      "variant": "security"
+    },
+    {
+      "id": "read",
+      "from": "gate",
+      "to": "work",
+      "label": "記録と照合"
+    },
+    {
+      "id": "compose",
+      "from": "stages",
+      "to": "shared",
+      "label": "場面を作る",
+      "variant": "emphasis"
+    },
+    {
+      "id": "compute",
+      "from": "shared",
+      "to": "workers",
+      "label": "測定と検出"
+    },
+    {
+      "id": "decode",
+      "from": "ffmpeg",
+      "to": "originals",
+      "label": "読むだけ"
+    },
+    {
+      "id": "encode",
+      "from": "shared",
+      "to": "ffmpeg",
+      "label": "変換"
+    },
+    {
+      "id": "reuse",
+      "from": "shared",
+      "to": "cache",
+      "label": "保存と再利用"
+    },
+    {
+      "id": "map",
+      "from": "shared",
+      "to": "tiles",
+      "label": "地図を使うとき",
+      "variant": "dashed"
+    },
+    {
+      "id": "launch",
+      "from": "stages",
+      "to": "session",
+      "label": "本番だけ",
+      "variant": "emphasis"
+    },
+    {
+      "id": "isolate",
+      "from": "session",
+      "to": "resolve",
+      "label": "隔離して操作",
+      "variant": "security"
+    },
+    {
+      "id": "deliver",
+      "from": "stages",
+      "to": "work",
+      "label": "検証してから置く",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "安全のための作り",
+      "items": [
+        "元の動画は読むだけで、書き出しの前後で変わっていないことを確かめる",
+        "Resolve は設定、プロジェクト、ホームを分けて起動し、書き出しが終わると終了する",
+        "利用者の Resolve が起動中なら、何もせずに止まる"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "やり直しの速さ",
+      "items": [
+        "中間ファイルは、入力と設定から決まる名前で保存する",
+        "場面を 1 つ直すと、その場面だけを作り直す。Resolve での書き出しは全体をやり直す"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "外に出るもの",
+      "items": [
+        "縮小画像をエージェントが見ると、AI のサービスに送られる",
+        "地図を使うと、ルートを含む範囲が国土地理院のサーバーに伝わる。GPX は送らない"
+      ]
+    }
+  ]
+}

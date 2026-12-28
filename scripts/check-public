@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""公開してはいけない情報が混ざっていないかを調べる。
+
+利用者名や社内の名前のような固有の語は、このリポジトリに書かず、
+~/.config/davinci-resolve-skill/private-words (1 行に 1 語) から読む。
+"""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RULES = {
+    "ホームの絶対パス": r"(?:/home/|/Users/|C:\\Users\\)(?!<)[A-Za-z0-9._-]+",
+    "メールアドレス": r"[A-Za-z0-9._%+-]+@(?!users\.noreply\.github\.com|example\.(?:com|org))[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}",
+    "鍵の形の文字列": r"-----BEGIN [A-Z ]*PRIVATE KEY|\bgh[pousr]_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}\b|\bsk-[A-Za-z0-9_-]{20,}",
+}
+MEDIA = {".mp4", ".mov", ".mkv", ".wav", ".m4a", ".mp3", ".jpg", ".jpeg", ".png", ".onnx", ".pt", ".drp", ".db", ".npz", ".lic"}
+ALLOWED_MAIL = {"noreply@anthropic.com", "noreply@github.com"}  # 後者は、GitHub が PR を検査するときに作るコミットに付く
+DIAGRAMS = "docs/diagrams/"
+TOOL_MAIL = r"mailto:([^?\"]+)\?subject=Archify"  # archify が HTML のメニューに入れる、archify の作者の連絡先
+
+
+def git(*args) -> str:
+    return subprocess.run(["git", "-C", ROOT, *args], check=True, capture_output=True, text=True, errors="replace").stdout
+
+
+def private_words() -> list:
+    path = Path(os.environ.get("DRS_PRIVATE_WORDS") or Path.home() / ".config/davinci-resolve-skill/private-words")
+    if not path.is_file():
+        print(f"注意: {path} が無いので、固有の語は調べていません", file=sys.stderr)
+        return []
+    return [w.strip() for w in path.read_text(encoding="utf-8").splitlines() if w.strip()]
+
+
+def check(name: str, text: str, words: list) -> list:
+    found = []
+    for label, pattern in RULES.items():
+        allowed = ALLOWED_MAIL | set(re.findall(TOOL_MAIL, text) if name.startswith(DIAGRAMS) and name.endswith(".html") else [])
+        found += [f"{name}: {label}: {m.group(0)}" for m in re.finditer(pattern, text) if m.group(0) not in allowed]
+    # 見つけた語をそのまま表示すると、記録に残って漏れるので、場所だけを示す
+    found += [f"{name}: 固有の語 ({i} 行目の語)" for i, w in enumerate(words, 1) if w.lower() in text.lower()]
+    return found
+
+
+def main() -> int:
+    words, problems = private_words(), []
+    for name in git("ls-files", "-co", "--exclude-standard").splitlines():
+        path = ROOT / name
+        # 構成図のほかの画像は、動画の 1 コマかもしれない
+        diagram = name.startswith(DIAGRAMS) and path.suffix == ".png" and path.with_suffix(".archify.json").is_file()
+        if diagram:
+            continue
+        if path.suffix.lower() in MEDIA:
+            problems.append(f"{name}: 動画、画像、モデルなどは置けません")
+        elif path.is_file():
+            problems += check(name, path.read_text(encoding="utf-8", errors="replace"), words)
+    problems += check("コミット", git("log", "--format=%an %ae%n%cn %ce%n%B"), words)
+    print("\n".join(problems) or "公開してはいけない情報は見つかりませんでした")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

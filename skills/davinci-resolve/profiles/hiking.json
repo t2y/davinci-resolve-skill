@@ -1,0 +1,29 @@
+{
+  "description": "体に固定したカメラで撮った、会話の入る長い登山の動画",
+  "params": {
+    "condense": {
+      "target_seconds": 3600,
+      "max_speed": 3,
+      "normal_ratio": 0.58,
+      "weight_voice": 1.0,
+      "weight_motion": 0.4,
+      "weight_change": 0.6
+    },
+    "audio": {
+      "normal": "voice",
+      "fast": "mute",
+      "others_voice": "remove",
+      "gate_db": 20,
+      "music_db": -10,
+      "music_under_db": -24
+    },
+    "stabilize": {
+      "max_zoom": 1.3,
+      "fast_max_zoom": 1.5,
+      "fast_smooth_seconds": 1.5
+    },
+    "blur": {
+      "target": "head"
+    }
+  }
+}

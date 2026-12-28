@@ -1,0 +1,5 @@
+__pycache__/
+.csa-worktrees/
+.ruff_cache/
+# archify の受領記録(手元の絶対パスを含む)
+docs/diagrams/*.delivery.json

@@ -1,0 +1,28 @@
+{
+  "vad": {
+    "file": "silero_vad.onnx",
+    "url": "https://github.com/snakers4/silero-vad/raw/v6.3/src/silero_vad/data/silero_vad.onnx",
+    "bytes": 2204103,
+    "sha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+    "license": "MIT",
+    "purpose": "声の有無の判定"
+  },
+  "person": {
+    "file": "yolox_s.onnx",
+    "url": "https://media.githubusercontent.com/media/opencv/opencv_zoo/a74cdfad334b102cbd8daed769fbe1d4cb1c327a/models/object_detection_yolox/object_detection_yolox_2022nov.onnx",
+    "bytes": 35858002,
+    "sha256": "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063",
+    "license": "Apache-2.0",
+    "purpose": "ぼかす人を探す"
+  },
+  "pose": {
+    "file": "rtmpose_m.onnx",
+    "url": "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504.zip",
+    "archive_sha256": "f7fbb6c5c11a1bb70f3d445e4ddec5d144ea89ad5649c081ef976f9b24a0b741",
+    "member": "20230831/rtmpose_onnx/rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504/end2end.onnx",
+    "bytes": 50799818,
+    "sha256": "5c0a4bf67953e6d2ac43ce15e77dc9d5d354ae18430a47d2c5963a7bc5683e3c",
+    "license": "Apache-2.0",
+    "purpose": "鼻、耳、肩などの位置から、頭の場所を求める"
+  }
+}
