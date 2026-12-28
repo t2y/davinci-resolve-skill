@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, build, cli, dsp, environment, music, session, video
+from drs import analyze, blur, build, cli, dsp, environment, music, session, video
 from drs.media import probe
 from drs.project import PIPELINE, Project
 from drs.util import SkillError, file_sha256, private_dir, write_json
@@ -302,6 +302,47 @@ class WorkflowTest(TempCase):
         self.assertAlmostEqual(verify(self.tmp / "condense.mp4")["seconds"], 6, delta=0.1)
         self.assertTrue(used[0].is_relative_to(self.tmp / "cache"))
         self.assertTrue((self.tmp / "condense-settings.json").is_file())
+
+    @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
+    def test_ぼかしを足した場面だけを作り直す(self):
+        area = {"blur": {"add": [{"points": [[1, 0, 0, 1, 1]], "from": 1, "to": 2}]}}
+        with mock.patch.object(environment, "venv_python", lambda: TOOL_PYTHON):
+            self.ready()
+            build.build(self.project)
+            scenes = lambda: {p.name: p.stat().st_mtime_ns for p in (self.project.cache / "scene").iterdir()}
+            before = scenes()
+            plan = json.loads((self.project.folder / "edit.json").read_text())
+            plan["scenes"][0]["params"] = area
+            write_json(self.project.folder / "edit.json", plan)
+            self.approve("plan")
+            build.preview(self.project)
+            self.approve("preview")
+            build.sample(self.project, [(2, 6)], length=5)
+            self.approve("sample")
+            between = scenes()
+            made = build.build(self.project, overwrite=True)
+        after = scenes()
+        self.assertTrue(all(after[k] == v for k, v in before.items()))
+        self.assertEqual(len(set(after) - set(between)), 1)
+        self.assertEqual([(b["scene"], b["added"]) for b in made["blurred"]], [(1, 1)])
+
+    @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
+    def test_単独で短くするときも_見落としの確認用の一覧を残す(self):
+        def fake_analyze(project):
+            write_json(project.cache / "signals.json", json.loads((self.project.cache / "signals.json").read_text()))
+
+        profile = self.tmp / "mine.json"
+        write_json(profile, {"params": {"blur": {"target": "head"}}})
+        nobody = lambda project, scene: project.cached("people", [scene["id"]], ".json", lambda out: write_json(out, {"frames": [[0, []]]}))
+        with mock.patch.object(cli, "analyze", fake_analyze), mock.patch.object(blur, "_detect", nobody), mock.patch.object(blur, "on_gpu", lambda: True), \
+                mock.patch.object(environment, "venv_python", lambda: TOOL_PYTHON):
+            self.assertEqual(self.single("condense", "--set", "target_seconds=6", "--set", "min_scene=1", "--profile", str(profile)), 0)
+            folder = self.tmp / "condense-review"
+            self.assertTrue((folder / "sheet-001.jpg").is_file())
+            self.assertEqual(json.loads((folder / "review.json").read_text())["file"], str(self.tmp / "condense.mp4"))
+            (self.tmp / "condense.mp4").unlink()
+            (self.tmp / "condense-settings.json").unlink()
+            self.assertEqual(self.single("condense", "--set", "target_seconds=6", "--profile", str(profile)), 1)
 
     def test_長い動画の単独の実行は_解析を始めずに断る(self):
         long = {**probe(self.video), "duration": 7200.0}

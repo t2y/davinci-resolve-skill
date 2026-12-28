@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import blur, music, session
 from .analyze import dsp, font, gpu, load_signals
+from .editplan import check_areas
 from .media import check_unchanged, fingerprint, frame_step, last_frame, probe, scene_frames
 from .ops import REGISTRY
 from .params import resolve_params
@@ -385,7 +386,9 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
                 raise SkillError(f"{hms(t)} から後ろが短すぎて、{speed:g} 倍の見本を作れません")
         for change in variants or []:
             _check_variant(change)
-            check_music([(s["kind"], resolve_params(REGISTRY, s["params"], change)["audio"])])
+            changed = resolve_params(REGISTRY, s["params"], change)
+            check_music([(s["kind"], changed["audio"])])
+            check_areas(f"場面 {sid} の案", changed, s["start"], s["stop"])
     if any(scenes[sid]["params"]["stabilize"]["method"] == "resolve" for sid, _ in places):
         info(RESOLVE_NOTE)
     size = len(places) * (2 + len(variants or [])) * max(1, len(speeds or [])) * length * 45e6 / 8
@@ -447,7 +450,14 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
         fix = measure_fix(project, whole, signals[scene["source"]]["proxy"])
         proxy, shift = signals[scene["source"]]["proxy"], first - whole["first"]
         shown = {**clip, "params": params}
-        hide = blur.hidden(project, shown, motion_file(project, whole, proxy), shift) if blur.wanted(shown) else None
+        hide = None
+        if blur.wanted(shown):
+            # 早送りの見本は場面の外まで使うことがある。場所の指定は場面の全体で決めるので、両方が入る範囲の動きを測る
+            span = {**whole, "end": max(whole["end"], clip["end"])}
+            if not inside and params["blur"]["add"]:
+                wide = widened(plan, scene)[0]
+                span = {**wide, "speed": speed, "params": params, "end": max(wide["end"], clip["end"])}
+            hide = blur.hidden(project, shown, motion_file(project, span, proxy), span)
         picture = render_scene(project, clip, project.data["output"], fix, offset=shift, mbps=40, share=True, hide=hide)
         [wav] = scene_tracks(project, [{**clip, "params": params}], signals, balance)["wavs"]
         label = f"x{speed:g}-{name}" if fast else name
@@ -495,11 +505,13 @@ def safe_name(title: str) -> str:
     return re.sub(r"[^\w.-]+", "_", title).strip("._") or "untitled"
 
 
-def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = False, skip_short: bool = False) -> dict:
+def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = False, single: bool = False,
+          review: Path | None = None) -> dict:
+    """single は、1 本の動画を短くする単独の実行。段階ごとの同意は求めない。長いものは、始める前に cli.py が断る。"""
     plan, signals = project.plan(), load_signals(project)
     scenes, output = _prepare(project, plan), project.data["output"]
     cost = estimate(scenes)
-    if not (skip_short and cost["seconds"] <= SHORT_JOB):
+    if not single:
         project.require("brief", "plan", "preview", "sample")
     folder = Path(out_dir).expanduser().resolve() if out_dir else project.folder / "output"
     final = folder / f"{safe_name(plan['title'])}-draft.mp4"
@@ -562,7 +574,7 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     if any(hides):
         info("見落としを確かめるための一覧を作ります")
         blur.remember(project, wide, hides)
-        checks = blur.review(project, final, project.folder / "review", scenes, wide, hides)
+        checks = blur.review(project, final, review or project.folder / "review", scenes, wide, hides)
     project.mark("draft.json", {"plan": digest(plan), "file": str(final), "size": final.stat().st_size, "mtime_ns": final.stat().st_mtime_ns})
     return {"file": str(final), **checked, "stabilized": stable, "blurred": blur.table(scenes, hides), "review": checks, "music": tracks["music"],
             "dissolves": done.get("dissolves"),

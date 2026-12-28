@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, blur, build, cli, editplan, environment, motion, people, video
+from drs import analyze, blur, build, cli, editplan, environment, people, video
 from drs.media import probe
 from drs.ops import REGISTRY
 from drs.params import resolve_params
@@ -83,18 +83,44 @@ class RegionTest(TempCase):
     def test_切れた枠は_同じ人にまとめ_重なる別の人は残す(self):
         whole, cut = person(0.5, h=0.4), person(0.5, y=0.35, h=0.2, score=0.95, head=False)
         cut[2], cut[0] = whole[2], whole[0]
-        self.assertEqual(people.merge([cut, whole]), [whole])
+        self.assertEqual(people.merge([cut, whole], [True, False]), [whole])
         group = [0.3, 0.15, 0.5, 0.3, 0.6, None]
-        self.assertEqual(people.merge([group, whole]), [whole])
+        self.assertEqual(people.merge([group, whole], [True, False]), [whole])
+        # 境目で切れたのでなければ、頭が見つからなくても、前に立つ別の人かもしれない
+        self.assertEqual(len(people.merge([cut, whole], [False, False])), 2)
+        # 上半身だけの枠の点数が高くても、全身と合わせてから、脚だけの枠と比べる
+        upper, legs = person(0.5, h=0.4, score=0.95), person(0.5, y=0.32, h=0.28, score=0.85, head=False)
+        upper[3], legs[0], legs[2] = 0.2, whole[0], whole[2]
+        [joined] = people.merge([upper, whole, legs], [True, False, True])
+        np.testing.assert_allclose(joined[:4], whole[:4])
         behind = person(0.54, y=0.22, h=0.2)
-        self.assertEqual(len(people.merge([whole, behind])), 2)
+        self.assertEqual(len(people.merge([whole, behind], [False, False])), 2)
         apart = person(0.75, head=False)
-        self.assertEqual(len(people.merge([whole, apart])), 2)
+        self.assertEqual(len(people.merge([whole, apart], [False, True])), 2)
 
-    def test_タイルで切れた枠は_切れていない枠があるときだけ除く(self):
-        boxes = np.array([[100, 100, 100, 300, 0.9], [150, 200, 50, 200, 0.8], [400, 100, 50, 200, 0.8]], float)
-        self.assertEqual(people.whole_only(boxes, np.array([False, True, True])).tolist(), boxes[[0, 2]].tolist())
-        self.assertEqual(len(people.whole_only(boxes, np.array([True, True, True]))), 3)
+    def test_頭の切れた枠の点数が高くても_頭まで入った範囲を残す(self):
+        # 1080p では、下の段のタイルが 440 から始まる。胸から下だけの枠は、そこから数画素ずれて見つかる
+        boxes = np.array([[700, 296, 260, 700, 0.91], [702, 447, 255, 549, 0.92]])
+        [[box, piece]] = people.tidy(boxes, [False, True], 1920, 1080)
+        self.assertEqual((box[1], box[3], piece), (296, 700, False))
+
+    def test_境目から数画素ずれた枠も_切れた枠とみなす(self):
+        boxes = np.array([[100, 7, 200, 550, 0.9], [100, 60, 200, 550, 0.9], [100, 2, 20, 40, 0.9]], float)
+        self.assertEqual(people.at_seam(boxes, None, 0, None, None).tolist(), [True, False, True])
+        self.assertEqual(people.at_seam(boxes, None, None, None, None).tolist(), [False] * 3)
+
+    def test_大人の前に立つ子どもを残す(self):
+        for size in (0.4, 0.5, 0.6):
+            with self.subTest(size=size):
+                adult, child = person(0.5, y=0.1, h=0.4), person(0.5, y=0.5 - 0.4 * size, h=0.4 * size)
+                boxes = people.tidy([[v * 1920 for v in p[:4]] + [p[4]] for p in (adult, child)], [False, False], 1920, 1080)
+                self.assertEqual(len(boxes), 2)
+                self.assertEqual(len(people.merge([adult, child], [False, False])), 2)
+
+    def test_頭の見つからない大きな人は_怪しい所に載る(self):
+        frames = [[i, [person(0.5, head=False)]] for i in range(0, 30, 3)]
+        self.assertEqual(self.regions(frames, 28)[1][0]["reasons"], ["頭の場所が分からない"])
+        self.assertEqual(self.regions(frames, 28, target="body")[1][0]["reasons"], [])
 
     def test_場所の指定は_カメラの動きに合わせ_時間の外には出ない(self):
         steps = np.tile([0.002, 0.0, 0.0], (60, 1))
@@ -105,20 +131,16 @@ class RegionTest(TempCase):
 
 
 class PixelTest(TempCase):
-    def frame(self):
-        rng = np.random.default_rng(0)
-        return rng.integers(64, 940, (180, 320), np.uint16) << 6, rng.integers(64, 940, (90, 160, 2), np.uint16) << 6
-
     @unittest.skipUnless(TOOL_PYTHON, "OpenCV がありません")
     def test_中は形が残らず_外は変わらない(self):
-        try:
-            import cv2  # noqa: F401
-        except ImportError:
-            self.skipTest("OpenCV がありません")
-        y, c = self.frame()
-        raw = y.tobytes() + c.tobytes()
+        rng = np.random.default_rng(0)
+        y, c = rng.integers(64, 940, (180, 320), np.uint16) << 6, rng.integers(64, 940, (90, 160, 2), np.uint16) << 6
+        # テストを動かす Python に OpenCV が無くても確かめられるように、別のプロセスで処理する
+        code = "import json, sys; from drs import motion; sys.stdout.buffer.write(motion.warp_frame(sys.stdin.buffer.read(), None, 1.0, 320, 180, json.loads(sys.argv[1])))"
         for area, inside in (([0.5, 0.28, 0.1, 0.12], (90, 160)), ([0.5, 0.28, 0.1, 0.12, 1], (60, 137))):
-            out = np.frombuffer(motion.warp_frame(raw, None, 1.0, 320, 180, [area]), np.uint16)
+            done = subprocess.run([str(TOOL_PYTHON), "-c", code, json.dumps([area])], input=y.tobytes() + c.tobytes(), capture_output=True, check=True,
+                                  env={**os.environ, "PYTHONPATH": str(SCRIPTS)})
+            out = np.frombuffer(done.stdout, np.uint16)
             luma = out[:320 * 180].reshape(180, 320)
             r, k = inside
             self.assertLess(luma[r - 3:r + 3, k - 3:k + 3].std(), y[r - 3:r + 3, k - 3:k + 3].std() * 0.1)
@@ -222,6 +244,17 @@ class RenderTest(TempCase):
         fps = float(Fraction(scene["fps"]))
         self.assertLess(light[round(fps) + 1:round(2 * fps) - 1].max(), 30)
         self.assertGreater(light[:round(fps) - 2].min(), 140)
+
+    def test_見本でも_場所の指定は本番と同じ位置になる(self):
+        path = self.moving(seconds=9)
+        add = [{"points": [[2, 0.1, 0.2, 0.1, 0.1], [8, 0.7, 0.5, 0.1, 0.1]], "from": 2, "to": 8}, {"points": [[7, 0, 0, 0.1, 0.1]], "from": 6.9, "to": 7.1}]
+        project, scene = self.scene(path, start=1, end=9, target="off", add=add)
+        moves = video.motion_file(project, scene, path)
+        clip = {**scene, "first": scene["first"] + 45, "out": 60, "end": scene["first"] + 105}
+        read = lambda found: dict(json.loads(Path(found["file"]).read_text())["areas"])
+        whole, part = read(blur.hidden(project, scene, moves)), read(blur.hidden(project, clip, moves, scene))
+        self.assertEqual({i: a for i, a in part.items()}, {i: whole[i + 45] for i in part})
+        self.assertTrue(any(part.values()))
 
     def test_調べ漏れのコマがあれば_書き出さずに止まる(self):
         path = self.moving()

@@ -76,21 +76,23 @@ def _detect(project: Project, scene: dict) -> Path:
     return project.cached("people", key, ".json", make)
 
 
-def hidden(project: Project, scene: dict, motion: Path, offset: int = 0) -> dict | None:
-    """使うすべてのコマの、ぼかす範囲を決める。offset は、動きを測った始まりから場面までのコマ数。"""
+def hidden(project: Project, scene: dict, motion: Path, whole: dict | None = None) -> dict | None:
+    """使うすべてのコマの、ぼかす範囲を決める。whole は motion を測った範囲で、scene がその一部のときに渡す。"""
+    whole = whole or scene
     if not wanted(scene):
         return None
     p, source, fps = scene["params"]["blur"], scene["file"], Fraction(scene["file"]["fps"])
     span, stride = scene["end"] - scene["first"], float(_stride(scene))
     frames = _detect(project, scene) if p["target"] != "off" else None
     ratio = source["height"] / source["width"]
-    job = {"count": span, "indexes": sorted(set(frame_indexes(scene["out"], scene["speed"], source["fps"], scene["fps"]))), "offset": offset, "ratio": ratio,
+    job = {"count": span, "indexes": sorted(set(frame_indexes(scene["out"], scene["speed"], source["fps"], scene["fps"]))), "ratio": ratio,
+           "offset": scene["first"] - whole["first"],
            "every": stride, "hold": max(stride, KEEP * float(fps)), "patience": max(PATIENCE * float(fps), 3 * stride),
-           "target": p["target"], "margin": p["margin"], "add": [_fixed(a, scene, ratio) for a in p["add"]]}
+           "target": p["target"], "margin": p["margin"], "add": [_fixed(a, whole, ratio) for a in p["add"]]}
 
     def make(out):
         found = read_json(frames)["frames"] if frames else []
-        write_json(out, worker("people.py", "regions", {**job, "frames": found, "motion": str(motion)}, timeout=max(600, scene["out"])))
+        write_json(out, worker("people.py", "regions", {**job, "frames": found, "motion": str(motion)}, timeout=max(600, scene["out"], span)))
 
     path = project.cached("areas", [frames.name if frames else None, motion.name, job], ".json", make)
     found = read_json(path)

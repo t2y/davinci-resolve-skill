@@ -205,17 +205,25 @@ def single_seconds(op: str, source: dict, target: float, params: dict | None = N
     if op == "audio":
         # 全体を一度にメモリーへ読むので、長い動画は時間が短くても断る
         return 10 + length / 6
+    used = length
+    if params and op == "condense":
+        # 早送りの割合は解析するまで分からないので、最も多く探す場合で見積もる。探すのは、使う素材の interval ごとか、完成品の 1 コマごとの少ない方
+        used = min(length, target * params["condense"]["max_speed"], target * 30 * params["blur"]["interval"])
+    look = blur.look_seconds({"first": 0, "end": used * 30, "speed": 1, "fps": "30", "file": {"fps": "30"}, "params": params}) if params else 0
     if op == "blur":
-        look = blur.look_seconds({"first": 0, "end": length * 30, "speed": 1, "fps": "30", "file": {"fps": "30"}, "params": params})
         return 20 + look + build.job_seconds(length, length, True, True, True)
     if op == "stabilize":
         return 10 + build.job_seconds(length, length, True, True, True)
-    return 60 + (length / 7 if gpu() else length) + build.job_seconds(length, min(target, length), True, True, True)
+    return 60 + look + (length / 7 if gpu() else length) + build.job_seconds(length, min(target, length), True, True, True)
 
 
 # 変換せずに mp4 に入れられ、広く再生できる形式
 COPYABLE_VIDEO = {"h264", "hevc", "av1", "mpeg4", "mpeg2video", "vp9"}
 COPYABLE_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}
+
+
+def _review_folder(out: Path) -> Path:
+    return out.with_name(f"{out.stem}-review")
 
 
 def _single(a, op):
@@ -227,7 +235,7 @@ def _single(a, op):
         raise SkillError("出力の名前は .mp4 にしてください")
     if out == Path(a.file).expanduser().resolve():
         raise SkillError("出力は、元の動画と別のファイルにしてください")
-    for path in (out, settings):
+    for path in (out, settings, *([_review_folder(out)] if op in ("blur", "condense") else [])):
         if path.exists() and not a.overwrite:
             raise SkillError(f"{path} がすでにあります。置き換えてよいか利用者に確かめ、よければ --overwrite を付けてください")
     if set(changes) - {op}:
@@ -317,8 +325,7 @@ def cmd_blur(a):
         blur.check(found, out)
         checked = _picture(project, scene, out, hide=found)
         rows = blur.table([scene], [found])
-        folder = out.with_name(f"{out.stem}-review")
-        checks = blur.review(project, out, folder, [scene], [scene], [found])
+        checks = blur.review(project, out, _review_folder(out), [scene], [scene], [found])
         write_json(settings, {"params": {"blur": params["blur"]}, "result": checked, "blurred": rows})
         show({"file": str(out), "settings": str(settings), **checked, "blurred": rows, "review": checks})
     finally:
@@ -356,8 +363,12 @@ def cmd_condense(a):
         write_json(project.folder / "brief.json", check_brief(brief))
         write_json(project.folder / "edit.json", _suggest(project, changes, {}))
         table = _table(project)
-        made = build.build(project, skip_short=True)
+        folder = _review_folder(out)
+        made = build.build(project, single=True, review=folder)
         place(Path(made["file"]), out)
+        if made["review"]:
+            # 一覧は draft から作るので、書いてある動画のパスを、渡す動画のものに直す
+            write_json(folder / "review.json", read_json(folder / "review.json") | {"file": str(out)})
         place(Path(made["file"]).with_name(f"{Path(made['file']).name.removesuffix('-draft.mp4')}-settings.json"), settings)
         show({**made, "file": str(out), "settings": str(settings), "scenes": table["scenes"]})
     finally:

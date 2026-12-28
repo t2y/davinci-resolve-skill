@@ -25,7 +25,7 @@ mise run check-public
 ```
 
 `mise run test` には ffmpeg と numpy が要る。
-揺れの補正のテストは OpenCV も使う。無ければ `resolve-skill setup --yes` が入れた Python を使い、それも無ければ飛ばす。
+揺れの補正とぼかしのテストは OpenCV も使う。無ければ `resolve-skill setup --yes` が入れた Python を使い、それも無ければ飛ばす。
 Resolve の中の処理（`inside_resolve.py`、`session.py`）か、書き出しの流れを変えたら、`mise run e2e` も通す。
 実行する前に、Resolve が動いていないことを確かめる。動いていれば、人が使っているものとみなして触らない。
 

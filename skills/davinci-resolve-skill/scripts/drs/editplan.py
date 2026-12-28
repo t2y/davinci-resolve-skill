@@ -33,6 +33,13 @@ def check_brief(brief: dict) -> dict:
     return brief
 
 
+def check_areas(where: str, params: dict, start: float, end: float) -> None:
+    """外れた指定を黙って無視すると、隠したつもりの物が写る。"""
+    for area in params["blur"]["add"]:
+        if area["points"][0][0] < start or area["points"][-1][0] > end:
+            raise SkillError(f"{where}の blur.add の時刻が、場面の外です。素材の中の時刻で指定してください: {area['points']}")
+
+
 def check_plan(plan: dict, sources: list) -> dict:
     """構成案を検査し、時刻を秒に、速さを数値に、パラメーターを確定値に直して返す。"""
     if not isinstance(plan, dict) or not isinstance(plan.get("scenes"), list) or not plan["scenes"]:
@@ -83,10 +90,7 @@ def check_plan(plan: dict, sources: list) -> dict:
                 # 外れた指定を黙って無視すると、消したつもりの声が残る
                 if parse_time(b) <= start or parse_time(a) >= end:
                     raise SkillError(f"{where}の audio.{name} の {a} から {b} は、場面の外です。素材の中の時刻で指定してください")
-        for area in params["blur"]["add"]:
-            # 外れた指定を黙って無視すると、隠したつもりの物が写る
-            if area["points"][0][0] < start or area["points"][-1][0] > end:
-                raise SkillError(f"{where}の blur.add の時刻が、場面の外です。素材の中の時刻で指定してください: {area['points']}")
+        check_areas(where, params, start, end)
         scenes.append({"id": sid, "source": raw["source"], "start": start, "end": min(end, limit), "kind": kind,
                        "speed": speed, "params": params, "reason": raw.get("reason", "")})
     fill_speeds(scenes, base["condense"]["target_seconds"], base["condense"]["max_speed"])

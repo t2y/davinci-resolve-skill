@@ -12,7 +12,6 @@ from pathlib import Path
 
 import numpy as np
 
-WIDTH = 1920  # 検出に使う画像の幅。4K の遠くの人を落とさず、読み取りの量を減らせる大きさ
 TILE = 640
 POSE_MEAN, POSE_STD = np.array([123.675, 116.28, 103.53], np.float32), np.array([58.395, 57.12, 57.375], np.float32)
 SURE = 0.5  # これに届かない追跡は、確認用の一覧に載せる
@@ -82,14 +81,12 @@ class People:
                 part = image[y:y + TILE, x:x + TILE]
                 tile[:part.shape[0], :part.shape[1]] = part
                 got = self._one(tile)
-                # 画面の端ではなく、タイルの境目に接する枠は、途中で切れた人である
-                left, top, right, bottom = got[:, 0], got[:, 1], got[:, 0] + got[:, 2], got[:, 1] + got[:, 3]
-                cut.append((x > 0) & (left < 4) | (y > 0) & (top < 4) | (x + TILE < width) & (right > TILE - 4) | (y + TILE < height) & (bottom > TILE - 4))
+                cut.append(at_seam(got, 0 if x else None, 0 if y else None, TILE if x + TILE < width else None, TILE if y + TILE < height else None))
                 got[:, 0] += x
                 got[:, 1] += y
                 boxes.append(got)
-        boxes = tidy(whole_only(np.concatenate(boxes), np.concatenate(cut)), width, height)
-        return merge([[*b, self._head(image, b)] for b in boxes]) if heads else boxes
+        found = tidy(np.concatenate(boxes), np.concatenate(cut), width, height)
+        return merge([[*b, self._head(image, b)] for b, _ in found], [c for _, c in found]) if heads else [b for b, _ in found]
 
     def _head(self, image, box):
         """体の関節の位置から、頭の中心と半径を求める。後ろ向き、横向き、かがんだ人、端で切れた人にも使える。"""
@@ -143,49 +140,68 @@ def overlap(a, b):
     return area / (a[2] * a[3] + b[2] * b[3] - area), area / (a[2] * a[3])
 
 
-def whole_only(boxes, cut):
-    """タイルで切れた枠のうち、同じ人の切れていない枠があるものを除く。"""
-    full = boxes[~cut]
-    keep = [not c or not any(o[2] * o[3] >= b[2] * b[3] and overlap(b, o)[1] > 0.3 for o in full) for b, c in zip(boxes, cut)]
-    return boxes[np.array(keep, bool)]
+def at_seam(boxes, left, top, right, bottom):
+    """タイルの境目で切れたと思われる枠。端の値 (None なら画面の端) との差を、枠の大きさに応じて緩く見る。"""
+    out = np.zeros(len(boxes), bool)
+    for edge, near_side, size in ((left, boxes[:, 0], boxes[:, 2]), (top, boxes[:, 1], boxes[:, 3]),
+                                  (right, boxes[:, 0] + boxes[:, 2], boxes[:, 2]), (bottom, boxes[:, 1] + boxes[:, 3], boxes[:, 3])):
+        if edge is not None:
+            out |= np.abs(near_side - edge) < np.maximum(4, 0.05 * size)
+    return out
 
 
-def tidy(boxes, width, height):
-    """同じ人の重なった枠をまとめる。"""
+def join(box, other):
+    """box を、other まで入る範囲に広げる。"""
+    right, bottom = max(box[0] + box[2], other[0] + other[2]), max(box[1] + box[3], other[1] + other[3])
+    box[0], box[1] = min(box[0], other[0]), min(box[1], other[1])
+    box[2], box[3] = right - box[0], bottom - box[1]
+
+
+def tidy(boxes, cut, width, height):
+    """ほぼ重なる枠を、合わせた範囲の 1 つにする。戻り値は (枠, 境目で切れた枠かどうか) の並び。
+
+    点数の高い方だけを残すと、頭の切れた枠が、頭まで入った枠より優先されることがある。
+    少しだけ重なる枠は、前後に並ぶ別の人かもしれないので、ここでは減らさない。
+    """
     kept = []
-    for box in sorted((list(map(float, b)) for b in boxes), key=lambda b: -b[4]):
+    for box, piece in sorted(((list(map(float, b)), bool(c)) for b, c in zip(boxes, cut)), key=lambda p: -p[0][4]):
         x0, y0 = max(0.0, box[0]), max(0.0, box[1])
         box[2], box[3] = min(width, box[0] + box[2]) - x0, min(height, box[1] + box[3]) - y0
         box[0], box[1] = x0, y0
         if box[2] < 4 or box[3] < 6:
             continue
-        if all(overlap(box, other)[0] <= 0.5 for other in kept):
-            kept.append(box)
-    # 大きな枠の下の方に収まる枠は、タイルで切れた脚などである。上の方なら、後ろにいる別の人かもしれないので残す
-    return [b for b in kept if not any(o is not b and overlap(b, o)[1] > 0.75 and b[1] > o[1] + 0.25 * o[3] for o in kept)]
+        same = next((k for k in kept if overlap(box, k[0])[0] > 0.65), None)
+        if same:
+            join(same[0], box)
+            same[1] &= piece
+        else:
+            kept.append([box, piece])
+    return kept
 
 
-def merge(people):
-    """タイルの境目で切れて 2 つになった同じ人を、頭の位置から 1 つにまとめる。"""
+def merge(people, cut):
+    """同じ人の重複を、頭の位置からまとめる。cut は、タイルの境目で切れた枠かどうか。
+
+    頭の見つからない枠を除くのは、別の枠の人の一部とみなせるときだけである。前に立つ子どもなどの別の人は残す。
+    """
     kept = []
-    for p in sorted(people, key=lambda p: (p[5] is None, -p[4])):
+    for p, piece in sorted(zip(people, cut), key=lambda q: (q[0][5] is None, -q[0][4])):
         same = False
         for o in kept:
             if p[5] and o[5]:
                 apart = np.hypot(p[5][0] - o[5][0], p[5][1] - o[5][1])
                 size = max(p[5][2], o[5][2]) / max(1e-9, min(p[5][2], o[5][2]))
-                same |= bool(apart < 0.5 * min(p[5][2], o[5][2]) and size < 2)
-            elif not p[5] and o[5]:
-                # 頭が見えず、別の人の枠に収まる同じくらいの幅の枠は、その人の胴や脚である。細い枠は後ろの人かもしれないので残す
-                shared = overlap(p, o)[1]
-                same |= shared > 0.6 and p[2] > 0.5 * o[2]
-                # 腕の分だけはみ出した胴の枠と、何人かをまたぐ横長の枠
+                if apart < 0.5 * min(p[5][2], o[5][2]) and size < 2:
+                    # 上半身だけの枠と全身の枠なら、全身を残す。脚だけの枠を、この人の一部と見分けるためである
+                    join(o, p)
+                    same = True
+            elif o[5] and (piece or p[4] < SURE):
+                same |= overlap(p, o)[1] > 0.3 and p[2] * p[3] <= o[2] * o[3]
+                # 何人かをまたぐ横長の枠
                 x, y, _ = o[5]
-                if p[0] < x < p[0] + p[2]:
-                    same |= shared > 0.4 and p[1] > y and p[2] > 0.5 * o[2]
-                    same |= p[1] <= y < p[1] + p[3] and p[2] > p[3]
+                same |= p[0] < x < p[0] + p[2] and p[1] <= y < p[1] + p[3] and p[2] > p[3]
         if not same:
-            kept.append(p)
+            kept.append(list(p))
     return kept
 
 
@@ -301,8 +317,8 @@ def area_of(box, target, margin, ratio):
 def regions(job):
     """検出を人ごとにつなぎ、使うコマのすべてについて、ぼかす楕円を決める。"""
     frames, count, indexes = job["frames"], job["count"], job["indexes"]
-    offset = job["offset"]
-    views = camera((0.5, job["ratio"] / 2), np.load(job["motion"])["steps"][offset:offset + count - 1], count)
+    offset, steps, centre = job["offset"], np.load(job["motion"])["steps"], (0.5, job["ratio"] / 2)
+    views = camera(centre, steps[offset:offset + count - 1], count)
     wanted, areas = set(indexes), {i: [] for i in indexes}
     tracks, notes = link(frames, views, job["patience"], job["every"]), []
     for track in tracks:
@@ -320,14 +336,17 @@ def regions(job):
                 continue
             areas[i].append(_at(shapes, i, views, job["patience"]))
         longest = max((b[0] - a[0] for a, b in zip(track, track[1:])), default=0)
-        reasons = [name for name, bad in (("点数が低い", best < SURE), ("短い間だけ", len(track) < 3), ("途中で見失った", longest > job["every"] * 3)) if bad]
+        lost_head = job["target"] != "body" and max(b[3] for _, b in track) > 0.15 * job["ratio"] and sum(b[5] is None for _, b in track) > len(track) / 2
+        reasons = [name for name, bad in (("点数が低い", best < SURE), ("頭の場所が分からない", lost_head), ("短い間だけ", len(track) < 3),
+                                       ("途中で見失った", longest > job["every"] * 3)) if bad]
         middle = track[len(track) // 2]
         notes.append({"from": first, "to": last, "score": round(best, 2), "seen": len(track), "reasons": reasons, "at": middle[0], "box": [round(v, 4) for v in middle[1][:4]]})
     for a in job["add"]:
-        shapes = [(i, box) for i, *box in a["points"]]
+        # 見本のように一部だけを使うときも、場面の全体で位置を決める。点が範囲の外にあると、間の位置が変わるためである
+        shapes, whole = [(i, box) for i, *box in a["points"]], camera(centre, steps, max(len(steps) + 1, offset + count))
         for i in indexes:
-            if a["from"] <= i <= a["to"]:
-                areas[i].append([*_at(shapes, i, views, job["patience"], sure=True), 1])
+            if a["from"] <= i + offset <= a["to"]:
+                areas[i].append([*_at(shapes, i + offset, whole, job["patience"], sure=True), 1])
     return {"areas": [[i, areas[i]] for i in indexes], "people": notes}
 
 
