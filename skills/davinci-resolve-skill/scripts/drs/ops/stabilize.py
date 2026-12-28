@@ -1,5 +1,3 @@
-"""揺れの補正の機能の宣言。"""
-
 from ..params import Operation, Param
 
 OPERATION = Operation(

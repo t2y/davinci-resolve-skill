@@ -1,5 +1,3 @@
-"""曲の用意と音量。"""
-
 import json
 import math
 import wave
@@ -10,10 +8,10 @@ from .util import SkillError, run
 
 SUFFIXES = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus"}
 RATE = 48000
-JOIN = 2.0  # 秒。曲と曲を重ねる長さ
-OFF = -60  # これ以下は流さない
-LEVEL = -20.0  # そろえた曲の大きさ (LUFS)
-# 曲の頭と終わりの無音を除き、静かな部分と大きな部分の差を縮める。差が大きいと、小さく流したときに消えて聞こえる
+JOIN = 2.0  # 秒
+OFF = -60
+LEVEL = -20.0  # LUFS
+# 音量の差が大きい曲は、小さく流したときに消えて聞こえる
 CHAIN = ("silenceremove=start_periods=1:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_threshold=-45dB,areverse,"
          "acompressor=threshold=-24dB:ratio=3:attack=80:release=800")
 
@@ -43,7 +41,7 @@ def loudness(source: Path, chain: str = "") -> float:
 
 def _even(source: Path, out: Path) -> None:
     raw = loudness(source)
-    # 録音の小さい曲を無音と間違えないように、先に大きさをそろえてから、無音を除く
+    # 録音の小さい曲を、無音と間違えないようにする
     chain = f"volume={LEVEL - raw:.2f}dB,{CHAIN}" if math.isfinite(raw) else CHAIN
     measured = loudness(source, f"{chain},")
     if not math.isfinite(measured):
@@ -58,7 +56,6 @@ def _length(path: Path) -> int:
 
 
 def playlist(project, where: str | None) -> dict | None:
-    """starts は、1 周の中で各曲が始まる位置 (サンプル)。"""
     files = find(where)
     if not files:
         return None
@@ -73,14 +70,12 @@ def playlist(project, where: str | None) -> dict | None:
 
 
 def level(scene: dict) -> float:
-    """単位は、会話との差 (dB)。"""
     p = scene["params"]["audio"]
     treatment = p["normal" if scene["kind"] == "normal" else "fast"]
     return p["music_db"] if treatment == "music" else p["music_under_db"]
 
 
 def plan_levels(scenes: list) -> list:
-    """戻り値は [終わりの位置 (サンプル), 音量] の並び。完成品の始めから数える。"""
     out, at = [], 0
     for s in scenes:
         at += round(s["out"] / Fraction(s["fps"]) * RATE)

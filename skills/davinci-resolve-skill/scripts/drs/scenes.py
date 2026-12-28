@@ -1,5 +1,3 @@
-"""構成案の場面から、段階に共通の値を求める。"""
-
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from fractions import Fraction
@@ -26,7 +24,7 @@ def compile_scenes(project: Project, plan: dict) -> list:
             if keep < 1:
                 raise SkillError(f"場面 {scene['id']} が短すぎます")
             f |= {"out": keep, "end_frame": f["first"] + round(keep * step)}
-        # 秒は start と stop、素材のコマ番号は first と end_frame で表す。構成案の end は残さず、取り違えたらエラーになるようにする
+        # 構成案の end は秒なので、コマ番号と取り違えたらエラーになるようにする
         times = {k: v for k, v in scene.items() if k != "end"} | {"stop": scene["end"]}
         out.append({**times, **f, "file": source, "at": at, "seconds": float(f["out"] / Fraction(fps))})
         at += f["out"]
@@ -43,8 +41,6 @@ def prepare(project: Project, plan: dict) -> list:
 
 @dataclass(frozen=True)
 class Shot:
-    """whole は、つなぎの重ね合わせの分だけ前後に広げた範囲。"""
-
     scene: dict
     whole: dict
     before: int
@@ -65,7 +61,6 @@ def shots(project: Project, plan: dict, scenes: list, signals: dict, size: dict,
 
 
 def report(rows: list) -> dict:
-    """rows は (場面, Effects) の並び。"""
     scenes, effects = [s for s, _ in rows], [e for _, e in rows]
     return {"stabilized": stable_table(scenes, [e.fix for e in effects]), "blurred": blur.table(scenes, [e.hide for e in effects]),
             "map": map_table(scenes, [e.card for e in effects])}
@@ -81,8 +76,7 @@ def map_table(scenes: list, cards: list) -> dict | None:
 
 
 def widened(plan: dict, scene: dict) -> tuple:
-    """戻り値は (広げた場面, 前に足したコマ数, 後ろに足したコマ数)。"""
-    # 頭と終わりのつなぎが重ならないように、場面の長さの半分までにする
+    # 頭と終わりのつなぎが、重ならないようにする
     lap = min(round(plan["params"]["condense"]["dissolve_seconds"] * float(Fraction(scene["fps"])) / 2), scene["out"] // 2)
     before, after = handles(scene, lap)
     return with_handles(scene, before, after), before, after
@@ -99,6 +93,5 @@ def _hidden(project: Project, wide: list, signals: dict) -> list:
 
 
 def stable_table(scenes: list, fixes: list) -> list:
-    """回転の単位は、完成品の 1 コマごとの度。"""
     return [{"scene": s["id"], "method": f["method"], "zoom": f["zoom"], "roll_before": f["before"],
              "roll_after": f["after"] if f["method"] == "auto" else None} for s, f in zip(scenes, fixes) if f]

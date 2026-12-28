@@ -1,5 +1,3 @@
-"""地図の機能の宣言。"""
-
 from ..params import Operation, Param
 
 PLACES = ("auto", "top-left", "top-right", "bottom-left", "bottom-right")

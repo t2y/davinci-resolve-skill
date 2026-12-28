@@ -1,4 +1,4 @@
-"""追加の道具の導入と、前提の確認。利用者のシステムには触れず、専用の場所だけに入れる。"""
+"""利用者のシステムには触れず、専用の場所だけに入れる。"""
 
 import platform
 import re
@@ -20,7 +20,6 @@ def venv_python() -> Path:
 
 
 def gpu_python() -> Path:
-    """`setup --gpu` を使ったときだけある。"""
     return data_root() / "venv-gpu" / "bin" / "python"
 
 
@@ -101,7 +100,7 @@ def setup(yes: bool, gpu: bool = False) -> None:
 
 
 def resolve_version(binary: Path) -> str | None:
-    """起動せずに調べる。"""
+    """版を知るためだけに起動しない。"""
     log = binary.parents[1] / "Developer" / "Scripting" / "CHANGELOG.md"
     if log.is_file():
         m = re.search(r"^## (\d+(?:\.\d+)+)", log.read_text(encoding="utf-8", errors="replace"), re.M)
@@ -110,7 +109,6 @@ def resolve_version(binary: Path) -> str | None:
 
 
 def doctor() -> list:
-    """戻り値は (状態, 項目, 説明) の一覧。状態は ok / warn / ng。"""
     from .session import other_resolve, port_in_use, resolve_binary, resolve_python
 
     rows = []

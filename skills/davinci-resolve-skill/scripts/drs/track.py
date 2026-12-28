@@ -1,5 +1,3 @@
-"""GPX の照合と、地図の範囲と画像。"""
-
 import bisect
 import math
 import time
@@ -12,20 +10,19 @@ from pathlib import Path
 from .media import name_time, source_time
 from .util import SkillError, cache_root, info, private_dir
 
-# 出典は、地図を出している間は必ず画面に出す。消す設定は作らない
+# 出典を示すことが利用の条件なので、消す設定は作らない
 MAPS = {"gsi-pale": {
     "url": "https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png", "tile": 256, "zoom": (5, 18),
     "shown": "地理院タイルにルートを追記", "plain": "GSI Tiles, route added",
     "credit": "地図の出典：国土地理院「地理院タイル（淡色地図）」にルートと現在地を追記して作成 https://maps.gsi.go.jp/development/ichiran.html"}}
 SOURCE = "gsi-pale"
 EARTH = 6371000
-SHORTEST = 2.5  # 秒。これより短い場面には出さない。読み取れないためである
-PIXELS = 1100  # 地図の画像の大きさの目安。4K の画面の隅に出しても粗くならない
-MARGIN = 0.12  # ルートの周りに残す余白 (ルートの大きい方の辺に対する割合)
+SHORTEST = 2.5  # 秒。これより短いと読み取れない
+PIXELS = 1100  # 4K の画面の隅に出しても粗くならない大きさ
+MARGIN = 0.12  # ルートの大きい方の辺に対する割合
 
 
 def read(path: str) -> list:
-    """[(時刻, 緯度, 経度, 標高), …]。時刻の無い点は使わない。"""
     file = Path(path).expanduser()
     if not file.is_file():
         raise SkillError(f"GPX のファイルがありません: {file}")
@@ -52,7 +49,6 @@ def read(path: str) -> list:
 
 
 def distance(a: tuple, b: tuple) -> float:
-    """単位は m。"""
     y = math.radians((a[1] + b[1]) / 2)
     return EARTH * math.hypot(math.radians(b[1] - a[1]), math.radians(b[2] - a[2]) * math.cos(y))
 
@@ -66,7 +62,6 @@ class Track:
             self.metres.append(self.metres[-1] + distance(a, b))
 
     def at(self, clock: float) -> dict | None:
-        """範囲の外なら None。"""
         if not self.clock[0] <= clock <= self.clock[-1]:
             return None
         i = min(len(self.clock) - 1, max(1, bisect.bisect_left(self.clock, clock)))
@@ -77,7 +72,6 @@ class Track:
 
 
 def _nearest(a: tuple, b: tuple, spot: tuple) -> float:
-    """点 a と b を結ぶ線と、spot との間。単位は m。"""
     flat = lambda p: (math.radians(p[2] - spot[2]) * math.cos(math.radians(spot[1])) * EARTH, math.radians(p[1] - spot[1]) * EARTH)
     (x, y), (x2, y2) = flat(a), flat(b)
     dx, dy = x2 - x, y2 - y
@@ -86,11 +80,7 @@ def _nearest(a: tuple, b: tuple, spot: tuple) -> float:
 
 
 class View:
-    """軌跡のうち、地図に出してよい所。ルートの始めと終わりから、直線で hide m より近い所を除く。
-
-    歩いた距離で除くと、出発の前にとどまった分や近所を回った分も数えて、離れる前に隠し終わってしまう。
-    途中で近くに戻る所も除くので、線は途切れることがある。breaks は、線が改めて始まる点の番号である。
-    """
+    """歩いた距離で隠すと、出発の前にとどまった分や近所を回った分も数えて、離れる前に隠し終わってしまう。"""
 
     def __init__(self, track: Track, hide: float):
         self.track, self.points, self.metres, self.breaks, self.index = track, [], [], [], {}
@@ -110,7 +100,6 @@ class View:
             raise SkillError("map.hide_ends_m が長すぎて、ルートが残りません。始めと終わりから、これより離れた所が要ります")
 
     def find(self, here: dict | None) -> dict | None:
-        """隠す所なら None。"""
         if here is None or here["index"] not in self.index:
             return None
         i = self.index[here["index"]]
@@ -118,11 +107,7 @@ class View:
 
 
 def shot_clock(source: dict) -> float | None:
-    """撮影を始めた時刻 (UNIX 時間)。
-
-    ファイル名の時刻は、現地の時刻のことが多い。埋め込まれた時刻 (UTC) との差から、時差を求める。
-    埋め込まれた時刻は、録画の始まりとみなす。それでは時差として合わず、録画の終わりとみなせば合うときだけ、終わりとして扱う。
-    """
+    """ファイル名の時刻は、現地の時刻のことが多い。埋め込まれた時刻 (UTC) は、録画の始まりの機器と、終わりの機器がある。"""
     named, made = name_time(source), None
     if source.get("created"):
         try:
@@ -145,7 +130,6 @@ def shot_clock(source: dict) -> float | None:
 
 
 def clock_at(scene: dict, seconds: float) -> float | None:
-    """seconds は、場面の始めからの完成品の秒。"""
     begin = shot_clock(scene["file"])
     if begin is None:
         return None
@@ -153,13 +137,12 @@ def clock_at(scene: dict, seconds: float) -> float | None:
 
 
 def choose(scenes: list, highlights: list = ()) -> tuple:
-    """戻り値は (軌跡, {場面の番号: 秒数})。"""
     p = scenes[0]["params"]["map"]
     if not p["track"]:
         return None, {}
     track, shown, last, seen = Track(p["track"]), {}, None, False
     view = View(track, p["hide_ends_m"])
-    passing = []  # 進んだことだけを理由に出す場面と、その位置
+    passing = []
     fit = lambda s: s["seconds"] >= SHORTEST and s["params"]["map"]["show"] != "off"
     able = [s for s in scenes if fit(s)]
     marked = {next((s["id"] for s in able if s["source"] == h["source"] and s["kind"] == "normal" and s["start"] < h["end"] and h["start"] < s["stop"]), None) for h in highlights}
@@ -179,7 +162,7 @@ def choose(scenes: list, highlights: list = ()) -> tuple:
         sure = not i or s is able[-1] or s["id"] in marked or s["params"]["map"]["show"] == "on"
         if far or sure:
             if sure:
-                # すぐ前に進んだだけで出した所があれば、必ず出す方だけにする。続けて出ると、うるさく感じる
+                # 続けて出ると、うるさく感じる
                 for scene, metres in passing:
                     if abs(here["metres"] - metres) < s["params"]["map"]["every_km"] * 1000:
                         shown.pop(scene, None)
@@ -198,15 +181,13 @@ def _ranges(track: Track, scenes: list) -> str:
             "カメラの時計がずれていれば、map.offset_seconds で直してください")
 
 
-# 地図の画像
 def pixel(lat: float, lon: float, zoom: int, tile: int = 256) -> tuple:
-    """ウェブメルカトル図法。"""
     size = tile * 2 ** zoom
     return (lon + 180) / 360 * size, (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * size
 
 
 def frame(view: View) -> dict:
-    """地図の範囲から隠した場所を推し量れないように、出してよい所だけで決める。"""
+    """地図の範囲から、隠した場所を推し量れないようにする。"""
     spec, points = MAPS[SOURCE], view.points
     for zoom in range(spec["zoom"][1], spec["zoom"][0] - 1, -1):
         xs, ys = zip(*(pixel(p[1], p[2], zoom, spec["tile"]) for p in points))
@@ -221,7 +202,6 @@ def frame(view: View) -> dict:
 
 
 def tiles(area: dict) -> list:
-    """戻り値は [x, y, ファイル] の並び。"""
     spec, z, out = MAPS[SOURCE], area["zoom"], []
     folder, size = private_dir(cache_root() / "tiles" / SOURCE), spec["tile"]
     wanted = [(x, y) for y in range(area["y"] // size, (area["y"] + area["height"]) // size + 1)

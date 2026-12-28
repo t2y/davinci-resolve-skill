@@ -1,7 +1,4 @@
-"""人の検出、追跡、ぼかす範囲の決定。numpy などが要るので、別のプロセスで動かす。
-
-位置と大きさは、画面の幅を 1 とする割合で表す。検出は小さくした画像で行うが、結果はそのまま 4K に使える。
-"""
+"""位置を画面の幅に対する割合で表すのは、小さくした画像の結果を、そのまま 4K に使うためである。"""
 
 import json
 import subprocess
@@ -14,7 +11,7 @@ import numpy as np
 
 TILE = 640
 POSE_MEAN, POSE_STD = np.array([123.675, 116.28, 103.53], np.float32), np.array([58.395, 57.12, 57.375], np.float32)
-SURE = 0.5  # これに届かない追跡は、確認用の一覧に載せる
+SURE = 0.5
 
 
 def grid():
@@ -64,7 +61,6 @@ class People:
         return np.concatenate([centre - size / 2, size, score[keep, None]], 1)
 
     def __call__(self, image, heads=True):
-        """戻り値は (x, y, 幅, 高さ, 点数, 頭)。単位は画素。頭は (中心 x, y, 半径) か None で、heads が偽なら付けない。"""
         import cv2
 
         height, width = image.shape[:2]
@@ -93,7 +89,7 @@ class People:
         return merge([[*b, self._head(image, b)] for b, _ in found], [c for _, c in found]) if heads else [b for b, _ in found]
 
     def _head(self, image, box):
-        """後ろ向き、横向き、かがんだ人、端で切れた人でも分かるように、体の関節の位置から求める。"""
+        """顔では、後ろ向き、かがんだ人、端で切れた人の頭が分からない。"""
         import cv2
 
         x, y, w, h, _ = box
@@ -104,7 +100,7 @@ class People:
         blob = ((part[:, :, ::-1].astype(np.float32) - POSE_MEAN) / POSE_STD).transpose(2, 0, 1)[None]
         out_x, out_y = (o[0] for o in self.pose.run(None, {self.pose_name: blob}))
         sure = np.minimum(out_x.max(1), out_y.max(1))
-        # 見つからない関節の位置は、切り出した画像の縁に張り付く。その点を使うと、範囲が大きく外れる
+        # 見つからない関節の位置は、切り出した画像の縁に張り付く
         for out in (out_x, out_y):
             where, last = out.argmax(1), out.shape[1] - 1
             sure = np.where((where < 4) | (where > last - 4), 0, sure)
@@ -114,7 +110,6 @@ class People:
 
 
 def head_from(at, sure, tall):
-    """at は 0-4 が鼻、目、耳、5 と 6 が肩。頭がはっきりしなければ None。"""
     seen = sure[:5] > 0.3
     if seen.sum() < 2:
         return None
@@ -125,7 +120,7 @@ def head_from(at, sure, tall):
     if len(shoulders):
         neck = shoulders.mean(0) - face
         long = np.linalg.norm(neck)
-        # 肩が見当外れの所に出ることがあるので、体の大きさに合う長さだけを信じる
+        # 肩が見当外れの所に出ることがある
         if long < 0.45 * tall:
             reach.append(0.75 * long)
             up = -neck / max(long, 1e-6)
@@ -135,7 +130,6 @@ def head_from(at, sure, tall):
 
 
 def overlap(a, b):
-    """(重なり / 合わせた広さ, 重なり / a の広さ)"""
     w = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
     h = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
     if w <= 0 or h <= 0:
@@ -145,7 +139,6 @@ def overlap(a, b):
 
 
 def at_seam(boxes, left, top, right, bottom):
-    """端の値は、画面の端なら None。"""
     out = np.zeros(len(boxes), bool)
     for edge, near_side, size in ((left, boxes[:, 0], boxes[:, 2]), (top, boxes[:, 1], boxes[:, 3]),
                                   (right, boxes[:, 0] + boxes[:, 2], boxes[:, 2]), (bottom, boxes[:, 1] + boxes[:, 3], boxes[:, 3])):
@@ -155,7 +148,7 @@ def at_seam(boxes, left, top, right, bottom):
 
 
 def unfounded(boxes, whole):
-    """木立や空を人と誤ったものが多い。大きく写る人は、ほとんどの場合、画面全体を縮めた画像 (whole) でも見つかる。"""
+    """大きく写る人は、ほとんどの場合、画面全体を縮めた画像でも見つかる。裏付けの無いものは、木立や空の誤りが多い。"""
     large = (boxes[:, 2] > 0.9 * TILE) & (boxes[:, 3] > 0.9 * TILE) & (boxes[:, 4] < 0.7)
     return np.array([bool(big) and not any(overlap(b, w)[1] > 0.1 for w in whole) for b, big in zip(boxes, large)], bool)
 
@@ -167,10 +160,8 @@ def join(box, other):
 
 
 def tidy(boxes, cut, width, height):
-    """戻り値は (枠, 境目で切れた枠かどうか) の並び。
-
-    点数の高い方だけを残すと、頭の切れた枠が、頭まで入った枠より優先されることがある。
-    少しだけ重なる枠は、前後に並ぶ別の人かもしれないので、ここでは減らさない。
+    """点数の高い方だけを残すと、頭の切れた枠が、頭まで入った枠より優先されることがある。
+    少しだけ重なる枠は、前後に並ぶ別の人かもしれない。
     """
     kept = []
     for box, piece in sorted(((list(map(float, b)), bool(c)) for b, c in zip(boxes, cut)), key=lambda p: -p[0][4]):
@@ -189,10 +180,7 @@ def tidy(boxes, cut, width, height):
 
 
 def merge(people, cut):
-    """cut は、タイルの境目で切れた枠かどうか。
-
-    前に立つ子どもなどの別の人を消さないように、別の枠の人の一部とみなせるときだけ除く。
-    """
+    """前に立つ子どもなどの、別の人を消さないようにする。"""
     kept = []
     for p, piece in sorted(zip(people, cut), key=lambda q: (q[0][5] is None, -q[0][4])):
         same = False
@@ -201,12 +189,11 @@ def merge(people, cut):
                 apart = np.hypot(p[5][0] - o[5][0], p[5][1] - o[5][1])
                 size = max(p[5][2], o[5][2]) / max(1e-9, min(p[5][2], o[5][2]))
                 if apart < 0.5 * min(p[5][2], o[5][2]) and size < 2:
-                    # 上半身だけの枠と全身の枠なら、全身を残す。脚だけの枠を、この人の一部と見分けるためである
+                    # 脚だけの枠を、この人の一部と見分けるためである
                     join(o, p)
                     same = True
             elif o[5] and (piece or p[4] < SURE):
                 same |= overlap(p, o)[1] > 0.3 and p[2] * p[3] <= o[2] * o[3]
-                # 何人かをまたぐ横長の枠
                 x, y, _ = o[5]
                 same |= p[0] < x < p[0] + p[2] and p[1] <= y < p[1] + p[3] and p[2] > p[3]
         if not same:
@@ -225,7 +212,7 @@ def detect(job):
         people = [[v / width for v in p[:4]] + [round(p[4], 3), p[5] and [v / width for v in p[5]]] for p in finder(image)]
         return people, [[v / width for v in b[:4]] + [round(b[4], 3)] for b in finder.ignored]
 
-    with ThreadPoolExecutor(1) as pool:  # 読み取りと検出を並べる
+    with ThreadPoolExecutor(1) as pool:
         for _ in job["indexes"]:
             raw = reader.stdout.read(size)
             if len(raw) < size:
@@ -252,7 +239,7 @@ def crowds(job):
 
 
 def camera(centre, steps, count):
-    """カメラの揺れを除いて、人の動きを追うために使う。"""
+    """カメラの揺れを、人の動きと取り違えないようにする。"""
     out = [np.eye(3)]
     for dx, dy, angle in steps[:count - 1]:
         cos, sin = np.cos(angle), np.sin(angle)
@@ -267,7 +254,6 @@ def carry(box, start, end):
 
 
 def near(a, b, lost=False):
-    """同じ人の続きらしさ。0 なら別の人とみなす。lost は、しばらく見失っていたとき。"""
     both, _ = overlap(a, b)
     size = max(a[2] * a[3], b[2] * b[3]) / max(1e-9, min(a[2] * a[3], b[2] * b[3]))
     apart = np.hypot(a[0] + a[2] / 2 - b[0] - b[2] / 2, a[1] + a[3] / 2 - b[1] - b[3] / 2) / max(a[2], a[3], b[2], b[3])
@@ -277,7 +263,7 @@ def near(a, b, lost=False):
 
 
 def link(frames, views, patience, every):
-    """見失ったあとは条件を厳しくする。去った人と別の人をつなぐと、間を補うぼかしが、誰もいない所を横切る。"""
+    """去った人と別の人をつなぐと、間を補うぼかしが、誰もいない所を横切る。"""
     done, live = [], []
     for index, boxes in frames:
         done += [t for t in live if index - t[-1][0] > patience]
@@ -287,7 +273,7 @@ def link(frames, views, patience, every):
             last, box = t[-1]
             moved, lost = carry(box, views[last], views[index]), index - last > 3 * every
             if len(t) > 1 and not lost:
-                # すれ違う人は速く動くので、直前の動きが続くものとして探す
+                # すれ違う人は速く動く
                 before, old = t[-2]
                 here, pace = carry(old, views[before], views[last]), min(1.0, (index - last) / (last - before))
                 moved[0] += (box[0] + box[2] / 2 - here[0] - here[2] / 2) * pace
@@ -305,7 +291,6 @@ def link(frames, views, patience, every):
 
 
 def area_of(box, target, margin, ratio):
-    """戻り値は (中心 x, y, 半径 x, y)。ratio は画面の高さ (幅を 1 とする)。"""
     x, y, w, h, _, head = box
     if target == "body" or h < 0.05 * ratio:
         rx, ry, cx, cy = w / 2 * 1.2, h / 2 * 1.15, x + w / 2, y + h / 2
@@ -313,7 +298,6 @@ def area_of(box, target, margin, ratio):
         cx, cy, size = head
         rx, ry = (size * 0.8, size * 0.95) if target == "face" else (size * 1.05, size * 1.2)
     else:
-        # 頭の位置が分からない人は、枠の上の部分を、幅いっぱいにぼかす
         tall = min(h, max(0.24 * h, 0.5 * w))
         rx, ry, cx, cy = w / 2 * 1.1, tall / 2 * 1.3, x + w / 2, y + tall / 2
     return [cx, cy, rx * (1 + margin), ry * (1 + margin)]
@@ -327,12 +311,12 @@ def regions(job):
     tracks, notes = link(frames, views, job["patience"], job["every"]), []
     for track in tracks:
         best = max(b[4] for _, b in track)
-        # 前後の検出の中央の値と自分の大きい方に合わせ、端がのぞくのも、1 コマだけの外れた値が広がるのも防ぐ
+        # 端がのぞくのも、外れた値が広がるのも防ぐ
         shapes = [(i, area_of(b, job["target"], job["margin"], job["ratio"])) for i, b in track]
         around = [np.median([s[1][2:] for s in shapes[max(0, k - 2):k + 3]], axis=0) for k in range(len(shapes))]
         shapes = [(i, [a[0], a[1], min(max(a[2], m[0]), 1.5 * m[0]), min(max(a[3], m[1]), 1.5 * m[1])]) for (i, a), m in zip(shapes, around)]
         first, last = shapes[0][0], shapes[-1][0]
-        # 画面の端から入り、端へ出ていく人は、見えなくなったあとまでぼかさない
+        # 去った人の所を、ぼかし続けないようにする
         edge = lambda b: min(b[0], 1 - b[0] - b[2]) < 0.01 or b[1] + b[3] > job["ratio"] - 0.01
         lead, tail = (int(np.ceil(job["every"] if edge(track[k][1]) else job["hold"])) for k in (0, -1))
         for i in range(max(0, first - lead), min(count, last + tail + 1)):
@@ -347,7 +331,7 @@ def regions(job):
         notes.append({"from": first, "to": last, "score": round(best, 2), "seen": len(track), "reasons": reasons, "at": middle[0], "box": [round(v, 4) for v in middle[1][:4]]})
     spans = []
     for i, box in job["ignored"]:
-        # 同じ所が続けて除かれることが多いので、続く間を 1 件にまとめる
+        # 同じ所が続けて除かれることが多い
         if spans and i - spans[-1][-1][0] <= job["patience"]:
             spans[-1].append((i, box))
         else:
@@ -357,7 +341,7 @@ def regions(job):
         notes.append({"from": span[0][0], "to": span[-1][0], "score": box[4], "seen": len(span), "reasons": ["人か分からないのでぼかしていない"], "at": i,
                       "box": [round(v, 4) for v in box[:4]], "ignored": True})
     for a in job["add"]:
-        # 見本のように一部だけを使うときも、場面の全体で位置を決める。点が範囲の外にあると、間の位置が変わるためである
+        # 点が範囲の外にあると、間の位置が変わる
         shapes, whole = [(i, box) for i, *box in a["points"]], camera(centre, steps, max(len(steps) + 1, offset + count))
         for i in indexes:
             if a["from"] <= i + offset <= a["to"]:
@@ -366,11 +350,10 @@ def regions(job):
 
 
 def _at(shapes, i, views, patience, sure=False):
-    """sure は、人が決めた範囲なので広げないとき。"""
     after = next((k for k, (j, _) in enumerate(shapes) if j >= i), None)
     if after is None or after == 0:
         j, a = shapes[-1] if after is None else shapes[0]
-        # 見えていない間は、位置が不確かな分だけ広げる
+        # 見えていない間は、位置が不確かになる
         grow = 1.0 if j == i or sure else 1.2
         got = _move(a, views[j], views[i])
     else:

@@ -1,5 +1,3 @@
-"""声の判定と音声の処理。numpy などが要るので、別のプロセスで動かす。"""
-
 import json
 import subprocess
 import sys
@@ -9,12 +7,12 @@ from pathlib import Path
 import numpy as np
 
 VAD_RATE, HOP = 16000, 512
-BLOCK = HOP / VAD_RATE  # 声の判定の単位。32 ms
+BLOCK = HOP / VAD_RATE  # 32 ms
 RATE = 48000
-VOICE_DB = -22.0  # そろえた声の大きさ。最後に全体の音量を合わせるので、余裕を残した値にする
+VOICE_DB = -22.0  # 最後に全体の音量を合わせるので、余裕を残す
 SPEECH, SPEECH_EDGE = 0.5, 0.35
 BANK_SECONDS = 2.0
-OVERLAP = 0.15  # 秒。場面の境目で前後の音を重ねる長さ
+OVERLAP = 0.15  # 秒
 
 
 def read_audio(path, rate, channels, start=None, seconds=None, filters=None):
@@ -70,14 +68,13 @@ def analyze_voice(source, model, out):
     mode, corr = channel_mode(stereo)
     n, vad = len(stereo) // HOP, Vad(model)
     chans = (0, 1) if mode == "separate" else (0,)
-    # shared では左右を混ぜた 1 本で調べ、同じ値を両方に使う
     tracks = [stereo[:, c].copy() for c in chans] if mode == "separate" else [stereo.mean(1)]
     prob = np.stack([vad(t)[:n] for t in tracks])
     level = np.stack([db((t[:n * HOP].reshape(n, HOP) ** 2).mean(1)) for t in tracks]).astype(np.float32)
     if mode == "shared":
         prob, level = np.repeat(prob, 2, 0), np.repeat(level, 2, 0)
     places = calm_places(prob, level)
-    # 低い振動や扱う音は、繰り返すと目立つので除く
+    # 低い振動や扱う音は、繰り返すと目立つ
     bank = [read_audio(source, RATE, 1, at, BANK_SECONDS, "highpass=f=120")[:, 0] for at in places]
     bank = [b for b in bank if len(b) >= int(RATE * BANK_SECONDS) - 1]
     length = min(map(len, bank), default=0)
@@ -89,7 +86,7 @@ def analyze_voice(source, model, out):
 
 
 def widen(mask, before, after):
-    """声の頭と終わりが切れないように、前後へ広げる。"""
+    """声の頭と終わりが切れないようにする。"""
     out = mask.copy()
     for k in range(1, before + 1):
         out[:-k] |= mask[k:]
@@ -117,15 +114,15 @@ def in_ranges(n, start, ranges):
 
 
 def split_speakers(prob, level):
-    """自分のマイクに大きく入る声を、その人の声とみなす。戻り値は (話者ごとの声, 第三者の候補)。"""
+    """自分のマイクには、自分の声が最も大きく入る。"""
     talk = prob.max(0) > SPEECH
     diff = level[0] - level[1]
     own = np.stack([talk & (diff > 3), talk & (diff < -3)])
     ref = [np.median(level[c][own[c]]) if own[c].sum() > 15 else -25.0 for c in (0, 1)]
-    # 2 人が同時に話すと左右の差が消える。両方のマイクで十分に大きければ、第三者とはみなさない
+    # 2 人が同時に話すと、左右の差が消える
     together = (level[0] > ref[0] - 6) & (level[1] > ref[1] - 6)
     other = np.zeros(len(talk), bool)
-    # 0.8 秒に満たないものは、2 人の声の変わり目や語尾がほとんどなので、消して会話を途切れさせない
+    # 0.8 秒に満たないものは、2 人の声の変わり目や語尾がほとんどである
     for a, b in segments(talk & (np.abs(diff) <= 3) & ~together, shortest=25):
         other[a:b] = True
     return own, other & talk
@@ -138,7 +135,6 @@ def voice_gain(speaking, level, wide):
 
 
 def segment_gain(speaking, level):
-    """話者を分けられない録音で使う。"""
     marks = segments(speaking, gap=6, shortest=8)
     if not marks:
         return np.zeros(len(level))
@@ -156,9 +152,7 @@ def to_samples(gain_db, count):
 
 
 def calm_places(prob, level, count=16):
-    """戻り値は開始の時刻。
-
-    静かな所を選ぶだけでは息切れが混ざる。息は 1、2 秒の周期で大きさが変わるので、
+    """静かな所を選ぶだけでは息切れが混ざる。息は 1、2 秒の周期で大きさが変わるので、
     その間ずっと一定の音は、風、沢、虫など、息ではないものと考えられる。
     """
     size = int(BANK_SECONDS / BLOCK)
@@ -170,7 +164,7 @@ def calm_places(prob, level, count=16):
             found.append((float(high - low), float(np.median(loud[i:i + size])), i))
     if not found:
         return []
-    # マイクの途切れのような無音は除く。風が直に当たるような大きな音も除く。
+    # マイクの途切れと、風が直に当たる音を避ける
     # 揺れの少ない所が足りなくても、息の混ざる所で数を増やさない
     found = sorted(f for f in found if f[1] > -85)
     quiet = np.median([f[1] for f in found]) + 3 if found else 0
@@ -186,12 +180,12 @@ def calm_places(prob, level, count=16):
 
 
 def ambience(bank, count, level_db):
-    """録音をそのままつなぐと、小さな息や足音が混ざり、繰り返しも目立つので、同じ音色の音を合成する。"""
+    """録音をそのままつなぐと、小さな息や足音が混ざり、繰り返しも目立つ。"""
     if level_db <= -89 or not len(bank):
         return np.zeros(count, np.float32)
     size, loop = 4096, RATE * 20
     frames = np.concatenate([b[:len(b) // size * size].reshape(-1, size) for b in bank]) * np.hanning(size)
-    # 足音のような一瞬の音に引きずられないよう、周波数ごとに小さめの値を採る
+    # 足音のような一瞬の音に、引きずられないようにする
     tone = np.percentile(np.abs(np.fft.rfft(frames, axis=1)), 30, axis=0)
     weight = np.interp(np.linspace(0, 1, loop // 2 + 1), np.linspace(0, 1, len(tone)), tone)
     phase = np.random.default_rng(0).uniform(0, 2 * np.pi, len(weight))
@@ -272,7 +266,6 @@ def read_wav(path):
 
 
 def song_slice(songs, begin, count):
-    """begin は繰り返しも含めた通しの位置。"""
     out, lap, loop = np.zeros((count, 2), np.float32), songs["lap"], songs["loop"]
     rise = np.sin(np.linspace(0, np.pi / 2, lap, dtype=np.float32))[:, None] if lap else np.zeros((0, 1), np.float32)
     # 前の周の最後の曲が、この周の始めに重なることがある
@@ -287,7 +280,7 @@ def song_slice(songs, begin, count):
                 part = np.frombuffer(w.readframes(high - low), "<i2").reshape(-1, 2).astype(np.float32) / 32768
             at = np.arange(low - head, low - head + len(part))
             if lap:
-                first = turn == 0 and k == 0  # 最初の 1 曲だけは、前に重なる曲が無い
+                first = turn == 0 and k == 0
                 inside = at < lap
                 if inside.any() and not first:
                     part[inside] *= rise[at[inside]]
@@ -311,10 +304,7 @@ def song_gain(levels, begin, count, fade, total):
 
 
 def join(job):
-    """場面の頭に前の場面の続きを重ねて、境目で音が急に変わらないようにする。
-
-    used は完成品で使う長さ。そのあとの余りは使われないので、終わりの処理は used に合わせる。
-    """
+    """境目で音が急に変わらないようにする。"""
     here, used = read_wav(job["wav"]), job["used"]
     out = np.zeros((job["samples"], 2), np.float32)
     out[:used] = here[:used]
@@ -330,7 +320,7 @@ def join(job):
 
 
 def hold_peaks(audio, limit=0.8):
-    """山だけを切り詰めると音が割れるので、前後も含めて滑らかに下げる。"""
+    """山だけを切り詰めると、音が割れる。"""
     size = RATE // 1000  # 1 ms
     count = -(-len(audio) // size)
     peak = np.zeros(count * size, np.float32)
@@ -349,7 +339,6 @@ def hold_peaks(audio, limit=0.8):
 
 
 def score(job):
-    """talk は会話の大きさ。曲の大きさの基準にする。"""
     out, used = read_wav(job["wav"]).copy(), job["used"]
     gain = song_gain(job["levels"], job["at"], used, job["fade"], job["total"]) * 10 ** ((job["talk"] - job["song_level"]) / 20)
     out[:used] += song_slice(job["songs"], job["at"], used) * gain
@@ -357,7 +346,7 @@ def score(job):
 
 
 def write_wav(path, audio):
-    # 大きな声で割れないように、0.8 を超える所だけを滑らかに抑える
+    # 大きな声で割れないようにする
     over = np.abs(audio) > 0.8
     limited = np.where(over, np.sign(audio) * (0.8 + 0.2 * np.tanh((np.abs(audio) - 0.8) / 0.2)), audio)
     with wave.open(str(path), "wb") as w:
@@ -376,7 +365,7 @@ def main():
         write_wav(payload["out"], audio)
         result = {"events": events, "loudest": round(float(20 * np.log10(np.abs(audio).max(initial=0) + 1e-9)), 1)}
     elif command == "lifted":
-        # 会話の場面をつなぎ、完成品と同じ方法で大きくする。長くなるので、1 つずつ書き足す
+        # 長くなるので、まとめて持たない
         with wave.open(payload["out"], "wb") as w:
             w.setnchannels(2)
             w.setsampwidth(2)

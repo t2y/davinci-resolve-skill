@@ -1,4 +1,4 @@
-"""かかる時間とディスクの見込み。GPU のある PC で測った速さを元にする。"""
+"""GPU のある PC で測った速さを元にする。"""
 
 import math
 from fractions import Fraction
@@ -20,12 +20,12 @@ def job_seconds(source: float, out: float, measured: bool, warp: bool, rendered:
 
 
 def estimate(scenes: list) -> dict:
-    """揺れは測るまで分からないので、補正を行う設定なら、すべての場面を補正するものとして見積もる。"""
+    """揺れは測るまで分からないので、短く見積もらないように、補正するものとみなす。"""
     seconds, video = 60.0, 0.0
     for s in scenes:
         source = source_time(s, s["end_frame"] - s["first"])
         blurred, method = blur.wanted(s), s["params"]["stabilize"]["method"]
-        # 揺れは、滑らかにする幅に合わせて、場面の前後も測る
+        # 滑らかにするには、場面の前後の動きも要る
         around = 2 * MARGIN * strength(s)["smooth_seconds"] * s["speed"] if method != "off" or blurred else 0
         warp = method == "auto" or blurred
         rendered = warp or s["kind"] == "fast" or bool(s.get("map"))
@@ -60,7 +60,7 @@ def _condense_seconds(source: dict, target: float, params: dict) -> float:
     look = blur.most_looks(used, out, fps, params["blur"]) / blur.look_rate()
     moves = 0
     if params["stabilize"]["method"] != "off" or blur.wanted({"params": params}):
-        # 等速の場面が選ばれず、全体が 1 つの早送りになる場合。等速の幅だけを長くした設定では、全体が 1 つの等速になる場合の方が長いことがある
+        # 等速の幅だけを長くした設定では、全体が 1 つの等速になる場合の方が、早送りより長いことがある
         wide = lambda name, speed: (target + 2 * MARGIN * params["stabilize"][name]) * speed
         moves = fps * MOVES * min(length, max(wide("fast_smooth_seconds", fastest), wide("smooth_seconds", 1)))
     return 60 + look + moves + (length / 7 if gpu() else length) + job_seconds(length, out, True, True, True)

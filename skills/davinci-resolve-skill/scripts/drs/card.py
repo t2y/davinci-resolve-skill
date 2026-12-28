@@ -1,5 +1,3 @@
-"""地図のカードの描画。numpy などが要るので、別のプロセスで動かす。"""
-
 import json
 import subprocess
 import sys
@@ -7,12 +5,11 @@ from pathlib import Path
 
 import numpy as np
 
-DONE, AHEAD, WHITE = (52, 64, 235), (196, 120, 60), (255, 255, 255)  # BGR。歩いた所、これから歩く所
+DONE, AHEAD, WHITE = (52, 64, 235), (196, 120, 60), (255, 255, 255)  # BGR
 FADE = 0.4  # 秒
 
 
 def _path(image, points, breaks, colour, width):
-    """breaks は、前の点とつながない点の番号。"""
     import cv2
 
     for part in np.split(points, [b for b in breaks if b < len(points)]):
@@ -84,7 +81,7 @@ def draw(job):
             parts = [cv2.resize(image, (width, top), interpolation=cv2.INTER_AREA)]
             if graph:
                 parts.append(profile(metres, heights, now, width, graph) if now is not None else np.full((graph, width, 3), 255, np.uint8))
-            parts.append(np.full((foot, width, 3), 60, np.uint8))  # 出典を書く帯
+            parts.append(np.full((foot, width, 3), 60, np.uint8))
             made = np.dstack([np.vstack(parts), np.zeros((top + graph + foot, width), np.uint8)])
             last = key
         fade = min(1.0, (i + 1) / (FADE * job["fps"]), (count - i) / (FADE * job["fps"]))
@@ -116,7 +113,6 @@ def corners(job):
         for b in boxes:
             across, down = min(x1, b[0] + b[2]) - max(x0, b[0]), min(y1, b[1] + b[3]) - max(y0, b[1])
             if across > 0 and down > 0:
-                # 人のどれだけが隠れるか。大きく写る人ほど重く見る
                 covered += across * down / (b[2] * b[3]) * (b[3] / height)
         scores[name] = round(float(covered / len(shots) * 100 + detail[y0:y1, x0:x1].mean() / 10), 3)
     return {"place": min(scores, key=scores.get), "scores": scores}

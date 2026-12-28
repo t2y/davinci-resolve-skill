@@ -27,7 +27,7 @@ def cases(suite):
 
 def one(name):
     begin, result, said = time.monotonic(), unittest.TestResult(), io.StringIO()
-    # 途中の知らせは、失敗したときだけ見せる
+    # 途中の知らせで、結果が埋もれないようにする
     with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
         unittest.defaultTestLoader.loadTestsFromName(name).run(result)
     bad = [f"{kind}: {case}\n{text}{said.getvalue()[-1500:]}" for kind, found in (("FAIL", result.failures), ("ERROR", result.errors)) for case, text in found]
@@ -46,7 +46,7 @@ def main():
     if not wanted:
         sys.exit("当てはまるテストがありません")
     begin, ran, bad, skipped, times = time.monotonic(), 0, [], [], []
-    # 動画を作る重いテストを先に始め、最後に長い 1 件だけが残るのを防ぐ
+    # 最後に、長い 1 件だけが残るのを防ぐ
     wanted.sort(key=lambda n: ("test_stabilize" not in n, "test_workflow" not in n))
     with ProcessPoolExecutor(a.j, mp_context=multiprocessing.get_context("spawn")) as pool:
         for done in as_completed([pool.submit(one, n) for n in wanted]):

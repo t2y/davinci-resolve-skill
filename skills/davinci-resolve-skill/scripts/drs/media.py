@@ -1,5 +1,3 @@
-"""素材の形式と、続きのファイルの見分け。"""
-
 import json
 import math
 import re
@@ -19,7 +17,6 @@ RATES = [Fraction(n, d) for n, d in ((24000, 1001), (24, 1), (25, 1), (30000, 10
 
 
 def _packets(path: Path, stream: int, interval: str | None) -> list:
-    """戻り値は (始まり, 終わり) の時刻。"""
     pick = ["-read_intervals", interval] if interval else []
     raw = run(["ffprobe", "-v", "error", *pick, "-select_streams", str(stream), "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", path],
               capture=True, timeout=1800).stdout
@@ -33,7 +30,7 @@ def _packets(path: Path, stream: int, interval: str | None) -> list:
 
 
 def _length(path: Path, stream: dict, container: dict) -> float | None:
-    """MKV は流れごとの長さを持たないので、始まりと終わりの近くの時刻から求める。"""
+    """MKV は、流れごとの長さを持たない。"""
     if {"mov", "mp4"} & set(container["format_name"].split(",")) and stream.get("duration"):
         return float(stream["duration"])
     index, begin = stream["index"], float(container.get("start_time") or 0)
@@ -41,14 +38,14 @@ def _length(path: Path, stream: dict, container: dict) -> float | None:
     if not head:
         return None
     tail = _packets(path, index, f"{max(begin, begin + float(container.get('duration') or 0) - 10):.3f}%")
-    # 音声だけが早く終わる動画では、終わりの近くに何も無いので、全体を読む
+    # 音声だけが早く終わる動画では、終わりの近くに何も無い
     if not tail:
         tail = _packets(path, index, None)
     return max(b for _, b in [*head, *tail]) - min(a for a, _ in head)
 
 
 def standard_rate(text: str) -> str:
-    """MKV は時刻を 1000 分の 1 秒に丸めるので、59.94 が 19001/317 と読める。ごく近い標準の値に直す。"""
+    """MKV は時刻を 1000 分の 1 秒に丸めるので、59.94 が 19001/317 と読める。"""
     try:
         rate = Fraction(text)
     except (ValueError, ZeroDivisionError):
@@ -77,7 +74,7 @@ def probe(path: Path) -> dict:
         raise SkillError(f"{path} に映像がありません")
     v, stat = videos[0], path.stat()
     if any(int(d.get("rotation", 0)) % 360 for d in v.get("side_data_list", [])):
-        # 回転の印は、読む道具によって効いたり効かなかったりするので、横倒しの結果を作る前に止める
+        # 回転の印は、読む道具によって効いたり効かなかったりする
         raise SkillError(f"{path} には、再生のときに回す印が付いています。先に、向きを直した動画を別のファイルに作ってください: "
                          "ffmpeg -i 元の動画 -c:v libx264 -crf 16 -c:a copy 新しい動画")
     begin = float(data["format"].get("start_time") or 0)
@@ -207,7 +204,6 @@ def source_time(scene: dict, frame: float) -> float:
 
 
 def frame_step(speed: float, source_fps: str, output_fps: str) -> Fraction:
-    """完成品の 1 コマが、素材の何コマに当たるか。"""
     return Fraction(speed).limit_denominator(100000) * Fraction(source_fps) / Fraction(output_fps)
 
 
@@ -217,7 +213,6 @@ def last_frame(source: dict) -> int:
 
 
 def scene_frames(scene: dict, source_fps: str, output_fps: str) -> dict:
-    """end_frame のコマは含まない。"""
     out = max(1, frames((scene["end"] - scene["start"]) / scene["speed"], output_fps))
     first = frames(scene["start"], source_fps)
     span = round(out * frame_step(scene["speed"], source_fps, output_fps))

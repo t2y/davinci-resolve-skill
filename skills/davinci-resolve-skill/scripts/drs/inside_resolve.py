@@ -1,6 +1,4 @@
-"""ResolvePython の中で動く処理。Resolve の API に触れるのはこのファイルだけにする。
-
-API は、失敗しても例外を出さずに None や False を返したり、成功と返しながら
+"""API は、失敗しても例外を出さずに None や False を返したり、成功と返しながら
 一部だけを行ったりする。そのため、並べた結果は必ず読み戻して確かめる。
 """
 
@@ -69,7 +67,7 @@ def build(resolve, manager, job):
             got = (item.GetStart() - base, item.GetDuration())
             ensure(got == (want, scene["out"]), f"場面 {scene['id']} の {kind} の位置が違います: {got} / {(want, scene['out'])}")
             want += scene["out"]
-    # つなぎは項目として数えられるので、場面の位置を確かめたあとに加える
+    # つなぎも、項目として数えられる
     items, faded = timeline.GetItemListInTrack("video", 1), 0
     for item, scene in zip(items, job["scenes"]):
         if scene.get("stabilize"):

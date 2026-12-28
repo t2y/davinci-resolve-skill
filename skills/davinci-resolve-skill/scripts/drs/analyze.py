@@ -1,5 +1,3 @@
-"""解析。"""
-
 import json
 import shutil
 import tempfile
@@ -20,7 +18,7 @@ SIGNAL = {"width": 160, "height": 90, "fps": 2}
 
 @cache
 def gpu() -> bool:
-    """NVENC は一覧にあっても、GPU やドライバーが無いと動かないので、実際に 1 コマ変換して確かめる。"""
+    """NVENC は一覧にあっても、GPU やドライバーが無いと動かない。"""
     # 小さすぎる画像は NVENC が受け付けない
     probe = run(["ffmpeg", "-v", "error", "-init_hw_device", "cuda=gpu", "-filter_hw_device", "gpu", "-f", "lavfi", "-i", "color=s=640x360:d=0.1",
                  "-vf", "format=yuv420p,hwupload_cuda,scale_cuda=320:180", "-c:v", "h264_nvenc", "-f", "null", "-"], check=False, timeout=30)
@@ -28,7 +26,7 @@ def gpu() -> bool:
 
 
 def gpu_reads(source: dict) -> bool:
-    """この素材を GPU で読めるか。ProRes や 4:2:2 のように、GPU では復号できない形式がある。"""
+    """ProRes や 4:2:2 のように、GPU では復号できない形式がある。"""
     return gpu() and _decodes(*fingerprint(source))
 
 
@@ -41,7 +39,6 @@ def _decodes(path: str, _size: int, _mtime: int) -> bool:
 
 @cache
 def font() -> str:
-    """日本語を表示できるフォントの指定。無ければ空にし、文字は英語にする。"""
     if not shutil.which("fc-list"):
         return ""
     names = sorted(line.strip().rstrip(":").strip() for line in run(["fc-list", ":lang=ja", "file"], capture=True, check=False, timeout=30).stdout.splitlines())
@@ -54,7 +51,7 @@ def dsp(command: str, payload: dict, timeout: float) -> dict:
 
 
 def worker(script: str, command: str, payload: dict, timeout: float, python: Path | None = None) -> dict:
-    """numpy などは利用者の環境に入れないので、専用の Python の別プロセスで動かす。"""
+    """numpy などを、利用者の環境に入れないためである。"""
     with tempfile.TemporaryDirectory(prefix="drs-") as tmp:
         job, result = Path(tmp) / "job.json", Path(tmp) / "result.json"
         write_json(job, {**payload, "result": str(result)})
@@ -68,7 +65,7 @@ def proxy_height(source: dict) -> int:
 
 
 def _decode(project: Project, source: dict) -> dict:
-    """4K の映像を読むのは遅いので、映像から要るものを 1 回の読み込みで作る。"""
+    """4K の映像を読むのは遅いので、1 回で済ませる。"""
     folder = private_dir(project.cache / "analysis" / source["id"])
     stamp, h = folder / "decode.json", proxy_height(source)
     if stamp.is_file() and (old := read_json(stamp))["source"] == fingerprint(source) and old.get("format") == PIPELINE:
@@ -149,7 +146,7 @@ def analyze(project: Project) -> dict:
         report["sources"].append({
             "id": s["id"], "file": Path(s["path"]).name, "length": hms(s["duration"]), "fps": s["fps"], "mics": sig["mics"],
             "voice_seconds": round(sum(sig["voice"])), "dark_seconds": sum(x < 12 for x in sig["light"]),
-            # 5 分ごとの声と動き。どこに見せ場がありそうかを、話し合いの前につかむ
+            # どこに見せ場がありそうかを、話し合いの前につかむ
             "every_5min": [{"at": hms(t), "voice": round(sum(sig["voice"][t:t + 300]) / min(300, n - t), 2),
                             "motion": round(sum(sig["motion"][t:t + 300]) / max(1, len(sig["motion"][t:t + 300])), 1)}
                            for t in range(0, n, 300)],

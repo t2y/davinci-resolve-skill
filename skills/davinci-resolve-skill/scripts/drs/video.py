@@ -1,4 +1,4 @@
-"""場面の映像の中間ファイル。画質を落とさないように、変換を 1 回の書き出しにまとめる。"""
+"""画質を落とさないように、変換を 1 回の書き出しにまとめる。"""
 
 import math
 import os
@@ -12,20 +12,17 @@ from .project import Project
 from .util import read_json, run, write_json
 
 INTERMEDIATE_MBPS = 100
-MARGIN = 3  # 滑らかにする時間の幅の何倍を、場面の前後も測るか。これより遠くは結果にほとんど影響しない
+MARGIN = 3  # これより遠くは、結果にほとんど影響しない
 
 
 @dataclass(frozen=True)
 class Effects:
-    """1 つの場面の画素を変えるもの。"""
-
     fix: dict | None = None
     hide: dict | None = None
     card: dict | None = None
 
     @property
     def warp(self) -> dict | None:
-        """この skill がかける補正。Resolve に任せるものは含まない。"""
         return self.fix if self.fix and self.fix["method"] == "auto" else None
 
     @property
@@ -49,7 +46,7 @@ def frame_indexes(count: int, speed: float, source_fps: str, output_fps: str) ->
 
 
 def stepped(count: int, step: Fraction) -> list:
-    # ffmpeg の round と同じく、半分は切り上げる。1 コマでも違うと、補正がずれて細かく震える
+    # ffmpeg の数え方と 1 コマでも違うと、補正がずれて細かく震える
     return [int(i * step + Fraction(1, 2)) for i in range(count)]
 
 
@@ -60,7 +57,7 @@ def fitted(source: dict, width: int, height: int) -> tuple:
 
 def frame_reader(path, first: int, fps: str, count: int, step: Fraction, width: int, height: int, level: str, onboard: bool, tail: str = "") -> list:
     start = max(0.0, (first - 0.5) / float(Fraction(fps)))
-    # 間引くコマを先に捨て、4K の画像を GPU から取り出す量を減らす
+    # 4K の画像を GPU から取り出す量を減らす
     pick = f"select='gte(n,round(selected_n*{step.numerator}/{step.denominator}))'" if step > 1 else "null"
     if onboard:
         head = ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
@@ -72,7 +69,6 @@ def frame_reader(path, first: int, fps: str, count: int, step: Fraction, width: 
 
 
 def encoder(mbps: float, share: bool, width: int, height: int) -> list:
-    """share は、中間ファイルではなく、利用者がそのまま見る動画に使う。"""
     # NVENC の HEVC が受け付ける大きさには限りがある
     if gpu() and 160 <= width <= 8192 and 64 <= height <= 8192:
         return ["-pix_fmt", "p010le", "-c:v", "hevc_nvenc", "-preset", "p4", "-profile:v", "main10", "-b:v", f"{mbps:g}M", "-tag:v", "hvc1"]
@@ -86,13 +82,9 @@ def step_of(scene: dict) -> Fraction:
 
 
 def color_filters(source: dict) -> tuple:
-    """(範囲をそろえるフィルター, 色の印を付けるフィルター)。
-
-    生の画像で受け渡すと、色の印が落ちる。ProRes は範囲の印も残せない。
-    そこで、明るさの範囲は狭い方 (tv) にそろえ、色空間の印は元の動画のものを付け直す。
-    """
+    """生の画像で受け渡すと、色の印が落ちる。ProRes は範囲の印も残せない。"""
     if source.get("matrix") == "gbr":
-        # RGB は YUV に直して扱うので、YUV に無い gbr の印は付けない
+        # YUV に、gbr の印は無い
         return "scale=out_color_matrix=bt709:out_range=tv,", color_filters({**source, "matrix": "bt709", "full_range": False})[1]
     known = {"colorspace": source.get("matrix"), "color_primaries": source.get("primaries"), "color_trc": source.get("transfer")}
     marks = "".join(f":{k}={v}" for k, v in known.items() if v and v not in ("unknown", "reserved"))
@@ -100,13 +92,11 @@ def color_filters(source: dict) -> tuple:
 
 
 def layer(shown: dict, lead: float = 0.0) -> tuple:
-    """lead は、場面の前に余分に付けた秒数。"""
     return (["-itsoffset", f"{shown['at'] + lead:.6f}", "-i", shown["file"]],
             f"scale=out_color_matrix=bt709:out_range=tv,format=yuva420p10le[c];[v][c]overlay=x={shown['x']}:y={shown['y']}:eof_action=pass:format=yuv420p10[o]")
 
 
 def handles(scene: dict, wanted: int) -> tuple:
-    """単位は完成品のコマ。"""
     step = step_of(scene)
     return min(wanted, int(scene["first"] / step)), min(wanted, max(0, int((last_frame(scene["file"]) - scene["end_frame"]) / step)))
 
@@ -118,13 +108,13 @@ def with_handles(scene: dict, before: int, after: int) -> dict:
 
 
 def strength(scene: dict) -> dict:
-    """早送りでは、ゆっくりした揺れも速く見えるので、別の値を使う。"""
+    """早送りでは、ゆっくりした揺れも速く見える。"""
     p, head = scene["params"]["stabilize"], "fast_" if scene["kind"] == "fast" else ""
     return {k: p[head + k] for k in ("smooth_seconds", "max_zoom")}
 
 
 def motion_file(project: Project, scene: dict, video) -> Path:
-    """補正をしなくても、ぼかす人を追うために使う。"""
+    """補正をしなくても、ぼかす人を追うために要る。"""
     p, source = strength(scene), scene["file"]
     margin = math.ceil(MARGIN * p["smooth_seconds"] * scene["speed"] * Fraction(source["fps"]))
     job = {"first": scene["first"], "end": scene["end_frame"], "from": max(0, scene["first"] - margin), "to": min(last_frame(source), scene["end_frame"] + margin),
@@ -144,7 +134,6 @@ def motion_file(project: Project, scene: dict, video) -> Path:
 
 
 def measure_fix(project: Project, scene: dict, video) -> dict | None:
-    """補正が要らなければ None。"""
     p = scene["params"]["stabilize"]
     if p["method"] == "off":
         return None
@@ -171,11 +160,10 @@ def warp_proxy(project: Project, scene: dict, proxy, width: int, height: int, fi
 
 def render_scene(project: Project, scene: dict, output: dict, effects: Effects = UNTOUCHED, offset: int = 0, mbps: float = INTERMEDIATE_MBPS,
                  share: bool = False, lead: float = 0.0) -> Path:
-    """offset は補正を測った始まりから場面までのコマ数、lead は地図を出す前に余分に付けた秒数。"""
     source, count = scene["file"], scene["out"]
     size = {"width": output["width"], "height": output["height"]}
     width, height = fitted(source, **size)
-    # 余白は補正のあとで足す。先に足すと、余白まで一緒に回る
+    # 先に足すと、余白まで一緒に回る
     level, marks = color_filters(source)
     pad = f"{marks},pad={size['width']}:{size['height']}:-1:-1,setsar=1"
     warp, blur, card = effects.warp, effects.blur, effects.card

@@ -1,5 +1,3 @@
-"""本番の画質で比べる、短い見本。"""
-
 import math
 from fractions import Fraction
 from pathlib import Path
@@ -20,7 +18,7 @@ from .video import Effects, measure_fix, motion_file, render_scene, step_of
 
 
 def pick_samples(scenes: list, signals: dict, count: int = 2, length: int = 15, crowd=()) -> list:
-    """処理の良し悪しが出やすい所を選ぶ。"""
+    """処理の良し悪しが出やすい所で、比べてもらう。"""
     talk, shake = [], []
     for s in scenes:
         sig, a, b = signals[s["source"]], math.ceil(s["start"]), int(source_time(s, s["end_frame"]))
@@ -86,15 +84,15 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
     size = len(places) * (2 + len(variants or [])) * max(1, len(speeds or [])) * length * 45e6 / 8
     need_space(folder, size)
     need_space(project.cache, size)
-    # 指定の誤りが無いと分かってから、前に自分が作った見本だけを消す
+    # 指定の誤りで、前の見本を失わせない
     previous = project.cache / RECORDS["sample"]
     if previous.is_file():
         old = read_json(previous)["samples"]
-        # 先に記録を消し、途中で失敗しても、見本の無いまま同意できないようにする
+        # 途中で失敗しても、見本の無いまま同意できないようにする
         previous.unlink()
         for s in old:
             Path(s["file"]).unlink(missing_ok=True)
-    # 音量は全体で決めるので、見本でも同じ値を使う
+    # 音量は、全体で決まる
     balance = scene_tracks(project, list(scenes.values()), signals)["balance"]
     try:
         for sid, t in places:
@@ -110,7 +108,7 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
 
 
 def _check_variant(change: dict) -> None:
-    """見本の映像や音に表れない指定は、違いが無いと誤って判断されないように断る。"""
+    """違いが無いと、誤って判断されないようにする。"""
     if whole := refused(REGISTRY, change, sample=True):
         raise SkillError(f"{'、'.join(whole)} は全体で決まるので、見本では比べられません。構成案を変えて、下見で確かめてください。早送りの速さは --speed で比べられます")
     if change.get("stabilize", {}).get("method") == "resolve":
@@ -125,7 +123,6 @@ def _check_map(scene: dict, change: dict, changed: dict) -> None:
         raise SkillError("map.show の auto は全体で決まるので、見本では比べられません。構成案を変えて、下見で確かめてください")
     seen = bool(scene["map"] or wanted == "on")
     if seen and wanted != "off":
-        # 位置が分からない所や、案で隠れる所では、ここで理由を知らせて止まる
         seen = bool(track.choose([{**scene, "params": {**changed, "map": {**changed["map"], "show": "on"}}}])[1])
     if not seen:
         raise SkillError(f"場面 {scene['id']} には地図が出ないので、地図の案を比べられません。`--at` で、地図の出る場面を指定してください")
@@ -149,14 +146,14 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
     inside = speed == scene["speed"] and clip["end_frame"] <= scene["end_frame"]
     seconds = frames / float(fps)
     for name, params in cases.items():
-        # 本番と同じ拡大率になるように、できるだけ場面の全体で測る
+        # 拡大率を、できるだけ本番と同じにする
         whole = {**(widened(plan, scene)[0] if inside else clip), "params": params}
         fix = measure_fix(project, whole, signals[scene["source"]]["proxy"])
         proxy, shift = signals[scene["source"]]["proxy"], first - whole["first"]
         shown = {**clip, "params": params}
         hide = None
         if blur.wanted(shown):
-            # 早送りの見本は場面の外まで使うことがある。場所の指定は場面の全体で決めるので、両方が入る範囲の動きを測る
+            # 早送りの見本は場面の外まで使うことがあり、場所の指定は場面の全体で決まる
             span = {**whole, "end_frame": max(whole["end_frame"], clip["end_frame"])}
             if not inside and params["blur"]["add"]:
                 wide = widened(plan, scene)[0]
@@ -174,7 +171,7 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
             # もう一度大きくすると、曲や環境音だけが大きくなり、本番とのつり合いが変わる
             run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-map", "0", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", out], timeout=300)
         else:
-            # 音量が違うと、大きい方が良く聞こえて判断を誤るので、同じ所の処理の後の音量にそろえる
+            # 音量が違うと、大きい方が良く聞こえて判断を誤る
             [after] = scene_tracks(project, [{**clip, "params": now}], signals, balance)["wavs"]
             level = music.loudness(after)
             master(raw, out, level if math.isfinite(level) else params["audio"]["target_lufs"], ["-c:v", "copy"])
@@ -183,7 +180,7 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
 
 
 def _sample_card(project: Project, scene: dict, seconds: float, signals: dict) -> dict | None:
-    """どの隅に、どう出るかを確かめるため、見本の始めから出す。"""
+    """どの隅に、どう出るかを確かめてもらう。"""
     p = scene["params"]["map"]
     if not scene.get("track") or p["show"] == "off" or not (scene["map"] or p["show"] == "on"):
         return None

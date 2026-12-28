@@ -1,5 +1,3 @@
-"""下見。"""
-
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -15,10 +13,10 @@ from .video import concat, layer, threads, warp_proxy
 
 
 def _labels(project: Project, scene: dict, start: float) -> str:
-    """文字はファイルで渡し、フィルターの記号と混ざらないようにする。"""
+    """文字が、フィルターの記号と混ざらないようにする。"""
     folder = private_dir(project.cache / "labels")
     drawn = []
-    # 早送りの前に入れるので、時刻は素材の中の時刻として進む
+    # 時刻が、素材の中の時刻として進むようにする
     for name, text, x in (("scene", f"{'場面' if font() else 'scene'} {scene['id']}  {scene['source']} %{{pts:hms:{start:.3f}}}  x{scene['speed']:g}", "12"),
                           ("notice", "下見 公開しないこと" if font() else "PREVIEW - DO NOT PUBLISH", "w-tw-12")):
         path = folder / f"{digest(text)[:16]}-{name}.txt"
@@ -86,7 +84,6 @@ def _stable_proxy(project: Project, shot: Shot, signals: dict) -> Path | None:
 
 
 def look(project: Project, out: Path, at=None, time=None, count: int = 4, every: float = 0.5) -> dict:
-    """at は (場面, 素材の時刻)、time は完成品の時刻。"""
     plan = project.plan()
     scenes = prepare(project, plan)
     if time is not None:

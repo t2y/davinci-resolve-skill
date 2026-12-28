@@ -1,4 +1,4 @@
-"""機能の宣言と、パラメーターの優先順。動画の種別による違いは、ここへ渡す値だけで表す。"""
+"""動画の種別による違いは、分岐ではなく、ここへ渡す値だけで表す。"""
 
 import json
 import math
@@ -12,14 +12,14 @@ STAGES = ("before", "resolve", "after")
 
 @dataclass(frozen=True)
 class Param:
-    type: str  # number / integer / boolean / choice / ranges / path / areas
+    type: str
     default: object
     help: str
     min: float | None = None
     max: float | None = None
     choices: tuple = ()
-    whole: bool = False  # 完成品の全体で 1 つに決まる。場面の params には書けない
-    sampled: bool | None = None  # 見本の案で違いが分かるか。省くと、全体で決まるものは分からないとみなす
+    whole: bool = False  # 完成品の全体で 1 つに決まる
+    sampled: bool | None = None  # 全体で決まるものでも、見本でなら見比べられることがある
 
     def compares(self) -> bool:
         return not self.whole if self.sampled is None else self.sampled
@@ -89,7 +89,7 @@ def _area(name: str, item) -> dict:
 
 @dataclass(frozen=True)
 class Operation:
-    """1 つの編集作業。preview と sample は、本番の前に何で確かめるかの説明で、省けない。"""
+    """preview と sample を省けないようにし、本番の前に確かめられない機能を作らせない。"""
 
     name: str
     summary: str
@@ -120,7 +120,6 @@ def load_profile(name: str) -> dict:
 
 
 def parse_set(items) -> dict:
-    """`--set audio.gate_db=20` を {"audio": {"gate_db": 20}} にする。"""
     out: dict = {}
     for item in items or []:
         key, eq, raw = item.partition("=")
@@ -136,14 +135,13 @@ def parse_set(items) -> dict:
 
 
 def refused(registry: dict, change: dict, sample: bool = False) -> list:
-    """黙って無視すると、効いたと誤解されるものの名前。"""
+    """黙って無視すると、効いたと誤解される。"""
     allowed = lambda p: p.compares() if sample else not p.whole
     return [f"{op}.{name}" for op, values in change.items() if op in registry and isinstance(values, dict)
             for name in values if name in registry[op].params and not allowed(registry[op].params[name])]
 
 
 def resolve_params(registry: dict, *layers: dict) -> dict:
-    """後の層が優先される。"""
     result = {op.name: {k: p.default for k, p in op.params.items()} for op in registry.values()}
     for layer in layers:
         for op_name, values in (layer or {}).items():

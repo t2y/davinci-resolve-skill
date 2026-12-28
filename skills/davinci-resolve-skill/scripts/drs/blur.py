@@ -1,5 +1,3 @@
-"""人のぼかしと、見落としの確認。"""
-
 import math
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
@@ -12,11 +10,11 @@ from .project import Project
 from .util import SkillError, digest, hms, info, private_dir, read_json, run, write_json
 from .video import frame_indexes, frame_reader, step_of, stepped, threads
 
-LOOK_WIDTH = 1920  # 探すのに使う画像の幅。4K の遠くの人を落とさず、読み取りの量を減らせる大きさ
-KEEP = 0.27  # 秒。見えなくなった前後も、この長さだけぼかし続ける
-PATIENCE = 1.0  # 秒。見失っても、この間に現れれば同じ人とみなす
+LOOK_WIDTH = 1920  # 4K の遠くの人を落とさず、読み取りの量を減らせる大きさ
+KEEP = 0.27  # 秒
+PATIENCE = 1.0  # 秒
 REVIEW_EVERY = 10  # 秒
-REVIEW_DOUBTS = 240  # 確認用の一覧に載せる、怪しい所の上限
+REVIEW_DOUBTS = 240
 SHEET = 12
 
 
@@ -43,12 +41,11 @@ def look_rate() -> float:
 
 
 def most_looks(source: float, out: float, fps: float, p: dict) -> float:
-    """速さが決まる前の見積もりに使う。場面ごとの丸めがあるので、数コマ外れることがある。"""
+    """速さが決まる前の見積もりに使う。"""
     return 0 if p["target"] == "off" else min(2 * source / p["interval"] + out, out * fps + 1)
 
 
 def _stride(scene: dict) -> Fraction:
-    """単位は素材のコマ。完成品で使わないコマは調べない。"""
     step = max(Fraction(1), step_of(scene))
     # 29.97 fps の 0.1 秒は 2.997 コマなので、切り捨てると 2 コマになる
     return step * max(1, int(scene["params"]["blur"]["interval"] * Fraction(scene["file"]["fps"]) / step + 0.05))
@@ -66,7 +63,7 @@ def _detect(project: Project, scene: dict) -> Path:
     source, stride = scene["file"], _stride(scene)
     span = scene["end_frame"] - scene["first"]
     count = math.ceil(span / stride)
-    # 映像の書き出しと同じ数え方をする。1 コマでもずれると、速く動く人からぼかしが外れる
+    # 映像の書き出しと 1 コマでもずれると、速く動く人からぼかしが外れる
     indexes = [i for i in stepped(count, stride) if i < span]
     width = min(LOOK_WIDTH, source["width"]) // 2 * 2
     height = round(source["height"] * width / source["width"] / 2) * 2
@@ -85,7 +82,6 @@ def _detect(project: Project, scene: dict) -> Path:
 
 
 def hidden(project: Project, scene: dict, motion: Path, whole: dict | None = None) -> dict | None:
-    """whole は motion を測った範囲。scene がその一部のときに渡す。"""
     whole = whole or scene
     if not wanted(scene):
         return None
@@ -112,7 +108,7 @@ def _fixed(area: dict, scene: dict, ratio: float) -> dict:
     fps, last = Fraction(scene["file"]["fps"]), scene["end_frame"] - scene["first"] - 1
     index = lambda t: max(0, min(last, round(Fraction(t).limit_denominator(100000) * fps) - scene["first"]))
     points = {index(t): [x + w / 2, (y + h / 2) * ratio, w / 2, h / 2 * ratio] for t, x, y, w, h in area["points"]}
-    # 場面の端まで隠すときは、つなぎの重ね合わせに使う余りのコマも隠す
+    # つなぎの重ね合わせで、隠したはずの物が見えないようにする
     start = 0 if area["from"] <= scene["start"] + 1 / fps else index(area["from"])
     end = last if area["to"] >= scene["stop"] - 1 / fps else index(area["to"])
     return {"points": [[i, *box] for i, box in sorted(points.items())], "from": start, "to": end}
@@ -139,7 +135,6 @@ def crowds(project: Project, source: dict) -> list:
 
 
 def crowded(project: Project, scenes: list, length: int) -> list:
-    """戻り値は (人数, 場面の番号, 素材の中の時刻)。"""
     counts, out = {}, []
     for s in scenes:
         if s["params"]["blur"]["target"] == "off":
@@ -161,9 +156,8 @@ def table(scenes: list, found: list) -> list:
             for s, f in zip(scenes, found) if f]
 
 
-# 確認用の一覧
 def clock(seconds: float) -> str:
-    """0:12:34.5 の形。1 秒の中で写り方が変わるので、小数まで示す。"""
+    """1 秒の中で写り方が変わるので、小数まで示す。"""
     tenths = int(seconds * 10 + 1e-6)
     return f"{hms(tenths // 10)}.{tenths % 10}"
 
@@ -188,7 +182,7 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
             for t in (a["from"], (a["from"] + a["to"]) / 2, a["to"]):
                 at = round((Fraction(t).limit_denominator(100000) * rate - s["first"]) / step)
                 added.append(((s["at"] + min(s["out"] - 1, max(0, at))) / fps, " +"))
-    # 大きく写る人ほど、見落としたときに誰か分かりやすい。人か分からずに除いた所は、残りの枠に入れる
+    # 大きく写る人ほど、見落としたときに誰か分かりやすい
     kept = []
     for d in sorted(doubts, key=lambda d: (d["ignored"], -d["size"])):
         if len(kept) < REVIEW_DOUBTS and all(abs(d["seconds"] - k["seconds"]) >= 1 for k in kept):

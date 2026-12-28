@@ -1,5 +1,3 @@
-"""短縮。どこを等速で残し、どこを早送りにするかを決める。"""
-
 from ..params import Operation, Param
 from ..util import SkillError
 
@@ -33,7 +31,7 @@ DARK_SECONDS = 3
 
 
 def fill_speeds(scenes: list, target: float, max_speed: float) -> float:
-    """目標に収まらないときは、黙って長い動画を作らずに、足りない秒数を示して止まる。"""
+    """頼まれた長さを超える動画を、黙って作らない。"""
     fixed = sum((s["end"] - s["start"]) / s["speed"] for s in scenes if s["speed"] != "auto")
     auto = [s for s in scenes if s["speed"] == "auto"]
     if not auto:
@@ -51,7 +49,7 @@ def fill_speeds(scenes: list, target: float, max_speed: float) -> float:
 
 
 def _ranks(values: list) -> list:
-    """外れ値に引きずられないように、順位で比べる。"""
+    """外れ値に引きずられないようにする。"""
     if not values:
         return []
     order = sorted(values)
@@ -80,7 +78,7 @@ def _runs(flags: list, shortest: float) -> list:
 
 
 def _unwanted(signal: dict, p: dict) -> list:
-    """場面に区切ると長さが分からなくなるので、区切る前の値で調べる。"""
+    """場面に区切ったあとでは、続いた長さが分からなくなる。"""
     still = [v < 0.02 and m < STILL_MOTION for v, m in zip(signal["voice"], signal["motion"])]
     dark = [x < p["drop_dark"] for x in signal["light"]]
     # 「これより続けば」なので、ちょうどの長さは残す
@@ -99,7 +97,7 @@ def _cut(signal: dict, p: dict, *ranges: list) -> list:
         longest = max(1, int(min(p["max_scene"], max(p["min_scene"], p["target_seconds"] * p["normal_ratio"] / 2))))
         while b - a > longest:
             low, high = a + min(int(p["min_scene"]), longest), min(a + longest, b - 1)
-            # 声の最も少ない秒で切る。同じなら後ろを選び、場面を細かくしすぎない
+            # 場面を細かくしすぎないようにする
             a = min(range(low, high + 1), key=lambda t: (voice[t] if t < len(voice) else 0, -t))
             cuts.append(a)
     cuts.append(n)
@@ -120,10 +118,8 @@ def _number(scenes: list) -> list:
 
 
 def _with_pieces(blocks: list, chosen: set, signals: dict, room: float, piece: float) -> list:
-    """速さを上げると何が起きているか分からなくなり、点数の低い所をまとめて除くと 1 日の流れが飛ぶ。
-    そこで、つなぎを等間隔の短い区間に絞る。
-    """
-    order, spans = [], []  # 完成品の順。つなぎは [素材, 開始, 終了]
+    """速さを上げると何が起きているか分からなくなり、点数の低い所をまとめて除くと 1 日の流れが飛ぶ。"""
+    order, spans = [], []
     for b in blocks:
         if b["drop"]:
             continue
@@ -135,17 +131,16 @@ def _with_pieces(blocks: list, chosen: set, signals: dict, room: float, piece: f
             order.append([b["source"], b["start"], b["end"]])
             spans.append(order[-1])
     piece, left = max(1, int(min(piece, room))), int(room)
-    count, total = [0] * len(spans), [0] * len(spans)  # つなぎごとの区間の数と、合計の秒数
+    count, total = [0] * len(spans), [0] * len(spans)
     size = [s[2] - s[1] for s in spans]
     while True:
-        # まだ割り当ての少ないつなぎから順に、1 つずつ増やす
         able = [i for i in range(len(spans)) if min(piece, size[i]) <= left and (not count[i] or (count[i] + 1) * piece <= size[i])]
         if not able:
             break
         i = max(able, key=lambda i: size[i] / (count[i] + 1))
         add = min(piece, size[i])
         count[i], total[i], left = count[i] + 1, total[i] + add, left - add
-    # 区切りよく収まらずに余った分は、選んだ区間を延ばし、それでも余れば短い区間を足す。余らせると、目標より短くなる
+    # 余らせると、目標より短くなる
     for i in sorted(range(len(spans)), key=lambda i: (not count[i], total[i] - size[i])):
         add = min(left, size[i] - total[i])
         if add > 0:
@@ -161,7 +156,7 @@ def _with_pieces(blocks: list, chosen: set, signals: dict, room: float, piece: f
         if not n:
             continue
         spare = end - start - seconds
-        # 枠の境目を、使う秒数と余りに分けて丸める。まとめて丸めると、枠が区間より短くなることがある
+        # まとめて丸めると、枠が区間より短くなることがある
         edges = [(seconds * k // n, spare * k // n) for k in range(n + 1)]
         for (used, gap), (next_used, next_gap) in zip(edges, edges[1:]):
             low, high, length = start + used + gap, start + next_used + next_gap, next_used - used
@@ -171,9 +166,6 @@ def _with_pieces(blocks: list, chosen: set, signals: dict, room: float, piece: f
 
 
 def suggest(signals: list, p: dict, overrides: dict | None = None) -> list:
-    """signals の要素: {source, duration, voice[], motion[], change[], light[]} (配列は 1 秒ごと)
-    overrides: {source: {"keep": [...], "skip": [...], "names": [[開始, 終了, 名前], ...]}}
-    """
     overrides, blocks = overrides or {}, []
     for order, sig in enumerate(signals):
         o = overrides.get(sig["source"], {})
@@ -206,7 +198,7 @@ def suggest(signals: list, p: dict, overrides: dict | None = None) -> list:
             if b["source"] not in best or b["score"] > best[b["source"]]["score"]:
                 best[b["source"]] = b
         firsts = {id(b) for b in best.values()}
-        # 必ず残す所、素材ごとの一番の所、点数の順に選び、1 日の流れが途切れないようにする
+        # 1 日の流れが途切れないようにする
         for b in sorted(alive, key=lambda b: (not b["keep"], id(b) not in firsts, -b["score"])):
             length = b["end"] - b["start"]
             if b["keep"] or (length >= min(p["min_scene"], quota / 2) and used + length <= quota):

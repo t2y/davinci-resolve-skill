@@ -1,5 +1,3 @@
-"""ぼかしの機能の宣言。"""
-
 from ..params import Operation, Param
 
 OPERATION = Operation(

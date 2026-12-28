@@ -1,8 +1,4 @@
-"""画面の動きの測定と、画素の処理。numpy などが要るので、別のプロセスで動かす。
-
-動きと補正は (右へのずれ, 下へのずれ, 回転) で表す。ずれは画面の幅を 1 とし、回転は画面の中心まわりのラジアン。
-幅に対する割合なので、軽い写しで測った値を、そのまま 4K に使える。
-"""
+"""ずれを画面の幅に対する割合で表すのは、軽い写しで測った値を、そのまま 4K に使うためである。"""
 
 import json
 import subprocess
@@ -14,14 +10,14 @@ from pathlib import Path
 import numpy as np
 
 MEASURE_WIDTH = 960
-ANCHOR = 3  # 何コマごとに、離れたコマと直接照らし合わせるか
-REACH = (1, 2, 3, 4, 6, 8)  # 照らし合わせる相手 (ANCHOR 何個分の前か)
-TRUST = 5  # 隣のコマの動きに対する、直接の照合の重み。実際の登山の動画で、照合に使わないコマの組とのずれが小さくなる値を選んだ
-CUT = 0.2  # 1 コマでこれより大きく動いたら、撮影の切れ目か測り間違いとみなす
+ANCHOR = 3
+REACH = (1, 2, 3, 4, 6, 8)
+TRUST = 5  # 実際の登山の動画で、照合に使わないコマの組とのずれが小さくなる値を選んだ
+CUT = 0.2  # 1 コマでこれほど動くのは、撮影の切れ目か測り間違いである
 
 
 def spread(values, sigma):
-    """端は点対称に折り返し、ゆっくり振る動きが端で止まって見えないようにする。"""
+    """端を工夫しないと、ゆっくり振る動きが、場面の端で止まって見える。"""
     r = min(int(3 * sigma) + 1, len(values) - 1)
     if r < 1:
         return values.copy()
@@ -33,19 +29,17 @@ def spread(values, sigma):
 def needed_zoom(fix, aspect):
     turn, cos = np.sin(fix[:, 2]), np.cos(fix[:, 2])
     sin = np.abs(turn)
-    # ずれは回転したあとにかかるので、元の画面の向きに直してから、余白を使う量に換算する
+    # ずれは、回転したあとにかかる
     across = 1 - 2 * np.abs(cos * fix[:, 0] + turn * fix[:, 1])
     down = 1 - 2 * aspect * np.abs(cos * fix[:, 1] - turn * fix[:, 0])
     return np.maximum((cos + sin / aspect) / np.maximum(across, 0.05), (cos + sin * aspect) / np.maximum(down, 0.05))
 
 
 def edge_shift(fix, aspect):
-    """単位は、画面の幅に対する %。"""
     return float(np.sqrt(np.mean((np.hypot(fix[:, 0], fix[:, 1]) + np.abs(fix[:, 2]) / 2) ** 2)) * 100) if len(fix) else 0.0
 
 
 def _within(shift, turn, max_zoom, aspect, fps, which):
-    """which は 0 がずれ、1 が回転。"""
     low, high = np.zeros(len(turn)), np.ones(len(turn))
     for _ in range(25):
         middle = (low + high) / 2
@@ -53,7 +47,7 @@ def _within(shift, turn, max_zoom, aspect, fps, which):
         need = needed_zoom(np.column_stack([shift * np.reshape(a, (-1, 1)), turn * b]), aspect)
         low, high = np.where(need <= max_zoom, middle, low), np.where(need <= max_zoom, high, middle)
     scale = np.where(high >= 1 - 1e-6, 1.0, low)
-    # 急に弱めると、それ自体が揺れになる。前後の最小値を採ってから滑らかにし、どのコマも上限を超えないようにする
+    # 急に弱めると、それ自体が揺れになる
     sigma = fps * 0.15
     reach = int(3 * sigma) + 1
     floor = np.array([scale[max(0, i - reach):i + reach + 1].min() for i in range(len(scale))])
@@ -62,10 +56,8 @@ def _within(shift, turn, max_zoom, aspect, fps, which):
 
 
 def plan_fix(steps, fps, smooth_seconds, max_zoom, aspect):
-    """戻り値は (補正, 拡大率, 揺れの大きさ)。
-
-    拡大率は場面の中で変えない。変えると、画面が伸び縮みして見えるためである。
-    上限に収まらないときは、ずれの補正から弱める。両端が上下に振れて見えるのは、主に回転のためである。
+    """拡大率を場面の中で変えると、画面が伸び縮みして見える。
+    両端が上下に振れて見えるのは主に回転のためなので、上限に収まらないときは、ずれの補正から弱める。
     """
     path = np.vstack([np.zeros(3), np.cumsum(steps[:, :3], 0)])
     fix = np.stack([spread(path[:, i], smooth_seconds * fps) for i in range(3)], 1) - path
@@ -104,13 +96,12 @@ def _marks(sift, frame):
 
 
 def _direct(a, b, centre, width):
-    """共通の景色が少なければ None。"""
     import cv2
 
     (ka, da), (kb, db) = a, b
     if da is None or db is None or min(len(da), len(db)) < 25:
         return None
-    # 長さをそろえた特徴の内積が大きいほど近い。2 番目に近い相手とはっきり差があるものだけを使う
+    # 似た模様が並ぶ所では、最も近い相手でも取り違える
     alike = da @ db.T
     best = alike.argmax(1)
     rows = np.arange(len(da))
@@ -127,10 +118,7 @@ def _direct(a, b, centre, width):
 
 
 def straighten(steps, links):
-    """links は (前, 後, 動き) の並び。
-
-    隣どうしの動きは 1 コマごとの誤差が小さいが、積み重ねると 0.5 秒で 1〜3 度ずれる。早送りでは、それが揺れに見える。
-    """
+    """隣どうしの動きは 1 コマごとの誤差が小さいが、積み重ねると 0.5 秒で 1〜3 度ずれる。早送りでは、それが揺れに見える。"""
     if not links:
         return steps
     path = np.vstack([np.zeros(3), np.cumsum(steps, 0)])
@@ -146,7 +134,6 @@ def straighten(steps, links):
             main, side, right = np.tile(np.eye(far) * 1e-9, (blocks, 1, 1)), np.zeros((blocks, far, far)), np.zeros((blocks, far))
 
             def add(a, b, w, main=main, side=side):
-                """a と b の差にかかる重みを足す。b は a より後ろ。"""
                 np.add.at(main, (a // far, a % far, a % far), w)
                 np.add.at(main, (b // far, b % far, b % far), w)
                 same = a // far == b // far
@@ -156,7 +143,7 @@ def straighten(steps, links):
 
             add(np.arange(size - 1), np.arange(1, size), np.full(size - 1, 1 / ANCHOR))
             add(i, j, TRUST * weight)
-            main[0, 0, 0] += 1  # 始まりを動かさない
+            main[0, 0, 0] += 1
             np.add.at(right, (j // far, j % far), TRUST * weight * gap[:, c])
             np.add.at(right, (i // far, i % far), -TRUST * weight * gap[:, c])
             for k in range(1, blocks):
@@ -175,10 +162,10 @@ def straighten(steps, links):
 
 
 def measure(path, first, count, fps, aspect):
-    """人や木の葉に引きずられないよう、多くの点に共通する動きだけを採る。"""
+    """人や木の葉の動きに、引きずられないようにする。"""
     import cv2
 
-    cv2.setNumThreads(1)  # 場面ごとに別のプロセスで並べて動かすので、1 つの中では並べない
+    cv2.setNumThreads(1)  # 場面ごとのプロセスを並べて動かすので、CPU を取り合わないようにする
     width, height = MEASURE_WIDTH, round(MEASURE_WIDTH / aspect / 2) * 2
     centre, steps, before = np.array([width / 2, height / 2]), [], None
     sift, seen, links = cv2.SIFT_create(1200), {}, []
@@ -208,7 +195,6 @@ def measure(path, first, count, fps, aspect):
 
 
 def matrix(fix, zoom, width, height, unit):
-    """unit はずれの単位にする幅。"""
     dx, dy, angle = fix
     cos, sin = np.cos(angle) * zoom, np.sin(angle) * zoom
     cx, cy = (width - 1) / 2, (height - 1) / 2
@@ -216,10 +202,7 @@ def matrix(fix, zoom, width, height, unit):
 
 
 def hide(plane, areas, scale, cells):
-    """areas は (中心 x, y, 半径 x, y)。5 つ目が真なら長方形。
-
-    モザイクだけでは元の形を推し量れることがあるので、さらにぼかす。
-    """
+    """モザイクだけでは、元の形を推し量れることがある。"""
     import cv2
 
     height, width = plane.shape[:2]
@@ -231,7 +214,7 @@ def hide(plane, areas, scale, cells):
         part = plane[y0:y1, x0:x1]
         size = max(2.0, 2 * max(rx, ry) / cells)
         small = cv2.resize(part, (max(1, round((x1 - x0) / size)), max(1, round((y1 - y0) / size))), interpolation=cv2.INTER_AREA)
-        # 引き伸ばしてからぼかすと、大きく写る人で遅くなるので、モザイクの 1 つを 8 画素にした小さい画像で計算する
+        # 引き伸ばしてからぼかすと、大きく写る人で遅くなる
         flat = cv2.resize(small, (small.shape[1] * 8, small.shape[0] * 8), interpolation=cv2.INTER_NEAREST)
         flat = cv2.GaussianBlur(flat, (0, 0), 3.5)
         flat = cv2.resize(flat, (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR).reshape(part.shape)
@@ -245,7 +228,7 @@ def hide(plane, areas, scale, cells):
 
 
 def warp_frame(raw, fix, zoom, width, height, areas=(), cells=6):
-    """色が段にならないように、10bit (P010) のまま扱う。"""
+    """8bit に落とすと、色が段になる。"""
     import cv2
 
     luma = np.frombuffer(raw, np.uint16, width * height).reshape(height, width)
@@ -263,7 +246,6 @@ def warp_frame(raw, fix, zoom, width, height, areas=(), cells=6):
 
 
 def render(job):
-    """indexes は、読むコマが場面の何番目に当たるか。"""
     import cv2
 
     cv2.setNumThreads(1)
@@ -272,7 +254,7 @@ def render(job):
         data = np.load(job["fix"])
         fix, zoom = data["fix"], float(data["zoom"])
     if job.get("areas"):
-        # 範囲の無いコマは、人がいないのではなく、調べ漏れである。空とみなさずに KeyError で止める
+        # 範囲の無いコマは、人がいないのではなく、調べ漏れである
         areas = dict(json.loads(Path(job["areas"]).read_text(encoding="utf-8"))["areas"])
     width, height = job["width"], job["height"]
     size = width * height * 3
@@ -287,7 +269,6 @@ def render(job):
 
     with ThreadPoolExecutor(job["threads"]) as pool:
         for index in indexes:
-            # fps を上げるときは、同じコマを続けて使う
             if index != at:
                 raw, at = reader.stdout.read(size), index
             if len(raw) < size:
@@ -302,7 +283,7 @@ def render(job):
     reader.stdout.close()
     reader.terminate()
     reader.wait()
-    # 素材の終わりで 1、2 コマ足りないことがある。それより多ければ、読み取りの失敗とみなす
+    # 素材の終わりで、1、2 コマ足りないことがある
     missing = len(indexes) - done
     if last is None or missing > 2:
         writer.stdin.close()
@@ -321,7 +302,7 @@ def measure_scene(job):
 
 
 def save_steps(job):
-    """測るのは時間がかかるので、拡大の上限を変えても使い回せるように、動きだけを残す。"""
+    """測るのは時間がかかるので、拡大の上限を変えても使い回せるようにする。"""
     np.savez(job["out"], steps=measure_scene(job))
     return {}
 

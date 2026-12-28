@@ -1,5 +1,3 @@
-"""共通の処理。"""
-
 import hashlib
 import json
 import math
@@ -11,7 +9,7 @@ from pathlib import Path
 
 
 class SkillError(Exception):
-    """利用者に理由を示して止めるためのエラー。"""
+    pass
 
 
 def cache_root() -> Path:
@@ -25,9 +23,8 @@ def data_root() -> Path:
 
 
 def private_dir(path: Path) -> Path:
-    """他人の顔や会話を含むファイルを置くので、作るときに本人だけが読めるようにする。
-
-    既にあるフォルダーは利用者が共有していることがあるので、権限を変えない。
+    """他人の顔や会話を含むファイルを置く。
+    既にあるフォルダーは、利用者が共有していることがあるので、権限を変えない。
     """
     make_parents(path)
     # 並んで動く処理が同じフォルダーを作ることがある
@@ -45,7 +42,7 @@ def make_parents(path: Path) -> None:
 
 
 def place(source: Path, out: Path) -> None:
-    """途中で止まっても、書きかけのファイルが完成品の名前で残らないように置く。"""
+    """書きかけのファイルが、完成品の名前で残らないようにする。"""
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_name(f".{out.name}.part")
     try:
@@ -79,7 +76,6 @@ def run(cmd, *, timeout=None, cwd=None, capture=False, nice=False, check=True, t
 
 
 def digest(value) -> str:
-    """辞書のキーの順によらない。"""
     raw = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode()).hexdigest()
 

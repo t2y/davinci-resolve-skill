@@ -1,5 +1,3 @@
-"""作業フォルダー、段階ごとの同意、中間成果物の使い回し。"""
-
 import shutil
 import threading
 from datetime import datetime
@@ -19,19 +17,16 @@ STAGES = {
 }
 
 _guard, _locks = threading.Lock(), {}
-# 中間ファイルの作り方の版。中身や処理を変えたら数を増やし、前の版のものを使わないようにする
+# 中身や処理を変えたら数を増やす。増やさないと、前の版の中間ファイルが使われる
 PIPELINE = 13
 RECORDS = {"preview": "preview.json", "sample": "samples.json", "draft": "draft.json"}
 
 
 class Project:
-    """利用者が選んだ作業フォルダー。小さい指示と記録はここに、大きい中間ファイルは cache に置く。"""
-
     def __init__(self, folder):
         self.folder = Path(folder).expanduser().resolve()
         self.cache = cache_root() / "work" / digest(str(self.folder))[:16]
 
-    # 素材
     def create(self, paths, profile: str) -> dict:
         if (self.folder / "project.json").exists():
             raise SkillError(f"{self.folder} には、もう project.json があります。別のフォルダーを指定してください")
@@ -66,7 +61,6 @@ class Project:
     def plan(self) -> dict:
         plan = read_json(self.folder / "edit.json")
         plan.setdefault("profile", self.data["profile"])
-        # 目標の長さは要望書が元になる。構成案に書いてあれば、そちらを優先する
         params = plan.setdefault("params", {})
         params["condense"] = {"target_seconds": self.brief()["target_seconds"], **params.get("condense", {})}
         sources = self.sources()
@@ -77,9 +71,8 @@ class Project:
         return {**checked, "highlights": wanted, "music": music.stamp(music.find(checked["params"]["audio"]["music"])),
                 "track": music.stamp([Path(track).expanduser()]) if track and Path(track).expanduser().is_file() else []}
 
-    # 同意
     def stage_digest(self, stage: str) -> str:
-        """段階の内容を表すハッシュ。前の段階の内容を含むので、上流が変われば同意も無効になる。"""
+        """上流が変わったら、同意も無効になるようにする。"""
         base = [__version__, [fingerprint(s) for s in self.data["sources"]], self.brief()]
         if stage != "brief":
             base.append(self.plan())
@@ -122,12 +115,11 @@ class Project:
             raise SkillError(f"利用者の同意が無いか、同意のあとに内容が変わっています: {names}。"
                              "内容を示して確かめ、`resolve-skill approve` で記録してください")
 
-    # 使い回し
     def mark(self, name: str, value: dict) -> None:
         write_json(self.cache / name, value)
 
     def record(self, stage: str) -> dict:
-        """今の構成案から作ったものでなければ、無いのと同じに扱う。"""
+        """古い構成案で作ったものに、同意させない。"""
         path = self.cache / RECORDS[stage]
         found = read_json(path) if path.is_file() else None
         if not found or found.get("plan") != digest(self.plan()):
@@ -136,10 +128,10 @@ class Project:
         return found
 
     def cached(self, group: str, key, suffix: str, make) -> Path:
-        """途中で止まった結果が残らないよう、出来てから名前を付ける。"""
+        """途中で止まった結果を、完成したものと間違えないようにする。"""
         folder = private_dir(self.cache / group)
         path = folder / f"{digest([__version__, PIPELINE, group, key])[:24]}{suffix}"
-        # 同じ範囲を 2 度使う構成案では、並べて進める仕事のキーが重なる。先の 1 つを待って、その結果を使う
+        # 同じ範囲を 2 度使う構成案では、並べて進める仕事のキーが重なる
         with _guard:
             lock = _locks.setdefault(str(path), threading.Lock())
         with lock:

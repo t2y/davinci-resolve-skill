@@ -1,4 +1,4 @@
-"""コマンドの引数と表示。途中の知らせは標準エラーに出し、標準出力の結果に混ざらないようにする。"""
+"""途中の知らせは標準エラーに出し、標準出力の結果に混ざらないようにする。"""
 
 import argparse
 import json
@@ -217,7 +217,7 @@ def _review_folder(out: Path) -> Path:
 
 @contextmanager
 def _single(a, op):
-    """長くかかるものは、解析も始めずに断る。"""
+    """長い動画で待たせないように、解析を始める前に断る。"""
     changes = parse_set([f"{op}.{s}" if "." not in s.partition("=")[0] else s for s in a.set or []])
     out = Path(a.output).expanduser().resolve()
     settings = out.with_name(f"{out.stem}-settings.json")
@@ -260,7 +260,6 @@ def _single(a, op):
 
 
 def _deliver(job, op: str, checked: dict, saved: dict | None = None, shown: dict | None = None) -> None:
-    """saved は設定のファイルにも残し、shown は表示だけに使う。"""
     saved = saved or {}
     write_json(job.settings, {"params": {op: job.params[op]}, "result": checked, **saved})
     show({"file": str(job.out), "settings": str(job.settings), **checked, **saved, **(shown or {})})
@@ -323,7 +322,6 @@ def cmd_map(a):
         p = params["map"]
         if not p["track"]:
             raise SkillError("--set track=GPX のファイル を指定してください")
-        # 1 本の動画では、始めに出す。長く出し続けたいときは seconds を延ばす
         scene = {**_whole(project, {**params, "map": {**p, "show": "on"}}), "kind": "normal"}
         scene["seconds"] = scene["out"] / float(Fraction(scene["fps"]))
         route, shown = track.choose([scene])
@@ -368,7 +366,7 @@ def cmd_condense(a):
         made = build.build(project, single=True, review=folder)
         place(Path(made["file"]), out)
         if made["review"]:
-            # 一覧は draft から作るので、書いてある動画のパスを、渡す動画のものに直す
+            # 作業用の draft は消えるので、渡す動画を指すようにする
             write_json(folder / "review.json", read_json(folder / "review.json") | {"file": str(out)})
         place(Path(made["file"]).with_name(f"{Path(made['file']).name.removesuffix('-draft.mp4')}-settings.json"), job.settings)
         show({**made, "file": str(out), "settings": str(job.settings), "scenes": table["scenes"]})

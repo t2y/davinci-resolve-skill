@@ -1,5 +1,3 @@
-"""要望書と構成案の検査。"""
-
 import math
 from pathlib import Path
 

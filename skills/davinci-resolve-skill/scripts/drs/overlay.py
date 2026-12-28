@@ -1,5 +1,3 @@
-"""場面に重ねる地図のカード。"""
-
 import tempfile
 from fractions import Fraction
 from pathlib import Path
@@ -11,9 +9,9 @@ from .project import Project
 from .track import MAPS, SOURCE, Track, View, clock_at, frame, pixel, tiles
 from .util import read_json, run, write_json
 
-START = 0.3  # 秒。場面のつなぎの重ね合わせが終わってから出す
-EDGE = 0.02  # 画面の端との間 (画面の幅に対する割合)
-LOOKS = 5  # 隅を選ぶために調べるコマ数
+START = 0.3  # 秒。場面のつなぎの重ね合わせと重ならないようにする
+EDGE = 0.02  # 画面の幅に対する割合
+LOOKS = 5
 
 
 def shape(area: dict, wide: float, size: dict, tall: bool) -> dict:
@@ -41,7 +39,7 @@ def _place(project: Project, scene: dict, seconds: float, proxy: str, card: dict
     wanted = scene["params"]["map"]["place"]
     if wanted != "auto":
         return wanted
-    # 画素の違いで選ぶ隅が変わらないように、割合を丸めて使う
+    # 画素の違いで、選ぶ隅が変わらないようにする
     boxes = {k: [round(x / size["width"], 3), round(y / size["height"], 3), round(card["width"] / size["width"], 3), round(card["height"] / size["height"], 3)]
              for k, (x, y) in positions(card, size).items()}
     begin = source_time(scene, scene["first"])
@@ -59,7 +57,6 @@ def _place(project: Project, scene: dict, seconds: float, proxy: str, card: dict
 
 
 def card(project: Project, scene: dict, track: Track, seconds: float, size: dict, proxy: str) -> dict:
-    """at は、場面の始めからの秒。"""
     p, spec, fps = scene["params"]["map"], MAPS[SOURCE], float(Fraction(scene["fps"]))
     view = View(track, p["hide_ends_m"])
     area, points = frame(view), view.points

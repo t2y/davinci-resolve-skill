@@ -1,5 +1,3 @@
-"""本番と完成。"""
-
 import re
 from contextlib import contextmanager
 from fractions import Fraction
@@ -20,7 +18,6 @@ PRESET = "H.265 Master"
 
 
 def frame_rate_name(fps: str) -> str:
-    """29.97 のような、Resolve の設定で使う表記にする。"""
     value = Fraction(fps)
     return str(value.numerator) if value.denominator == 1 else f"{float(value):.3f}".rstrip("0") if value < 24 else f"{float(value):.2f}"
 
@@ -47,7 +44,6 @@ def safe_name(title: str) -> str:
 
 def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = False, single: bool = False,
           review: Path | None = None) -> dict:
-    """single は、1 本の動画を短くする単独の実行。段階ごとの同意は求めない。"""
     plan, signals = project.plan(), load_signals(project)
     scenes, output = prepare(project, plan), project.data["output"]
     cost = estimate(scenes)
@@ -82,7 +78,7 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     package = folder / f"{safe_name(plan['title'])}.drp" if drp else None
     if package and package.exists() and not overwrite:
         raise SkillError(f"{package} がすでにあります。置き換えてよいか利用者に確かめ、よければ --overwrite を付けてください")
-    # 渡したプロジェクトは、つないだファイルを使い続ける。あとの実行が同じファイルを使い回しても消さないように、印を残す
+    # 渡したプロジェクトは、このあとの実行が終わっても、つないだファイルを使い続ける
     mark = joined and joined.with_suffix(".in-drp")
     if mark and package:
         mark.touch()

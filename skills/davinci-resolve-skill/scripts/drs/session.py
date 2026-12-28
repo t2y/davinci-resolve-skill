@@ -1,4 +1,4 @@
-"""隔離した Resolve の起動と終了。自分が起動したものだけを終了し、利用者のものには触れない。"""
+"""自分が起動したものだけを終了し、利用者のものには触れない。"""
 
 import contextlib
 import json
@@ -14,7 +14,7 @@ from .util import SkillError, cache_root, info, private_dir, read_json, write_js
 
 INSIDE = Path(__file__).with_name("inside_resolve.py")
 FIRST_START, NEXT_START = 120, 60
-_child: subprocess.Popen | None = None  # このコマンドが起動した本体。終了を回収するために持つ
+_child: subprocess.Popen | None = None  # 終了を回収するために持つ
 
 
 def resolve_binary() -> Path:
@@ -48,7 +48,7 @@ def port_in_use() -> bool:
 
 
 def _stat(pid: int):
-    """(状態, セッション, 開始時刻)。プロセス名に空白や括弧が入るので、最後の括弧の後ろを読む。"""
+    """プロセス名には、空白や括弧が入る。"""
     try:
         rest = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     except OSError:
@@ -68,7 +68,7 @@ def _pids() -> list:
 
 
 def resolve_processes() -> list:
-    """Resolve 本体の PID。名前は GUI Thread に変わるので、実行ファイルのパスで探す。"""
+    """起動すると、プロセス名は GUI Thread に変わる。"""
     names = {str(resolve_binary()), str(resolve_binary().resolve())}
     found = []
     for pid in _pids():
@@ -84,7 +84,6 @@ def _boot() -> str:
 
 
 def _ours() -> dict | None:
-    """記録と、PID と開始時刻の両方が一致する、自分が起動したプロセス。"""
     if not state_file().is_file():
         return None
     state = read_json(state_file())
@@ -94,7 +93,7 @@ def _ours() -> dict | None:
 
 
 def _session_pids(state: dict) -> list:
-    """本体と同じセッションのプロセス。本体が自分のものと確かめたあとにだけ使う。"""
+    """本体が自分のものと確かめる前に使うと、利用者のプロセスを終了するおそれがある。"""
     out = []
     for pid in _pids():
         stat = _stat(pid)
@@ -104,10 +103,7 @@ def _session_pids(state: dict) -> list:
 
 
 def _orphans(state: dict) -> tuple:
-    """本体が消えたあとに残った子を、(自分のもの, 確かめられないもの) に分ける。
-
-    PID は再利用されるので、番号だけでは自分のものと言えない。起動ごとの目印を環境変数で確かめる。
-    """
+    """PID は再利用されるので、番号だけでは自分のものと言えない。"""
     leader = _stat(state["pid"])
     ended = not leader or (leader[0] == "Z" and leader[2] == state["started"])
     if state.get("boot") != _boot() or not ended:
@@ -142,7 +138,7 @@ def isolated_env() -> dict:
 
 
 def call(action: str, payload: dict | None = None, timeout: float = 60):
-    """Resolve への呼び出しを別プロセスで行う。API が応答しなくなっても、制限時間で戻る。"""
+    """API は、応答しなくなることがある。"""
     with tempfile.TemporaryDirectory(prefix="drs-") as tmp:
         job, result = Path(tmp) / "job.json", Path(tmp) / "result.json"
         job.write_text(json.dumps({"action": action, "result": str(result), **(payload or {})}), encoding="utf-8")
@@ -161,7 +157,7 @@ def call(action: str, payload: dict | None = None, timeout: float = 60):
 
 
 def _close_welcome(state: dict) -> None:
-    """新しい隔離先の初回だけ出る案内画面を閉じる。画面なしでも操作を待ち、本体の起動を止めるため。"""
+    """案内画面は、画面なしでも操作を待ち、本体の起動を止める。"""
     for pid in _session_pids(state):
         if Path(_argv(pid)[:1][0] if _argv(pid) else "").name == "DaVinci_Resolve_Welcome":
             with contextlib.suppress(ProcessLookupError):
@@ -177,7 +173,7 @@ def start() -> dict:
     if busy:
         raise SkillError(f"Resolve が起動中です (PID {busy})。利用者が使っているものとみなし、何もしません。終了してもらってからやり直してください")
     if state_file().is_file():
-        stop()  # 前回の記録が残っていれば、残った子を片付けてから始める
+        stop()
     if port_in_use():
         raise SkillError(f"ポート {port()} が使われています。ほかの Resolve か Fusion が動いていないか確かめてください")
     first = not (cache_root() / "resolve" / "config" / "config.user.xml").is_file()
@@ -221,7 +217,6 @@ def _identity(pids) -> set:
 
 
 def _wait_gone(state: dict, known: set, seconds: float) -> bool:
-    """known は自分のものと確かめた (PID, 開始時刻)。どれかが残る間に増えた子も加える。"""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         alive = known & _identity(p for p, _ in known)
@@ -242,7 +237,6 @@ def _kill(known: set, sig) -> None:
 
 
 def stop() -> str:
-    """Quit、SIGTERM、SIGKILL の順に試し、子プロセスも含めて消えたことを確かめる。"""
     ours = _ours()
     if not ours:
         if not state_file().is_file():
