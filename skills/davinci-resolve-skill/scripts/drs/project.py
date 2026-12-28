@@ -93,6 +93,9 @@ class Project:
             raise SkillError(f"段階は {', '.join(STAGES)} のどれかです: {stage}")
         if not quote.strip():
             raise SkillError("利用者の発言をそのまま引用してください")
+        if stage == "brief":
+            # 素材の名前や時刻の誤りを、同意のあとに直すと、もう一度尋ねることになる
+            highlights(self.brief(), self.sources())
         if stage in RECORDS:
             record = self.record(stage)
             if not all(Path(f).exists() for f in [record["file"], *(s["file"] for s in record.get("samples", []))]):

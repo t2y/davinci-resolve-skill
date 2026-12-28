@@ -14,6 +14,8 @@ from unittest import mock
 import numpy as np
 from drs import analyze, blur, build, cli, dsp, editplan, environment, music, session, video
 from drs.media import probe
+from drs.ops import REGISTRY
+from drs.params import resolve_params
 from drs.project import PIPELINE, Project
 from drs.util import SkillError, file_sha256, private_dir, write_json
 from drs.verify import verify
@@ -365,6 +367,14 @@ class WorkflowTest(TempCase):
             (self.tmp / "condense-settings.json").unlink()
             self.assertEqual(self.single("condense", "--set", "target_seconds=6", "--profile", str(profile)), 1)
 
+    def test_見積もりは_遅い測定の分も含む(self):
+        source = {"duration": 260.0}
+        ask = lambda **p: cli.single_seconds("condense", source, 60, resolve_params(REGISTRY, p))
+        with mock.patch.object(cli, "gpu", lambda: True):
+            steady, still = ask(stabilize={"method": "auto"}), ask(stabilize={"method": "off"})
+        # 早送りが 1 つにつながると、動きを 1 秒につき約 1.1 秒かけて測る
+        self.assertGreater(steady - still, 60 * 0.4 * 8 * 1.1)
+
     def test_長い動画の単独の実行は_解析を始めずに断る(self):
         long = {**probe(self.video), "duration": 7200.0}
         with mock.patch.object(cli, "probe", lambda p: long), mock.patch.object(cli.Project, "create", side_effect=AssertionError("始めた")):
@@ -669,6 +679,12 @@ class WorkflowTest(TempCase):
         del brief["highlights"]
         write_json(self.project.folder / "brief.json", brief)
         self.assertEqual(len(self.project.plan()["scenes"]), 2)
+
+    def test_早送りにしない区間の誤りは_要望書への同意の前に見つかる(self):
+        self.set_highlights({"file": "B.mp4", "from": 1, "to": 2})
+        with self.assertRaisesRegex(SkillError, "B.mp4 という素材はありません"):
+            self.approve("brief")
+        self.assertFalse(self.project.approved("brief"))
 
     def test_同じ名前の素材が2本あれば_番号で指定してもらう(self):
         sources = [{"id": "s01", "path": "/a/x.mp4", "duration": 9}, {"id": "s02", "path": "/b/X.mp4", "duration": 9}, {"id": "s03", "path": "/b/y.mp4", "duration": 9}]

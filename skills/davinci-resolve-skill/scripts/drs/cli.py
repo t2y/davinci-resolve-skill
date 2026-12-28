@@ -17,7 +17,7 @@ from .params import load_profile, parse_set, resolve_params
 from .project import STAGES, Project, need_space
 from .util import SkillError, cache_root, hms, info, parse_time, place, private_dir, read_json, run, write_json
 from .verify import verify
-from .video import measure_fix, motion_file, render_scene
+from .video import MARGIN, measure_fix, motion_file, render_scene
 
 
 def show(value) -> None:
@@ -221,7 +221,13 @@ def single_seconds(op: str, source: dict, target: float, params: dict | None = N
         return 20 + look + moves + build.job_seconds(length, length, True, True, True)
     if op == "stabilize":
         return 10 + moves + build.job_seconds(length, length, True, True, True)
-    return 60 + look + (length / 7 if gpu() else length) + build.job_seconds(length, min(target, length), True, True, True)
+    if not params or params["stabilize"]["method"] == "off" and not blur.wanted({"params": params}):
+        moves = 0
+    else:
+        # 1 つにつながった早送りは、並べて測れない。最も長くなる場合で見積もる
+        c, wide = params["condense"], params["stabilize"]["fast_smooth_seconds"]
+        moves = 1.1 * min(length, target * (1 - c["normal_ratio"]) * c["max_speed"] + 2 * MARGIN * wide * c["max_speed"])
+    return 60 + look + moves + (length / 7 if gpu() else length) + build.job_seconds(length, min(target, length), True, True, True)
 
 
 # 変換せずに mp4 に入れられ、広く再生できる形式

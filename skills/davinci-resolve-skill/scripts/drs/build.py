@@ -16,7 +16,7 @@ from .params import resolve_params
 from .project import RECORDS, Project, need_space
 from .util import SkillError, digest, hms, info, place, private_dir, read_json, run, write_json
 from .verify import verify
-from .video import INTERMEDIATE_MBPS, handles, measure_fix, motion_file, render_scene, step_of, threads, warp_proxy, with_handles
+from .video import INTERMEDIATE_MBPS, MARGIN, handles, measure_fix, motion_file, render_scene, step_of, strength, threads, warp_proxy, with_handles
 
 RATE = 48000
 AUDIBLE_DB = -55  # 最も大きい音がこれより小さければ、無音とみなす
@@ -488,9 +488,11 @@ def estimate(scenes: list) -> dict:
     for s in scenes:
         source = (s["end"] - s["first"]) / float(Fraction(s["file"]["fps"]))
         blurred, method = blur.wanted(s), s["params"]["stabilize"]["method"]
+        # 揺れは、滑らかにする幅に合わせて、場面の前後も測る
+        around = 2 * MARGIN * strength(s)["smooth_seconds"] * s["speed"] if method != "off" or blurred else 0
         warp = method == "auto" or blurred
         rendered = warp or s["kind"] == "fast"
-        seconds += blur.look_seconds(s) / (1.5 if blur.on_gpu() else 1) + job_seconds(source, s["seconds"], method != "off" or blurred, warp, rendered)
+        seconds += blur.look_seconds(s) / (1.5 if blur.on_gpu() else 1) + around / 8 + job_seconds(source, s["seconds"], method != "off" or blurred, warp, rendered)
         video += s["seconds"] * INTERMEDIATE_MBPS if rendered else 0
     total = sum(s["seconds"] for s in scenes)
     return {"seconds": seconds, "bytes": (video + total * 45 * 2) * 1e6 / 8 + total * RATE * 4 * 3, "output_bytes": total * 45e6 / 8}

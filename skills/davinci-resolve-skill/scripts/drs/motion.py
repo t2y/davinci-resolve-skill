@@ -322,7 +322,7 @@ def measure_scene(job):
 
 
 def save_steps(job):
-    """測るのは時間がかかるので、補正の強さを変えても使い回せるように、動きだけを残す。"""
+    """測るのは時間がかかるので、拡大の上限を変えても使い回せるように、動きだけを残す。滑らかにする幅を変えると、測る範囲が変わるので測り直す。"""
     np.savez(job["out"], steps=measure_scene(job))
     return {}
 

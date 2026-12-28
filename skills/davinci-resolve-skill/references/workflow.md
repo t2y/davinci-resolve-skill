@@ -29,8 +29,8 @@
 | 早送りの音が気になる | `audio.fast_ambience_db` を下げるか、`audio.fast` を `music` か `mute` にする |
 | 笑い声や相づちが消えた | その場面の `audio.restore` に時刻を足す |
 | 早送りの揺れが気になる | `stabilize.fast_max_zoom` を大きくするか、`stabilize.fast_smooth_seconds` を長くする |
-| 揺れがまだ気になる | その場面の `stabilize.max_zoom` を大きくする。漂うような揺れなら `smooth_seconds` を長くする |
-| 画面の端が切れすぎる | その場面の `stabilize.max_zoom` を小さくするか、`method` を `off` にする |
+| 等速の場面の揺れがまだ気になる | その場面の `stabilize.max_zoom` を大きくする。漂うような揺れなら `smooth_seconds` を長くする |
+| 画面の端が切れすぎる | 等速の場面では `stabilize.max_zoom`、早送りの場面では `stabilize.fast_max_zoom` を小さくするか、`method` を `off` にする |
 | 顔が見えている、ぼかしが外れている | [privacy.md](privacy.md) の「見落としの直し方」に従う |
 | ぼかしが大きすぎる、強すぎる | `blur.target` を `face` にする、`blur.margin` を小さくする、`blur.cells` を大きくする |
 | 他人の声が残っている | その場面の `audio.mute` に時刻を足す |
