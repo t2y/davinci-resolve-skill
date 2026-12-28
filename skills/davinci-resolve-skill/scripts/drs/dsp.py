@@ -24,8 +24,8 @@ def read_audio(path, rate, channels, start=None, seconds=None, filters=None):
     if seconds is not None:
         cmd += ["-t", f"{seconds:.6f}"]
     cmd += ["-i", str(path), "-map", "0:a:0"]
-    if filters:
-        cmd += ["-af", filters]
+    # 音声が映像より遅れて始まる動画では、その分を無音で埋めないと、音が早まる
+    cmd += ["-af", ",".join(["aresample=async=1:first_pts=0", *([filters] if filters else [])])]
     cmd += ["-ac", str(channels), "-ar", str(rate), "-f", "f32le", "-"]
     done = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True)
     if done.returncode:

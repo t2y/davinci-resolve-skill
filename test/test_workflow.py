@@ -14,7 +14,7 @@ from unittest import mock
 import numpy as np
 from drs import analyze, build, cli, environment, session, video
 from drs.media import probe
-from drs.project import Project
+from drs.project import PIPELINE, Project
 from drs.util import SkillError, file_sha256, private_dir, write_json
 from drs.verify import verify
 
@@ -52,7 +52,7 @@ class WorkflowTest(TempCase):
         sec = int(s["duration"])
         signal = {"source": "s01", "duration": sec, "voice": [0.5] * sec, "motion": [1.0] * sec, "change": [0.1] * sec, "light": [90] * sec,
                   "voice_file": str(voice), "proxy": str(self.video)}
-        write_json(self.project.cache / "signals.json", {"sources": [[s["path"], s["size"], s["mtime_ns"]]], "signals": [signal]})
+        write_json(self.project.cache / "signals.json", {"format": PIPELINE, "sources": [[s["path"], s["size"], s["mtime_ns"]]], "signals": [signal]})
 
     def set_brief(self, seconds):
         write_json(self.project.folder / "brief.json", dict.fromkeys(
@@ -188,6 +188,20 @@ class WorkflowTest(TempCase):
         self.assertEqual(json.loads((self.tmp / "audio-settings.json").read_text())["params"]["audio"]["gate_db"], 7)
         self.assertEqual(self.single("audio"), 1)
         self.assertEqual([p.name for p in environment.data_root().parent.joinpath("cache").glob("single-*")], [])
+
+    def test_音声が長いMKVでも_単独で整えられる(self):
+        long = self.tmp / "long.mkv"
+        ffmpeg("-i", self.video, "-f", "lavfi", "-i", "sine=d=12.6", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", long)
+        self.video = long
+        with mock.patch.object(analyze, "_voice", self.fake_voice):
+            self.assertEqual(self.single("audio"), 0)
+        self.assertAlmostEqual(verify(self.tmp / "audio.mp4")["seconds"], 12, delta=0.05)
+
+    def test_前の版の解析は使わない(self):
+        path = self.project.cache / "signals.json"
+        write_json(path, json.loads(path.read_text()) | {"format": PIPELINE - 1})
+        with self.assertRaisesRegex(SkillError, "analyze"):
+            analyze.load_signals(self.project)
 
     def test_単独で短くするとき_tmpに完成品を書かない(self):
         used = []

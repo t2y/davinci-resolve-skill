@@ -7,7 +7,7 @@ from drs import dsp
 from drs.ops import REGISTRY
 from drs.params import resolve_params
 
-from .helpers import TempCase
+from .helpers import TempCase, ffmpeg
 
 
 def level(x):
@@ -126,6 +126,14 @@ class DspTest(TempCase):
         for t in places:
             self.assertTrue(39 <= t <= 53, t)
             self.assertFalse(43 < t < 47, t)
+
+    def test_音声が遅れて始まる動画でも_時刻がずれない(self):
+        path = self.tmp / "late.mkv"
+        ffmpeg("-f", "lavfi", "-i", "color=s=64x36:r=30:d=4", "-itsoffset", "1", "-f", "lavfi", "-i", "sine=d=3", "-c:v", "libx264", "-c:a", "pcm_s16le", path)
+        for start in (None, 0.5):
+            with self.subTest(start):
+                got = np.abs(dsp.read_audio(path, 16000, 1, start)[:, 0]) > 0.01
+                self.assertAlmostEqual(np.flatnonzero(got)[0] / 16000, 1 - (start or 0), delta=0.05)
 
     def test_早送りの区間は指定した大きさの環境音になる(self):
         at, _, out = self.render(self.make()[0], kind="fast", fast_ambience_db=-34)

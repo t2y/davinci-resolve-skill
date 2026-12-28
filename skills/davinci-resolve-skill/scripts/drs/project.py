@@ -20,7 +20,7 @@ STAGES = {
 
 _guard, _locks = threading.Lock(), {}
 # 中間ファイルの作り方の版。中身や処理を変えたら数を増やし、前の版のものを使わないようにする
-PIPELINE = 2
+PIPELINE = 3
 RECORDS = {"preview": "preview.json", "sample": "samples.json", "draft": "draft.json"}
 
 
@@ -41,6 +41,10 @@ class Project:
         if found["uneven_fps"]:
             raise SkillError("コマの間隔が一定でない動画があり、映像と音声がずれるおそれがあります。先に、間隔をそろえた動画を別のファイルに作ってください: "
                              f"{'、'.join(found['uneven_fps'])} (例: ffmpeg -i 元の動画 -fps_mode cfr -r 30 -c:v libx264 -crf 16 -c:a copy 新しい動画)")
+        late = [s["path"] for s in found["sources"] if s["video_start"] > 0.1]
+        if late:
+            raise SkillError("映像が音声より遅れて始まる動画があり、そのまま使うとずれます。先に、始まりをそろえた動画を別のファイルに作ってください: "
+                             f"{'、'.join(late)} (例: ffmpeg -i 元の動画 -vf fps=30:start_time=0 -c:v libx264 -crf 16 -c:a copy 新しい動画)")
         data = {"tool": __version__, "profile": profile, **found}
         private_dir(self.folder)
         write_json(self.folder / "project.json", data)

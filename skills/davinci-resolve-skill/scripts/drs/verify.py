@@ -38,8 +38,10 @@ def verify(path: Path, seconds: float | None = None, size=None, sound: bool = Tr
             volume, loudest = volumes(path)
             if sound and loudest < SILENT_DB:
                 problems.append(f"音声が無音です ({loudest:.0f} dB)")
-            length, want = info["audio"]["duration"], audio_seconds or info["duration"]
-            if length and abs(length - want) > 0.2:
+            length, want = info["audio"]["duration"], info["duration"] if audio_seconds is None else audio_seconds
+            if length is None:
+                problems.append("音声の長さを測れません")
+            elif abs(length - want) > 0.2:
                 problems.append(f"音声の長さが違います: {length:.2f} 秒 (期待は {want:.2f} 秒)")
     if clean and set(info["streams"]) - {"video", "audio"}:
         problems.append(f"映像と音声以外の流れが残っています: {info['streams']}")

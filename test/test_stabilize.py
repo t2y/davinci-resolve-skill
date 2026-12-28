@@ -164,13 +164,14 @@ class StabilizeTest(TempCase):
 
     def test_音声の長さが映像と違う動画も_そのまま補正できる(self):
         shaky = self.shaky()
-        for seconds in (3.0, 5.0):
-            with self.subTest(seconds):
-                source, out = self.tmp / f"a{seconds}.mp4", self.tmp / f"b{seconds}.mp4"
+        for seconds, kind in [(s, k) for s in (3.4, 4.13, 5.0) for k in ("mp4", "mkv", "mts")]:
+            with self.subTest(seconds=seconds, kind=kind):
+                source, out = self.tmp / f"a{seconds}.{kind}", self.tmp / f"b{seconds}{kind}.mp4"
                 ffmpeg("-i", shaky, "-f", "lavfi", "-i", f"sine=d={seconds}", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", source)
                 with redirect_stdout(StringIO()):
                     self.assertEqual(cli.main(["stabilize", str(source), "-o", str(out)]), 0)
-                self.assertAlmostEqual(probe(out)["audio"]["duration"], probe(source)["audio"]["duration"], delta=0.05)
+                self.assertAlmostEqual(probe(out)["audio"]["duration"], seconds, delta=0.08)
+                self.assertAlmostEqual(probe(out)["duration"], 4, delta=0.04)
 
     def test_GPUで読めない形式でも_同じように扱える(self):
         """GPU の無い PC では、CPU の処理だけを確かめる。"""

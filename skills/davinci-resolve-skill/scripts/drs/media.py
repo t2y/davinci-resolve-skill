@@ -12,6 +12,38 @@ from .util import SkillError, run
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".mts", ".m4v"}
 
 
+def _packets(path: Path, stream: int, interval: str | None) -> list:
+    """(始まり, 終わり) の時刻。音声と映像の中身は復号しない。"""
+    pick = ["-read_intervals", interval] if interval else []
+    raw = run(["ffprobe", "-v", "error", *pick, "-select_streams", str(stream), "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", path],
+              capture=True, timeout=1800).stdout
+    out = []
+    for line in raw.splitlines():
+        cells = [c for c in line.split(",") if c]
+        if cells and cells[0] != "N/A":
+            start = float(cells[0])
+            out.append((start, start + (float(cells[1]) if len(cells) > 1 and cells[1] != "N/A" else 0.0)))
+    return out
+
+
+def _length(path: Path, stream: dict, container: dict) -> float | None:
+    """流れの実際の長さ。
+
+    MKV は流れごとの長さを持たず、MTS の値は推定なので、始まりと終わりの近くの時刻から求める。
+    """
+    if {"mov", "mp4"} & set(container["format_name"].split(",")) and stream.get("duration"):
+        return float(stream["duration"])
+    index, begin = stream["index"], float(container.get("start_time") or 0)
+    head = _packets(path, index, "%+#50")
+    if not head:
+        return None
+    tail = _packets(path, index, f"{max(begin, begin + float(container.get('duration') or 0) - 10):.3f}%")
+    # 音声だけが早く終わる動画では、終わりの近くに何も無いので、全体を読む
+    if not tail:
+        tail = _packets(path, index, None)
+    return max(b for _, b in [*head, *tail]) - min(a for a, _ in head)
+
+
 def probe(path: Path) -> dict:
     path = Path(path)
     if not path.is_file():
@@ -27,14 +59,16 @@ def probe(path: Path) -> dict:
         # 回転の印は、読む道具によって効いたり効かなかったりするので、横倒しの結果を作る前に止める
         raise SkillError(f"{path} には、再生のときに回す印が付いています。先に、向きを直した動画を別のファイルに作ってください: "
                          "ffmpeg -i 元の動画 -c:v libx264 -crf 16 -c:a copy 新しい動画")
+    begin = float(data["format"].get("start_time") or 0)
     return {
         "path": str(path.resolve()), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
-        "duration": float(v.get("duration") or data["format"]["duration"]),
+        "duration": _length(path, v, data["format"]) or float(data["format"]["duration"]),
+        "video_start": max(0.0, float(v.get("start_time") or begin) - begin),
         "width": v["width"], "height": v["height"], "fps": v["r_frame_rate"], "avg_fps": v.get("avg_frame_rate"),
         "codec": v["codec_name"], "pix_fmt": v.get("pix_fmt"), "transfer": v.get("color_transfer"), "primaries": v.get("color_primaries"),
         "matrix": v.get("color_space"), "full_range": v.get("color_range") == "pc" or (v.get("pix_fmt") or "").startswith("yuvj"),
         "audio": {"codec": audios[0]["codec_name"], "channels": audios[0]["channels"], "rate": int(audios[0]["sample_rate"]),
-                  "duration": float(audios[0].get("duration") or 0) or None} if audios else None,
+                  "duration": _length(path, audios[0], data["format"])} if audios else None,
         "created": (v.get("tags", {}).get("creation_time") or data["format"].get("tags", {}).get("creation_time")),
         "streams": [s["codec_type"] for s in data["streams"]],
     }
@@ -145,7 +179,8 @@ def frame_step(speed: float, source_fps: str, output_fps: str) -> Fraction:
 
 
 def last_frame(source: dict) -> int:
-    return math.floor(Fraction(source["duration"]).limit_denominator(100000) * Fraction(source["fps"]))
+    # MKV の時刻は 1000 分の 1 秒に丸められていて、最後のコマの分がわずかに足りないことがある
+    return math.floor(Fraction(source["duration"]).limit_denominator(100000) * Fraction(source["fps"]) + Fraction(1, 10))
 
 
 def scene_frames(scene: dict, source_fps: str, output_fps: str) -> dict:

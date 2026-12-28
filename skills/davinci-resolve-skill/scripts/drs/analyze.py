@@ -141,7 +141,7 @@ def analyze(project: Project) -> dict:
         pad = (v["voice"] + [0.0] * n)[:n]
         signals.append({"source": s["id"], "duration": min(s["duration"], n), "voice": pad, **d["signal"],
                         "mics": v["mode"], "voice_file": v["file"], "proxy": d["proxy"]})
-    write_json(project.cache / "signals.json", {"sources": [fingerprint(s) for s in sources], "signals": signals})
+    write_json(project.cache / "signals.json", {"format": PIPELINE, "sources": [fingerprint(s) for s in sources], "signals": signals})
     report = {"duration": total, "output": project.data["output"], "continues": project.data["continues"],
               "duplicates": project.data["duplicates"], "sheets": str(sheets), "sources": []}
     for s, sig in zip(sources, signals):
@@ -163,11 +163,11 @@ def voice_only(project: Project) -> None:
     [source] = project.sources()
     v = _voice(project, source)
     signal = {"source": source["id"], "duration": source["duration"], "voice": v["voice"], "mics": v["mode"], "voice_file": v["file"]}
-    write_json(project.cache / "signals.json", {"sources": [fingerprint(source)], "signals": [signal]})
+    write_json(project.cache / "signals.json", {"format": PIPELINE, "sources": [fingerprint(source)], "signals": [signal]})
 
 
 def load_signals(project: Project) -> dict:
     data = read_json(project.cache / "signals.json") if (project.cache / "signals.json").is_file() else None
-    if not data or data["sources"] != [fingerprint(s) for s in project.sources()]:
+    if not data or data.get("format") != PIPELINE or data["sources"] != [fingerprint(s) for s in project.sources()]:
         raise SkillError("今の素材の解析がありません。`resolve-skill analyze` を実行してください")
     return {s["source"]: s for s in data["signals"]}

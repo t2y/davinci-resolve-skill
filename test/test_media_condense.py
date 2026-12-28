@@ -50,6 +50,25 @@ class MediaTest(TempCase):
         self.assertEqual((found["fps"], found["width"], found["audio"]["codec"]), ("25/1", 320, "aac"))
 
 
+    def test_入れ物によらず_映像と音声の長さを測る(self):
+        for kind in ("mp4", "mkv", "mts"):
+            for sound in (1.0, 13.5, 16.0):
+                with self.subTest(kind=kind, sound=sound):
+                    path = self.tmp / f"{sound}.{kind}"
+                    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=14", "-f", "lavfi", "-i", f"sine=d={sound}", "-c:v", "libx264", "-preset", "ultrafast",
+                           "-c:a", "aac", path)
+                    got = media.probe(path)
+                    self.assertAlmostEqual(got["duration"], 14, delta=0.02)
+                    self.assertAlmostEqual(got["audio"]["duration"], sound, delta=0.06)
+                    self.assertEqual(media.last_frame(got), 420)
+
+    def test_映像が遅れて始まる動画は_直し方を示して止まる(self):
+        late, plain = self.tmp / "late.mkv", make_video(self.tmp / "p.mp4", 2, "30")
+        ffmpeg("-itsoffset", "0.5", "-i", plain, "-i", plain, "-map", "0:v", "-map", "1:a", "-c", "copy", late)
+        self.assertAlmostEqual(media.probe(late)["video_start"], 0.5, delta=0.05)
+        with self.assertRaisesRegex(SkillError, "遅れて始まる"):
+            Project(self.tmp / "late").create([late], "default")
+
     def test_そのまま扱えない動画は_直し方を示して止まる(self):
         plain = make_video(self.tmp / "a.mp4", 2, "30")
         turned, mixed = self.tmp / "turned.mp4", self.tmp / "mixed.mkv"
