@@ -18,6 +18,11 @@ class Param:
     min: float | None = None
     max: float | None = None
     choices: tuple = ()
+    whole: bool = False  # 完成品の全体で 1 つに決まる。場面の params には書けない
+    sampled: bool | None = None  # 見本の案で違いが分かるか。省くと、全体で決まるものは分からないとみなす
+
+    def compares(self) -> bool:
+        return not self.whole if self.sampled is None else self.sampled
 
     def check(self, name: str, value):
         if self.type == "boolean":
@@ -129,6 +134,13 @@ def parse_set(items) -> dict:
             value = raw
         out.setdefault(op, {})[name] = value
     return out
+
+
+def refused(registry: dict, change: dict, sample: bool = False) -> list:
+    """change のうち、場面 (sample なら見本の案) では変えられないものの名前。黙って無視すると、効いたと誤解される。"""
+    allowed = lambda p: p.compares() if sample else not p.whole
+    return [f"{op}.{name}" for op, values in change.items() if op in registry and isinstance(values, dict)
+            for name in values if name in registry[op].params and not allowed(registry[op].params[name])]
 
 
 def resolve_params(registry: dict, *layers: dict) -> dict:

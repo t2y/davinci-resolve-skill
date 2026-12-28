@@ -152,7 +152,7 @@ class TrackTest(Scenes, TempCase):
         plan = lambda p: editplan.check_plan({"params": {"condense": {"target_seconds": 10}}, "scenes": [
             {"id": 1, "source": "s01", "start": 0, "end": 10, "kind": "normal", "params": {"map": p}}]}, [source()])
         self.assertEqual(plan({"show": "off"})["scenes"][0]["params"]["map"]["show"], "off")
-        with self.assertRaisesRegex(SkillError, "show、seconds、place だけ"):
+        with self.assertRaisesRegex(SkillError, "map.track は、全体に対する設定"):
             plan({"track": "a.gpx"})
 
     def test_出典を消す設定は無い(self):

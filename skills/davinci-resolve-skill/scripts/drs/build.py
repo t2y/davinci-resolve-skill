@@ -12,7 +12,7 @@ from .analyze import dsp, font, gpu, load_signals
 from .editplan import check_areas
 from .media import check_unchanged, fingerprint, frame_count, frame_step, last_frame, probe, scene_frames
 from .ops import REGISTRY
-from .params import resolve_params
+from .params import refused, resolve_params
 from .project import RECORDS, Project, need_space
 from .util import SkillError, digest, hms, info, place, private_dir, read_json, run, write_json
 from .verify import verify
@@ -146,8 +146,9 @@ def scene_audio(project: Project, scene: dict, signals: dict) -> tuple:
     戻り値は (WAV, 見つけた他人の声の候補, 最も大きい音)。完成品には、つないだあとの scene_tracks の音を使う。
     """
     source = scene["file"]
-    # 全体に対する指定は、場面だけの音には関わらない
-    sound = {k: v for k, v in scene["params"]["audio"].items() if k != "target_lufs" and not k.startswith("music")}
+    # 全体に対する指定と曲の音量は、場面だけの音には関わらない
+    spec = REGISTRY["audio"].params
+    sound = {k: v for k, v in scene["params"]["audio"].items() if not spec[k].whole and not k.startswith("music")}
     job = {
         "source": source["path"] if source["audio"] else None, "voice": signals[source["id"]]["voice_file"], "kind": scene["kind"],
         "start": scene["start"], "seconds": scene["end"] / float(Fraction(source["fps"])) - scene["start"] + TAIL,
@@ -443,12 +444,8 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
 
 def _check_variant(change: dict) -> None:
     """見本の映像や音に表れない指定は、違いが無いと誤って判断されないように断る。"""
-    if set(change) - {"audio", "stabilize", "blur", "map"}:
-        raise SkillError("見本の案で比べられるのは audio、stabilize、blur、map だけです。早送りの速さは --speed で比べてください")
-    if {"target_lufs", "music", "music_fade"} & set(change.get("audio", {})):
-        raise SkillError("audio の target_lufs、music、music_fade は全体で決まるので、見本では比べられません。構成案を変えて、下見で確かめてください")
-    if {"track", "every_km"} & set(change.get("map", {})):
-        raise SkillError("map の track と every_km は全体で決まるので、見本では比べられません。構成案を変えて、下見で確かめてください")
+    if whole := refused(REGISTRY, change, sample=True):
+        raise SkillError(f"{'、'.join(whole)} は全体で決まるので、見本では比べられません。構成案を変えて、下見で確かめてください。早送りの速さは --speed で比べられます")
     if change.get("stabilize", {}).get("method") == "resolve":
         raise SkillError("Resolve の補正は、見本では作れません。構成案で stabilize.method を resolve にし、本番の draft で確かめてください")
 

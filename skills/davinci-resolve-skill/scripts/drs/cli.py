@@ -41,7 +41,7 @@ def cmd_setup(a):
 
 def cmd_ops(a):
     show({op.name: {"summary": op.summary, "stage": op.stage, "preview": op.preview, "sample": op.sample,
-                    "params": {k: {f: v for f, v in vars(p).items() if v not in (None, ())} for k, p in op.params.items()}}
+                    "params": {k: {f: v for f, v in vars(p).items() if v not in (None, ()) and (f != "whole" or v)} for k, p in op.params.items()}}
           for op in REGISTRY.values()})
 
 

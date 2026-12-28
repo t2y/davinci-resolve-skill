@@ -341,7 +341,7 @@ class WorkflowTest(TempCase):
         build.preview(self.project)
         self.approve("preview")
         # 違いの出ない案は、作る前に断る
-        for change, why in (({"track": str(gpx)}, "track と every_km"), ({"every_km": 5}, "track と every_km"), ({"show": "auto"}, "auto は全体"),
+        for change, why in (({"track": str(gpx)}, "map.track は全体"), ({"every_km": 5}, "map.every_km は全体"), ({"show": "auto"}, "auto は全体"),
                             ({"hide_ends_m": 20, "width": 0.4}, "隠した所")):
             with self.subTest(change), self.assertRaisesRegex(SkillError, why):
                 build.sample(self.project, [(1, 0)], [{"map": change}], length=1)

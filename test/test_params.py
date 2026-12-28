@@ -3,7 +3,7 @@ import re
 import unittest
 
 from drs.ops import REGISTRY
-from drs.params import load_profile, parse_set, profiles_dir, resolve_params
+from drs.params import load_profile, parse_set, profiles_dir, refused, resolve_params
 from drs.util import SkillError
 
 from .helpers import SCRIPTS, SKILL, TempCase
@@ -60,6 +60,15 @@ class ParamsTest(TempCase):
             documented = dict(re.findall(r"^\| `(\w+)` \| ([^|]*) \|", section.group(0), re.M))
             declared = {k: json.dumps(p.default, ensure_ascii=False) for k, p in op.params.items()}
             self.assertEqual({k: v.strip().strip("`") for k, v in documented.items()}, declared, op.name)
+            whole = {k for k, p in op.params.items() if p.whole}
+            marked = declared.keys() if "どれも全体に対する設定" in section.group(0) else set(re.findall(r"^\| `(\w+)` \|.*（全体） \|$", section.group(0), re.M))
+            self.assertEqual(marked, whole, op.name)
+
+    def test_全体で決まるものは_場面でも見本でも断る(self):
+        change = {"condense": {"max_speed": 4}, "audio": {"music": "a", "gate_db": 20}, "map": {"track": "a.gpx", "width": 0.4, "place": "top-left"}, "blur": {}}
+        self.assertEqual(refused(REGISTRY, change), ["condense.max_speed", "audio.music", "map.track", "map.width"])
+        # 地図の幅は、場面ごとには変えられないが、見本では見比べられる
+        self.assertEqual(refused(REGISTRY, change, sample=True), ["condense.max_speed", "audio.music", "map.track"])
 
 
 if __name__ == "__main__":
