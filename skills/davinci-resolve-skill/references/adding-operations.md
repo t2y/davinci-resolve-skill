@@ -23,11 +23,35 @@
    ```
 
 2. `scripts/drs/ops/__init__.py` の `REGISTRY` に登録する。
-3. 下見、見本、本番での処理を `scripts/drs/build.py` に加える。映像の画素を変える機能は、`scripts/drs/video.py` の `render_scene()` に加え、書き出しの回数を増やさない。
-4. `references/edit-plan.md` に、パラメーターの表を足す。
+3. 処理を加える。場所は、次の「コードの構成」で選ぶ。
+   画素を変える機能は、`video.py` の `Effects` に結果の置き場所を足し、`render_scene()` でかける。書き出しの回数は増やさない。
+   結果は `scenes.py` の `shots()` で場面ごとに作り、`report()` で結果の表示に加える。下見（`preview.py`）と見本（`samples.py`）での出し方も決める。
+4. `references/edit-plan.md` に、パラメーターの表を足す。全体で決まるものには「（全体）」を付ける。宣言と表が食い違うと、テストが失敗する。
 5. `test/` にテストを足す。
 
+完成品の全体で 1 つに決まるパラメーターには、`whole=True` を付ける。場面の `params` と見本の案に書くと、エラーで止まるようになる。
+見本でなら違いを比べられるものには、`sampled=True` も付ける。
+
 `stage` は処理の時期で、`before` は Resolve に渡す前、`resolve` は Resolve の中、`after` は書き出したあとを表す。
+
+## コードの構成
+
+`scripts/drs/` の中を、役割ごとに分けている。
+
+| 役割 | ファイル |
+|---|---|
+| コマンドの引数と表示、1 本の動画だけの処理 | `cli.py` |
+| 機能とパラメーターの宣言 | `ops/`、`params.py` |
+| 素材の調査と解析 | `media.py`、`analyze.py` |
+| 要望書と構成案の検査、同意の記録、結果の使い回し | `editplan.py`、`project.py` |
+| 段階ごとの処理 | `preview.py`（下見）、`samples.py`（見本）、`build.py`（本番と完成） |
+| 段階に共通の処理 | `scenes.py`（場面、補正、ぼかし、地図）、`sound.py` と `music.py`（音）、`video.py`（中間ファイル）、`estimate.py`（時間とディスクの見込み）、`verify.py`（できた動画の検証） |
+| ぼかしと地図 | `blur.py`、`track.py`、`overlay.py` |
+| 別のプロセスで動かす計算 | `motion.py`、`people.py`、`dsp.py`、`card.py` |
+| Resolve の起動と操作 | `session.py`、`inside_resolve.py` |
+| 環境の確認と追加の道具 | `environment.py` |
+
+場面の時刻は、秒を `start` と `stop`、素材のコマ番号を `first` と `end_frame` で表す。
 
 ## 守ること
 
@@ -36,4 +60,4 @@
 - `preview` と `sample` の作り方を必ず決める。本番の画質でしか確かめられない機能は、短い見本で確かめられるようにする。
 - 時間のかかる結果は `Project.cached()` で保存する。結果を左右する入力と設定を、すべてキーに入れる。結果の形や処理を変えたら、`scripts/drs/project.py` の `PIPELINE` を増やす。
 - Resolve の API が返す成功をそのまま信じず、並べた結果と書き出したファイルを確かめる。
-- numpy が要る処理は `scripts/drs/dsp.py`、`scripts/drs/motion.py`、`scripts/drs/people.py` のように分け、`setup` が用意した Python で動かす。
+- numpy が要る処理は、表の「別のプロセスで動かす計算」のように分け、`setup` が用意した Python で動かす。

@@ -30,7 +30,7 @@ MTS などは、画質を変えずに MKV へ入れ替えるコマンドを表�
    sudo apt install ffmpeg python3 python3-venv fontconfig fonts-noto-cjk
    ```
 
-   フォントは、下見の画面に日本語を表示するために使う。無ければ英語で表示する。
+   フォントは、下見の画面の文字と、地図の出典を日本語で表示するために使う。無ければ英語で表示する。
 3. **skill** を入れる。
 
    ```bash
@@ -69,7 +69,7 @@ MTS などは、画質を変えずに MKV へ入れ替えるコマンドを表�
 | `~/.cache/davinci-resolve-skill/resolve/` | 隔離した Resolve の設定とプロジェクト | よい。次の起動が遅くなる |
 | 利用者が選んだ作業フォルダー | 要望書、構成案、同意の記録、下見、完成品 | 残す。作り直しに要る |
 
-上の 2 か所を環境変数 `DRS_DATA` と `DRS_CACHE` で変えられる。
+`~/.local/share/davinci-resolve-skill/` は環境変数 `DRS_DATA` で、`~/.cache/davinci-resolve-skill/` は `DRS_CACHE` で変えられる。
 OS のパッケージ以外で管理者権限が要るものは無い。
 
 ## 固定した版の更新
