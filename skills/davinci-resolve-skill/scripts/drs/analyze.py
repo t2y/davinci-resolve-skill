@@ -68,7 +68,7 @@ def proxy_height(source: dict) -> int:
 
 
 def _decode(project: Project, source: dict) -> dict:
-    """4K を読むのは遅いので、要るものを 1 回の読み込みで作る。"""
+    """4K の映像を読むのは遅いので、映像から要るものを 1 回の読み込みで作る。"""
     folder = private_dir(project.cache / "analysis" / source["id"])
     stamp, h = folder / "decode.json", proxy_height(source)
     if stamp.is_file() and (old := read_json(stamp))["source"] == fingerprint(source) and old.get("format") == PIPELINE:

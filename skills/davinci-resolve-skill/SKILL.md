@@ -12,7 +12,7 @@ metadata:
 
 コマンドは、この skill の `scripts/resolve-skill` である。
 以下では `resolve-skill` と書く。
-結果は標準出力に JSON で、途中の知らせとエラーは標準エラーに出る。
+結果は標準出力に JSON で（`doctor` だけは文字の一覧で）、途中の知らせとエラーは標準エラーに出る。
 
 ## 守ること
 
