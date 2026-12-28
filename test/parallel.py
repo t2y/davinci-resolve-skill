@@ -1,4 +1,4 @@
-"""テストを並べて実行する。`python3 -m test [-j 数] [名前の一部 …]`。
+"""テストを並べて実行する。`python3 -m test [-j 数] [--part 1/4] [名前の一部 …]`。
 
 1 件ごとに空いているプロセスへ渡すので、長いテストがあっても、ほかが待たされない。
 テストは環境変数を書き換えるので、スレッドではなくプロセスを分ける。
@@ -36,18 +36,35 @@ def one(name):
     return name, time.monotonic() - begin, result.testsRun, bad, [reason for _, reason in result.skipped]
 
 
+def width(cpus):
+    # CPU の少ない環境では、残しておくと 1 つずつになってしまう
+    return max(min(cpus, 4), min(12, cpus * 2 // 3))
+
+
+def ordered(names):
+    # 最後に、長い 1 件だけが残るのを防ぐ
+    return sorted(names, key=lambda n: ("test_stabilize" not in n, "test_workflow" not in n, n))
+
+
+def part_of(names, text):
+    # 似た長さのテストは名前順で隣り合うので、1 件ずつ配ると、組の長さがそろう
+    number, total = (int(v) for v in text.split("/"))
+    if not 1 <= number <= total:
+        raise ValueError(text)
+    return ordered(names)[number - 1::total]
+
+
 def main():
     p = argparse.ArgumentParser(prog="python3 -m test")
-    p.add_argument("-j", type=int, default=max(1, min(12, (os.cpu_count() or 2) * 2 // 3)), help="並べる数")
+    p.add_argument("-j", type=int, default=width(os.cpu_count() or 2), help="並べる数")
+    p.add_argument("--part", default="1/1", help="分けた組のうち、実行する組 (例: 1/4)")
     p.add_argument("names", nargs="*", help="名前にこれを含むテストだけを実行する")
     a = p.parse_args()
     found = [c.id() for c in cases(unittest.defaultTestLoader.discover(os.path.join(ROOT, "test"), top_level_dir=ROOT))]
-    wanted = [n for n in found if not a.names or any(part in n for part in a.names)]
+    wanted = part_of([n for n in found if not a.names or any(part in n for part in a.names)], a.part)
     if not wanted:
         sys.exit("当てはまるテストがありません")
     begin, ran, bad, skipped, times = time.monotonic(), 0, [], [], []
-    # 最後に、長い 1 件だけが残るのを防ぐ
-    wanted.sort(key=lambda n: ("test_stabilize" not in n, "test_workflow" not in n))
     with ProcessPoolExecutor(a.j, mp_context=multiprocessing.get_context("spawn")) as pool:
         for done in as_completed([pool.submit(one, n) for n in wanted]):
             name, seconds, count, problems, reasons = done.result()
@@ -63,5 +80,5 @@ def main():
         print(f"{seconds:6.1f} 秒  {name}")
     # 読み込めないテストや、数え漏れを、合格とみなさない
     missing = len(wanted) - len(times)
-    print(f"{ran} 件、失敗 {len(bad)}、飛ばし {len(skipped)}、{time.monotonic() - begin:.0f} 秒 ({a.j} 並列)")
+    print(f"組 {a.part}: 全 {len(found)} 件のうち {ran} 件、失敗 {len(bad)}、飛ばし {len(skipped)}、{time.monotonic() - begin:.0f} 秒 ({a.j} 並列)")
     sys.exit(1 if bad or missing or ran < len(wanted) else 0)

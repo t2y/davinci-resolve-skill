@@ -9,21 +9,30 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  check:
     runs-on: ubuntu-latest
-    container: ubuntu:26.04
     steps:
-      # 履歴も検査するので、checkout が git を使えるように先に入れる
-      - run: apt-get update && apt-get install -y ffmpeg git python3 python3-venv curl ca-certificates
       - uses: actions/checkout@v4
         with:
+          # コミットの履歴も検査する
           fetch-depth: 0
       - uses: jdx/mise-action@v2
+      - run: mise run lint
+      - run: mise run check-public
+
+  test:
+    runs-on: ubuntu-latest
+    # 確かめた環境と同じ ffmpeg 8 が入る
+    container: ubuntu:26.04
+    strategy:
+      # 1 組が失敗しても、ほかの組の失敗も一度に分かるようにする
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - run: apt-get update && apt-get install -y ffmpeg git python3 python3-venv ca-certificates
+      - uses: actions/checkout@v4
       - run: |
           python3 -m venv /opt/venv
           /opt/venv/bin/pip install --require-hashes --only-binary :all: -r skills/davinci-resolve/scripts/requirements.txt
-          echo /opt/venv/bin >> "$GITHUB_PATH"
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - run: mise run lint
-      - run: mise run test
-      - run: mise run check-public
+      - run: /opt/venv/bin/python -m test --part ${{ matrix.part }}/4
