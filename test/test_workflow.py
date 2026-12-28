@@ -8,14 +8,15 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
+from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
 from drs import analyze, blur, build, cli, dsp, editplan, environment, music, session, video
-from drs.media import probe
+from drs.media import probe, scene_frames
 from drs.ops import REGISTRY
-from drs.params import resolve_params
+from drs.params import load_profile, resolve_params
 from drs.project import PIPELINE, Project
 from drs.util import SkillError, file_sha256, private_dir, write_json
 from drs.verify import verify
@@ -367,29 +368,37 @@ class WorkflowTest(TempCase):
             (self.tmp / "condense-settings.json").unlink()
             self.assertEqual(self.single("condense", "--set", "target_seconds=6", "--profile", str(profile)), 1)
 
-    def test_見積もりは_遅い測定の分も含む(self):
-        source = {"duration": 260.0}
-        ask = lambda **p: cli.single_seconds("condense", source, 60, resolve_params(REGISTRY, p))
-        with mock.patch.object(cli, "gpu", lambda: True):
-            steady, still = ask(stabilize={"method": "auto"}), ask(stabilize={"method": "off"})
-        # 早送りが 1 つにつながると、動きを 1 秒につき約 1.1 秒かけて測る
-        self.assertAlmostEqual(steady - still, 260 * 1.1)
-
-    def test_短い目標で全体が早送りになっても_測定の見積もりが足りる(self):
-        # 声も動きも同じで、等速の場面が選ばれない動画。前後も含めて測る長さを、場面から求める
-        n = 264
-        signal = {"source": "s01", "duration": n, "voice": [0.0] * n, "motion": [1.0] * n, "change": [0.5] * n, "light": [90] * n}
-        for target in (8, 14, 30, 60, 118):
-            with self.subTest(target=target):
-                p = resolve_params(REGISTRY, {"condense": {"target_seconds": target}})
+    def test_短縮の見積もりは_実際の場面から求めた時間を下回らない(self):
+        rng = np.random.default_rng(0)
+        with mock.patch.object(cli, "gpu", lambda: True), mock.patch.object(build, "gpu", lambda: True), mock.patch.object(blur, "on_gpu", lambda: True):
+            for case in range(300):
+                n, target, rate = int(rng.integers(20, 600)), int(rng.integers(2, 200)), ("30000/1001", "60000/1001", "25")[case % 3]
+                # 声が無く、等速の場面が選ばれないことのある動画と、声のある動画を混ぜる
+                voice = [0.0] * n if case % 2 else rng.uniform(0, 1, n).round(2).tolist()
+                signal = {"source": "s01", "duration": n, "voice": voice, "motion": rng.uniform(1, 9, n).tolist(), "change": rng.uniform(0, 9, n).tolist(), "light": [90] * n}
+                p = resolve_params(REGISTRY, load_profile(("default", "hiking")[case // 3 % 2])["params"], {
+                    "condense": {"target_seconds": target, "max_speed": round(float(rng.uniform(1.5, 20)), 2), "normal_ratio": round(float(rng.uniform(0.05, 1)), 2)},
+                    "blur": {"target": "head", "interval": round(float(rng.uniform(0.02, 1)), 2)},
+                    "stabilize": {"smooth_seconds": round(float(rng.uniform(0.1, 5)), 1), "fast_smooth_seconds": round(float(rng.uniform(0.1, 5)), 1)}})
                 scenes = cli.suggest([signal], p["condense"])
                 editplan.fill_speeds(scenes, target, p["condense"]["max_speed"])
-                around = lambda s: 2 * video.MARGIN * p["stabilize"]["fast_smooth_seconds" if s["kind"] == "fast" else "smooth_seconds"] * s["speed"]
-                longest = max(min(n, s["end"] - s["start"] + around(s)) for s in scenes)
-                off = {**p, "stabilize": {**p["stabilize"], "method": "off"}}
-                with mock.patch.object(cli, "gpu", lambda: True):
-                    ask = lambda q, target=target: cli.single_seconds("condense", {"duration": float(n)}, target, q)
-                    self.assertGreaterEqual(ask(p) - ask(off), longest * 1.1 - 0.01)
+                file, fps = {"duration": float(n), "fps": rate}, float(Fraction(rate))
+                made = []
+                for s in scenes:
+                    f = scene_frames(s, rate, rate)
+                    made.append({**s, **f, "file": file, "fps": rate, "params": p, "seconds": f["out"] / fps})
+                looked = sum(blur.look_seconds(s) for s in made)
+                around = lambda s: 2 * video.MARGIN * video.strength(s)["smooth_seconds"] * s["speed"]
+                measured = max(min(n, s["end"] / fps - s["first"] / fps + around(s)) for s in made) * fps * cli.MOVES
+                rest = sum(build.job_seconds((s["end"] - s["first"]) / fps, s["seconds"], True, True, True) for s in made)
+                with self.subTest(n=n, target=target, fps=rate, case=case):
+                    self.assertGreaterEqual(cli.single_seconds("condense", file, target, p) + 0.5, 60 + n / 7 + looked + measured + rest)
+
+    def test_短縮の見積もりは_使わない処理の分を含まない(self):
+        ask = lambda **p: cli.single_seconds("condense", {"duration": 260.0, "fps": "60/1"}, 14, resolve_params(REGISTRY, p))
+        off = {"stabilize": {"method": "off"}}
+        self.assertLess(ask(**off), ask())
+        self.assertLess(ask(), ask(blur={"target": "head"}))
 
     def test_長い動画の単独の実行は_解析を始めずに断る(self):
         long = {**probe(self.video), "duration": 7200.0}

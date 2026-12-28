@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import shutil
 import tempfile
 from fractions import Fraction
@@ -204,30 +205,36 @@ def cmd_verify(a):
     show(verify(Path(a.file), a.seconds))
 
 
-def single_seconds(op: str, source: dict, target: float, params: dict | None = None) -> float:
-    """単独の実行にかかる時間の見込み。解析を始める前に、動画の長さだけから求める。"""
+MOVES = 1.1 / 30  # 1 コマの動きを測るのにかかる秒数。1 つの場面の中では、並べて測れない
+
+
+def single_seconds(op: str, source: dict, target: float, params: dict) -> float:
+    """単独の実行にかかる時間の見込み。動画を解析せずに、長さと fps、設定、GPU の有無から求める。"""
     length = source["duration"]
     if op == "audio":
         # 全体を一度にメモリーへ読むので、長い動画は時間が短くても断る
         return 10 + length / 6
-    used = length
-    if params and op == "condense":
-        # 早送りの割合は解析するまで分からないので、最も多く探す場合で見積もる。探すのは、使う素材の interval ごとか、完成品の 1 コマごとの少ない方
-        used = min(length, target * params["condense"]["max_speed"], target * 30 * params["blur"]["interval"])
-    look = blur.look_seconds({"first": 0, "end": used * 30, "speed": 1, "fps": "30", "file": {"fps": "30"}, "params": params}) if params else 0
-    # 1 つの場面の動きは、並べずに 1 つずつ測る
-    moves = length * 1.1
-    if op == "blur":
-        return 20 + look + moves + build.job_seconds(length, length, True, True, True)
+    if op == "condense":
+        return _condense_seconds(source, target, params)
+    fps = float(Fraction(source["fps"]))
+    moves, warp = length * fps * MOVES, build.job_seconds(length, length, True, True, True)
     if op == "stabilize":
-        return 10 + moves + build.job_seconds(length, length, True, True, True)
-    if not params or params["stabilize"]["method"] == "off" and not blur.wanted({"params": params}):
-        moves = 0
-    else:
-        # 1 つにつながった早送りは、並べて測れない。等速の場面が選ばれず、全体が 1 つの早送りになる、最も長い場合で見積もる
-        fastest, wide = params["condense"]["max_speed"], params["stabilize"]["fast_smooth_seconds"]
-        moves = 1.1 * min(length, (target + 2 * MARGIN * wide) * fastest)
-    return 60 + look + moves + (length / 7 if gpu() else length) + build.job_seconds(length, min(target, length), True, True, True)
+        return 10 + moves + warp
+    whole = {"first": 0, "end": math.ceil(length * fps), "speed": 1, "fps": source["fps"], "file": source, "params": params}
+    return 20 + blur.look_seconds(whole) + moves + warp
+
+
+def _condense_seconds(source: dict, target: float, params: dict) -> float:
+    """短縮にかかる時間の上限。場面は解析するまで決まらないので、項ごとに、最も長くなる場合の値を使う。"""
+    length, out, fastest = source["duration"], min(target, source["duration"]), params["condense"]["max_speed"]
+    fps, used = float(Fraction(source["fps"])), min(length, target * fastest)
+    look = blur.most_looks(used, out, fps, params["blur"]) / blur.look_rate()
+    moves = 0
+    if params["stabilize"]["method"] != "off" or blur.wanted({"params": params}):
+        # 等速の場面が選ばれず、全体が 1 つの早送りになる場合。等速の幅だけを長くした設定では、全体が 1 つの等速になる場合の方が長いことがある
+        wide = lambda name, speed: (target + 2 * MARGIN * params["stabilize"][name]) * speed
+        moves = fps * MOVES * min(length, max(wide("fast_smooth_seconds", fastest), wide("smooth_seconds", 1)))
+    return 60 + look + moves + (length / 7 if gpu() else length) + build.job_seconds(length, out, True, True, True)
 
 
 # 変換せずに mp4 に入れられ、広く再生できる形式

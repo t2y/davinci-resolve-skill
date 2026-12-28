@@ -36,7 +36,21 @@ def looks(scene: dict) -> int:
 
 
 def look_seconds(scene: dict) -> float:
-    return looks(scene) / (12 if on_gpu() else 1.2)
+    return looks(scene) / look_rate()
+
+
+def look_rate() -> float:
+    """1 秒に調べられるコマ数。"""
+    return 12 if on_gpu() else 1.2
+
+
+def most_looks(source: float, out: float, fps: float, p: dict) -> float:
+    """source 秒の素材を out 秒にするときに、人を探すコマ数の上限。速さが決まる前の見積もりに使う。
+
+    探す間隔は、完成品のコマの整数倍に切り捨てるので、interval の半分より少し広い所まで細かくなる。完成品のコマの数よりは多くならない。
+    端数の 1 コマは場面ごとに出る。場面は 1 秒より短くならないので、完成品の秒数だけ足す。
+    """
+    return 0 if p["target"] == "off" else min(2 * source / p["interval"] + out, out * fps + 1)
 
 
 def _stride(scene: dict) -> Fraction:
