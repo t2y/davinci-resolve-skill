@@ -73,15 +73,26 @@ def _prepare(project: Project, plan: dict) -> list:
     return [{**s, "fps": fps} for s in compile_scenes(project, plan)]
 
 
+def _loudness(source: Path, chain: str = "") -> float:
+    err = run(["ffmpeg", "-hide_banner", "-nostats", "-i", source, "-map", "0:a:0", "-af", f"{chain}loudnorm=print_format=json", "-f", "null", "-"], timeout=3600).stderr
+    return float(json.loads(err[err.rindex("{"):err.rindex("}") + 1])["input_i"])
+
+
 def master(source: Path, out: Path, lufs: float, video: list) -> None:
     """全体の音量を目標に合わせて、映像と音声だけの mp4 にする。長さは映像に合わせる。"""
-    err = run(["ffmpeg", "-hide_banner", "-nostats", "-i", source, "-map", "0:a:0", "-af", "loudnorm=print_format=json", "-f", "null", "-"], timeout=3600).stderr
-    measured = float(json.loads(err[err.rindex("{"):err.rindex("}") + 1])["input_i"])
-    gain = max(-30.0, min(30.0, lufs - measured)) if math.isfinite(measured) else 0.0
+    gain, chain = 0.0, ""
+    measured = _loudness(source)
+    # 音割れを防ぐ処理は音量も下げるので、かけたあとの音量を測って合わせ直す
+    for _ in range(4):
+        if not math.isfinite(measured) or abs(lufs - measured) <= 0.3 or gain >= 40:
+            break
+        gain = max(-40.0, min(40.0, gain + lufs - measured))
+        chain = f"volume={gain:.2f}dB,alimiter=limit=0.8:level=false,"
+        measured = _loudness(source, chain)
     if probe(source)["codec"] == "hevc":
         video = [*video, "-tag:v", "hvc1"]  # 既定の hev1 では、再生できないソフトがある
     run(["ffmpeg", "-v", "error", "-y", "-i", source, "-map", "0:v:0", "-map", "0:a:0", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
-         "-write_tmcd", "0", *video, "-af", f"volume={gain:.2f}dB,alimiter=limit=0.84:level=false,apad", "-c:a", "aac", "-b:a", "320k", "-ar", RATE,
+         "-write_tmcd", "0", *video, "-af", f"{chain}apad", "-c:a", "aac", "-b:a", "320k", "-ar", RATE,
          "-shortest", "-movflags", "+faststart", out], timeout=7200)
 
 

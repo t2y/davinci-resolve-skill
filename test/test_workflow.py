@@ -178,6 +178,13 @@ class WorkflowTest(TempCase):
         with self.assertRaisesRegex(SkillError, "素材が変わって"):
             self.project.sources()
 
+    def test_山の鋭い音でも_目標の音量になる(self):
+        raw, out = self.tmp / "raw.mkv", self.tmp / "out.mp4"
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=10", "-f", "lavfi", "-i", "sine=f=440:d=10,volume='if(lt(mod(t,1),0.1),6,0.3)':eval=frame",
+               "-c:v", "libx264", "-c:a", "pcm_s16le", raw)
+        build.master(raw, out, -14, ["-c:v", "copy"])
+        self.assertAlmostEqual(build._loudness(out), -14, delta=1)
+
     def test_映像の無い出力を不合格にする(self):
         ffmpeg("-f", "lavfi", "-i", "sine=d=2", self.tmp / "a.mp4")
         with self.assertRaisesRegex(SkillError, "映像がありません"):
