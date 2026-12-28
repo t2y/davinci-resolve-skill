@@ -18,6 +18,7 @@ MAPS = {"gsi-pale": {
 SOURCE = "gsi-pale"
 EARTH = 6371000
 STAYED = 30  # m。GPS の位置は、止まっていても揺れる
+ROAMED = 100  # m。これより離れなければ、道のりが延びていても、GPS の揺れとみなす
 SHORTEST = 2.5  # 秒。これより短いと読み取れない
 PIXELS = 1100  # 4K の画面の隅に出しても粗くならない大きさ
 MARGIN = 0.12  # ルートの大きい方の辺に対する割合
@@ -74,6 +75,9 @@ class Track:
         a, b = self.points[i - 1], self.points[i]
         mix = lambda x, y: None if x is None or y is None else x + (y - x) * part
         return {"index": i, "lat": mix(a[1], b[1]), "lon": mix(a[2], b[2]), "ele": mix(a[3], b[3]), "metres": mix(self.metres[i - 1], self.metres[i])}
+
+    def roamed(self, a: dict, b: dict) -> float:
+        return max((distance((None, a["lat"], a["lon"]), p) for p in self.points[a["index"]:b["index"]]), default=0.0)
 
 
 def _nearest(a: tuple, b: tuple, spot: tuple) -> float:
@@ -166,7 +170,7 @@ def choose(scenes: list, highlights: list = ()) -> tuple:
         far = last is None or abs(here["metres"] - last) >= s["params"]["map"]["every_km"] * 1000
         forced = s["params"]["map"]["show"] == "on"
         # 休憩などで撮影を止め、同じ場所で撮り直すと、同じ地図が続いてしまう
-        if left and not far and not forced and apart(left, here) < STAYED:
+        if left and not forced and apart(left, here) < STAYED and not (far and track.roamed(left, here) >= ROAMED):
             continue
         sure = not i or s is able[-1] or s["id"] in marked or forced
         if far or sure:
