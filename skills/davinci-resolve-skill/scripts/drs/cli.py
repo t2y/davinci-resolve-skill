@@ -204,6 +204,8 @@ def _single(a, op):
     if set(changes) - {op}:
         raise SkillError(f"このコマンドで指定できるのは {op} だけです")
     params = resolve_params(REGISTRY, load_profile(a.profile)["params"], changes)
+    if op != "stabilize":
+        build.check_music([(kind, params["audio"]) for kind in (("normal",) if op == "audio" else ("normal", "fast"))])
     source, target = probe(Path(a.file).expanduser()), params["condense"]["target_seconds"]
     seconds = single_seconds(op, source, target)
     if seconds > build.SHORT_JOB:

@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, build, cli, environment, music, session, video
+from drs import analyze, build, cli, dsp, environment, music, session, video
 from drs.media import probe
 from drs.project import PIPELINE, Project
 from drs.util import SkillError, file_sha256, private_dir, write_json
@@ -196,6 +196,50 @@ class WorkflowTest(TempCase):
         with mock.patch.object(analyze, "_voice", self.fake_voice):
             self.assertEqual(self.single("audio"), 0)
         self.assertAlmostEqual(verify(self.tmp / "audio.mp4")["seconds"], 12, delta=0.05)
+
+    def test_見本でも_曲と会話のつり合いが下見と同じになる(self):
+        """山の鋭い音を会話に見立て、高さの違う曲だけを測る。"""
+        folder, talk = self.tmp / "bgm", self.tmp / "talk.mp4"
+        folder.mkdir()
+        ffmpeg("-f", "lavfi", "-i", "sine=f=3000:d=20", folder / "a.wav")
+        ffmpeg("-i", self.video, "-f", "lavfi", "-i", "sine=f=300:d=12,volume='if(lt(mod(t,0.4),0.03),5,0.25)':eval=frame", "-map", "0:v", "-map", "1:a",
+               "-c:v", "copy", "-c:a", "aac", "-ac", "2", talk)
+        self.project = Project(self.tmp / "work3")
+        self.project.create([talk], "default")
+        self.fake_analysis()
+        self.set_brief(8)
+        self.set_plan(8, audio={"fast": "music", "music": str(folder), "music_under_db": -24, "normal": "original"})
+        self.approve("brief", "plan")
+        build.preview(self.project)
+        self.approve("preview")
+        made = build.sample(self.project, [(1, 0)], [{"audio": {"music_under_db": -18}}], length=5)["samples"]
+        files = {m["case"]: m["file"] for m in made}
+
+        def song(path):
+            raw = dsp.read_audio(path, 48000, 1, 1, 2)[:, 0]
+            t = np.arange(len(raw)) / 48000
+            return 20 * np.log10(2 * abs(np.mean(raw * np.exp(-2j * np.pi * 3000 * t))) + 1e-9)
+
+        shown = song(self.project.folder / "preview.mp4")
+        self.assertAlmostEqual(song(files["after"]), shown, delta=0.5)
+        self.assertAlmostEqual(song(files["variant1"]), shown + 6, delta=0.5)
+        self.assertLess(song(files["before"]), shown - 10)
+        with self.assertRaisesRegex(SkillError, "下見で確かめて"):
+            build.sample(self.project, [(1, 0)], [{"audio": {"target_lufs": -20}}], length=5)
+
+    def test_単独のaudioでも_曲の指定の誤りを始める前に知らせる(self):
+        with mock.patch.object(cli.Project, "create", side_effect=AssertionError("始めた")):
+            self.assertEqual(self.single("audio", "--set", "normal=music"), 1)
+            self.assertEqual(self.single("audio", "--set", "normal=original", "--set", f"music={self.tmp / 'none'}"), 1)
+
+    def test_会話が_目標の音量に仕上がる(self):
+        sharp = self.tmp / "sharp.mp4"
+        ffmpeg("-i", self.video, "-f", "lavfi", "-i", "sine=f=300:d=12,volume='if(lt(mod(t,0.4),0.08),3,0.3)':eval=frame", "-map", "0:v", "-map", "1:a",
+               "-c:v", "copy", "-c:a", "aac", "-ac", "2", sharp)
+        self.video = sharp
+        with mock.patch.object(analyze, "_voice", self.fake_voice):
+            self.assertEqual(self.single("audio", "--set", "normal=original"), 0)
+        self.assertAlmostEqual(music.loudness(self.tmp / "audio.mp4"), -14, delta=0.7)
 
     def test_曲を足すと_もう一度聞いてもらう(self):
         folder = self.tmp / "bgm"

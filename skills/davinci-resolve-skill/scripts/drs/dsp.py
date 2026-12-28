@@ -383,6 +383,16 @@ def main():
         audio, events = render(payload)
         write_wav(payload["out"], audio)
         result = {"events": events, "loudest": round(float(20 * np.log10(np.abs(audio).max(initial=0) + 1e-9)), 1)}
+    elif command == "lifted":
+        # 会話の場面をつなぎ、完成品と同じ方法で大きくする。長くなるので、1 つずつ書き足す
+        with wave.open(payload["out"], "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            for path in payload["wavs"]:
+                part = hold_peaks(read_wav(path) * 10 ** (payload["lift"] / 20))
+                w.writeframes((np.clip(part, -1, 1) * 32767).astype("<i2").tobytes())
+        result = {}
     elif command == "score":
         write_wav(payload["out"], score(payload))
         result = {}
@@ -407,5 +417,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except RuntimeError as e:
+    except (RuntimeError, wave.Error) as e:
         raise SystemExit(str(e)) from None

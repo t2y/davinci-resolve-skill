@@ -67,6 +67,13 @@ class MusicTest(TempCase):
         more = music.playlist(project, str(folder))
         self.assertEqual(more["names"], ["01 a.wav", "02 b.mp3", "03 c.flac"])
         self.assertEqual(more["files"][:2], songs["files"])
+        for path, count in zip(more["files"], more["counts"], strict=True):
+            with wave.open(path, "rb") as w:
+                self.assertEqual(w.getnframes(), count)
+        # 曲の終わりと始まりのどこから読んでも止まらない
+        for edge in (*more["starts"], *(a + b for a, b in zip(more["starts"], more["counts"], strict=True)), more["loop"]):
+            for near in range(max(0, edge - 10), edge + 10):
+                self.assertEqual(len(dsp.song_slice(more, near, 100)), 100)
         self.assertGreater(more["loop"], songs["loop"])
 
     def test_会話との音量の差が_指定どおりになる(self):
@@ -133,6 +140,9 @@ class MusicTest(TempCase):
     def direct(self, command, job, timeout):
         if command == "render":
             return self.plain(job)
+        if command == "lifted":
+            dsp.write_wav(job["out"], np.concatenate([dsp.hold_peaks(dsp.read_wav(p) * 10 ** (job["lift"] / 20)) for p in job["wavs"]]))
+            return {}
         dsp.write_wav(job["out"], {"join": dsp.join, "score": dsp.score}[command](job))
         return {}
 

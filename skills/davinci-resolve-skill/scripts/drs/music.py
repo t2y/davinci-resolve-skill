@@ -2,6 +2,7 @@
 
 import json
 import math
+import wave
 from fractions import Fraction
 from pathlib import Path
 
@@ -52,14 +53,18 @@ def _even(source: Path, out: Path) -> None:
          "-ac", "2", "-ar", RATE, "-c:a", "pcm_s16le", "-map_metadata", "-1", out], timeout=600, nice=True)
 
 
+def _length(path: Path) -> int:
+    with wave.open(str(path), "rb") as w:
+        return w.getnframes()
+
+
 def playlist(project, where: str | None) -> dict | None:
     """つないだ曲の並び。starts は、1 周の中で各曲が始まる位置 (サンプル)。"""
     files = find(where)
     if not files:
         return None
     waves = [project.cached("music", [stamp([f]), CHAIN, LEVEL], ".wav", lambda out, f=f: _even(f, out)) for f in files]
-    # 16bit、2 チャンネルの WAV なので、大きさから長さが分かる
-    counts = [(w.stat().st_size - 44) // 4 for w in waves]
+    counts = [_length(w) for w in waves]
     lap = min(int(JOIN * RATE), min(counts) // 3)
     starts, at = [], 0
     for n in counts:
