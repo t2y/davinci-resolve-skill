@@ -10,7 +10,7 @@ from fractions import Fraction
 from unittest import mock
 
 import numpy as np
-from drs import analyze, cli, environment, erase, video
+from drs import analyze, blur, cli, environment, erase, video
 from drs.editplan import check_plan
 from drs.media import probe
 from drs.ops import REGISTRY
@@ -236,6 +236,23 @@ class EraseTest(TempCase):
         self.assertFalse(found["any"])
         self.assertFalse(video.Effects(gone=found))
         self.assertEqual(video.render_scene(project, scene, size, video.Effects(gone=found)), video.render_scene(project, scene, size))
+
+    def test_確認用の画像では_どのコマでも線が物の縁に重なる(self):
+        project, scene = self.scene(self.save("look.mkv", cover(scenery(60), lambda i: True)))
+        out = self.tmp / "look.jpg"
+        blur.look(project, scene, scene, 1, 4, 0.3, out, erase.outline(project, scene))
+        # 960 幅のコマを、2 枚ずつ 2 段に並べた画像である
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], capture_output=True, check=True).stdout
+        sheet = np.frombuffer(raw, np.uint8).reshape(-1, 1920, 3)
+        height, width = (n // 2 for n in sheet.shape[:2])
+        for n in range(4):
+            with self.subTest(n=n):
+                tile = sheet[n // 2 * height:, n % 2 * width:][:height, :width].astype(int)
+                red = (tile[..., 2] > 200) & (tile[..., :2].max(2) < 70)
+                columns = np.flatnonzero(red.any(0)) / width
+                # 帽子の右の縁は、揺れても画面の幅の 0.25 から 0.35 にある
+                self.assertGreater(columns.max(), 0.22)
+                self.assertLess(columns.max(), 0.4)
 
     def test_単独のコマンドで取り除き_一覧と報告を作る(self):
         path = self.save("single.mp4", cover(scenery(60), lambda i: 10 <= i < 50))

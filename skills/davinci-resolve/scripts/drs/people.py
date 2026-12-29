@@ -378,7 +378,7 @@ def look(job):
     tiles, gone = [], None
     if job.get("marked"):
         data = np.load(job["marked"]["file"])
-        gone, across = data["gone"], int(data["width"])
+        gone, wide = data["gone"], int(data["width"])
     for index, label, read in job["frames"]:
         raw = subprocess.run(read, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout
         if len(raw) < size:
@@ -397,7 +397,7 @@ def look(job):
                 cv2.ellipse(image, ((cx, cy), (2 * rx, 2 * ry), 0), (0, 255, 255), 2)
         at = index + job["marked"]["lead"] if gone is not None else -1
         if 0 <= at < len(gone if gone is not None else ()):
-            mask = cv2.resize(np.unpackbits(gone[at], axis=-1)[:, :across], (width, height), interpolation=cv2.INTER_NEAREST)
+            mask = cv2.resize(np.unpackbits(gone[at], axis=-1)[:, :wide], (width, height), interpolation=cv2.INTER_NEAREST)
             edges, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             cv2.drawContours(image, edges, -1, (0, 0, 255), 3)
         texts = [(f".{i}", width * i // 10 + 2, height - 6) for i in range(1, 10)] + [(f".{i}", 2, height * i // 10 - 3) for i in range(1, 10)]
