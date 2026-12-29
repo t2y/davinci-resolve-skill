@@ -14,6 +14,7 @@ NEAR = 16  # 手本との色の差。Lab で測り、日なたと日陰で変わ
 FAR = 34
 FLAT = 5.0
 REST = 0.15  # 物と画面の端の間を、物の続きとみなす幅。画面の幅に対する割合
+BEHIND = 0.5  # 物の奥に見える部分の広さの上限。物の広さに対する割合
 GAP = 4  # コマ
 EDGE = 2  # コマ
 CREEP = 0.25
@@ -67,15 +68,23 @@ def learn(frame, point):
 
 
 def _closed(mask, edges):
-    """物と画面の端に挟まれた所は、物の続きとみなす。帽子の奥に見える顔のように、色が違っても一緒に写り込んだ物である。"""
-    out = mask.copy()
-    for edge, turned in (("left", out), ("right", out[:, ::-1]), ("top", out.T), ("bottom", out[::-1].T)):
+    """帽子の奥に見える顔のように、物と画面の端に挟まれた所は、色が違っても一緒に写り込んだ物である。
+    ひもが画面を横切るときの隣の景色も挟まれて見えるので、物より小さく、物の接する端にだけ触れる所に限る。
+    """
+    filled = mask.copy()
+    for edge, turned in (("left", filled), ("right", filled[:, ::-1]), ("top", filled.T), ("bottom", filled[::-1].T)):
         if edge in edges:
             first = np.where(turned.any(1), turned.argmax(1), 0)
             for row in np.where((first > 0) & (first <= REST * mask.shape[1]))[0]:
                 turned[row, :first[row]] = True
-    free = _parts(~out)
-    return ~max(free, key=lambda p: p[1][cv2.CC_STAT_AREA])[0] if len(free) > 1 else out
+    free = _parts(~filled)
+    if len(free) > 1:
+        filled = ~max(free, key=lambda p: p[1][cv2.CC_STAT_AREA])[0]
+    out, limit = mask.copy(), BEHIND * mask.sum()
+    for part, stats in _parts(filled & ~mask):
+        if stats[cv2.CC_STAT_AREA] <= limit and _edges(part) <= edges:
+            out |= part
+    return out
 
 
 def spot(frame, zone, model, extra=()):
@@ -379,7 +388,8 @@ class Filler:
 
     def light(self, state, i):
         """露出は歩くうちに変わるので、別のコマの画素は、そのままでは周りと明るさが合わない。"""
-        ring = _grown(self.mask[i], 30) & ~self.mask[i] & (state[0] >= 0)
+        # 物や人の上では、たどった景色との差は露出の差ではない
+        ring = _grown(self.mask[i], 30) & ~self.barred[i] & (state[0] >= 0)
         if not ring.any():
             return np.zeros((*self.quarter[::-1], 3), np.float32)
         gap = (self.small[i].astype(np.float32) - self.fetch(state, self.small, where=ring)) * ring[..., None]

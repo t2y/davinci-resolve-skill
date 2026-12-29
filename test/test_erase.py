@@ -124,7 +124,8 @@ class EraseTest(TempCase):
         self.assertAlmostEqual(row["source_times"][1], 60 / FPS, delta=0.15)
 
     def test_範囲をまたぐ物でも_範囲のすぐ外から変わらない(self):
-        path = self.save("across.mkv", block(scenery(70), lambda i: 15 <= i < 55, 0, 0, 220, 120))
+        clean = scenery(70)
+        path, truth = self.save("across.mkv", block(clean, lambda i: 15 <= i < 55, 0, 0, 220, 120)), np.array(clean).astype(np.int16)
         for wide, tall in ((0.2, 0.2), (0.25, 0.25)):
             with self.subTest(wide=wide):
                 project, scene = self.scene(path, objects=[{**HAT, "area": [0, 0, wide, tall]}], least=0)
@@ -134,6 +135,23 @@ class EraseTest(TempCase):
                 self.assertGreater(change[5:below - 5, 5:right - 5].mean(), 60)
                 self.assertLess(change[:, right:].max(), 24)
                 self.assertLess(change[below:].max(), 24)
+                # 範囲の外に残る物との明るさの差を、露出の差と取り違えると、境目に暗い帯ができる
+                off = (done[20:50] - truth[20:50])[:, :below, :right].mean((0, 3))
+                self.assertLess(np.abs(off[:, -24:].mean()), 8)
+                self.assertLess(np.abs(off[-24:].mean()), 8)
+
+    def test_画面を横切る物だけを取り除き_隣の景色は変えない(self):
+        """ひもで画面が 2 つに分かれても、狭い方を物の続きとみなさない。"""
+        clean = scenery(60)
+        path, truth = self.save("strap.mkv", block(clean, lambda i: 10 <= i < 50, 150, 0, 40, H)), np.array(clean).astype(np.int16)
+        for tall in (0.6, 1):
+            with self.subTest(tall=tall):
+                project, scene = self.scene(path, objects=[{"area": [0, 0, 0.5, tall], "samples": [{"at": 1, "point": [0.265, 0.1]}]}], least=0)
+                _, done = self.render(project, scene)
+                before, below = self.bare(project, scene), round(H * tall)
+                self.assertLess(np.abs(done[15:45] - truth[15:45])[:, :below, 150:190].mean(), 0.2 * np.abs(before[15:45] - truth[15:45])[:, :below, 150:190].mean())
+                self.assertLess(np.abs(done - before)[:, :, :130].mean(), 2)
+                self.assertLess(np.abs(done - before)[:, :, 210:].mean(), 2)
 
     def test_半端な大きさの映像でも_画面の端に線が残らない(self):
         """幅も高さも 8 の倍数でない。"""
@@ -231,6 +249,15 @@ class EraseTest(TempCase):
         missing = [{**HAT, "from": 0, "to": 0.2}]
         self.assertEqual(cli.main(["erase", str(path), "-o", str(self.tmp / "no.mp4"), "--set", "objects=" + json.dumps(missing)]), 1)
         self.assertFalse((self.tmp / "no.mp4").exists())
+
+    def test_物の奥に見える小さな部分だけを_物の続きとみなす(self):
+        code = ("import sys, json, numpy as np; sys.path.insert(0, sys.argv[1]); from fill import _closed\n"
+                "hat = np.zeros((270, 480), bool); hat[:100, :200] = True; hat[:70, :30] = False\n"
+                "strap = np.zeros((270, 480), bool); strap[:, 110:140] = True\n"
+                "near = np.zeros((270, 480), bool); near[:, 10:40] = True\n"
+                "print(json.dumps([int(_closed(m, set(e)).sum()) for m, e in ((hat, ('top', 'left')), (strap, ('top', 'bottom')), (near, ('top', 'bottom')))]))")
+        got = json.loads(subprocess.run([str(TOOL_PYTHON), "-c", code, str(SCRIPTS / "drs")], capture_output=True, check=True, env=dict(os.environ)).stdout)
+        self.assertEqual(got, [20000, 270 * 30, 270 * 30])
 
     def test_残す範囲は_物が小さい所で切り替える(self):
         code = ("import sys, json; sys.path.insert(0, sys.argv[1]); from fill import leave\n"
