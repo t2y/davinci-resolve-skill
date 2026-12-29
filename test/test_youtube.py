@@ -15,7 +15,8 @@ from .fake_youtube import SESSION, TOKEN, Server
 from .helpers import SCRIPTS, TempCase, google_python, make_video
 
 GOOGLE_PYTHON = google_python()
-META = {"title": "試しの題名", "description": "説明", "tags": ["a b"], "category_id": "19", "made_for_kids": False, "contains_synthetic_media": False}
+META = {"title": "試しの題名", "description": "説明", "tags": ["a b"], "category_id": "19",
+        "language": "ja", "audio_language": "en-US", "made_for_kids": False, "contains_synthetic_media": False}
 SECRETS = (TOKEN, SESSION, "SECRET-refresh", "SECRET-client", "SECRET-code")
 QUOTE = "この内容で上げてください"
 
@@ -31,7 +32,8 @@ class MetadataTest(TempCase):
     def test_題名のほかは省け_省いた項目は送らない(self):
         self.assertEqual(youtube.check_metadata({"title": "題名"}), {"snippet": {"title": "題名"}, "status": {"privacyStatus": "private"}})
         self.assertEqual(youtube.check_metadata(META), {
-            "snippet": {"title": "試しの題名", "description": "説明", "tags": ["a b"], "categoryId": "19"},
+            "snippet": {"title": "試しの題名", "description": "説明", "tags": ["a b"], "categoryId": "19",
+                        "defaultLanguage": "ja", "defaultAudioLanguage": "en-US"},
             "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": False}})
         with self.assertRaisesRegex(SkillError, "title"):
             youtube.check_metadata({k: v for k, v in META.items() if k != "title"})
@@ -44,6 +46,7 @@ class MetadataTest(TempCase):
         for change, message in (({"publish_at": "x"}, "知らない項目"), ({"title": " "}, "題名"), ({"title": "あ" * 101}, "題名"),
                                 ({"description": "あ" * 5001}, "説明文"), ({"description": "a<b"}, "< と >"), ({"tags": "a"}, "tags"),
                                 ({"tags": ["a" * 60] * 9}, "500 文字"), ({"category_id": "travel"}, "番号"),
+                                ({"language": "日本語"}, "符号.*: language"), ({"audio_language": ""}, "符号.*: audio_language"),
                                 ({"description": None}, "description"), ({"made_for_kids": None}, "made_for_kids"),
                                 ({"contains_synthetic_media": "false"}, "contains_synthetic_media")):
             with self.subTest(change=change), self.assertRaisesRegex(SkillError, message):
@@ -61,9 +64,9 @@ class DefaultsTest(TempCase):
 
     def test_動画ごとの値を優先し_書いていない項目だけを補う(self):
         value, used = self.add({"title": "題名", "tags": [], "made_for_kids": False},
-                               {"description": "いつもの説明", "tags": ["a"], "category_id": "19", "made_for_kids": True})
-        self.assertEqual(value, {"title": "題名", "description": "いつもの説明", "tags": [], "category_id": "19", "made_for_kids": False})
-        self.assertEqual(used, ["category_id", "description"])
+                               {"description": "いつもの説明", "tags": ["a"], "category_id": "19", "language": "ja", "made_for_kids": True})
+        self.assertEqual(value, {"title": "題名", "description": "いつもの説明", "tags": [], "category_id": "19", "language": "ja", "made_for_kids": False})
+        self.assertEqual(used, ["category_id", "description", "language"])
 
     def test_既定値のファイルが無ければ何も補わない(self):
         self.assertEqual(youtube.add_defaults({"title": "題名"}, youtube.defaults_path("default")), ({"title": "題名"}, []))

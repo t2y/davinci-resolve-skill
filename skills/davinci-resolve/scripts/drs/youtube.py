@@ -27,9 +27,11 @@ TRIES = 10
 LONGEST_WAIT = 64  # 秒
 REPORT_EVERY = 5  # 秒
 LOGIN_TIMEOUT = 600  # 秒
-TEXT = {"title", "description", "category_id"}
+LANGUAGES = {"language", "audio_language"}
+TEXT = {"title", "description", "category_id"} | LANGUAGES
 FLAGS = {"made_for_kids", "contains_synthetic_media"}
-SNIPPET = {"title": "title", "description": "description", "tags": "tags", "category_id": "categoryId"}
+SNIPPET = {"title": "title", "description": "description", "tags": "tags", "category_id": "categoryId",
+           "language": "defaultLanguage", "audio_language": "defaultAudioLanguage"}
 STATUS = {"made_for_kids": "selfDeclaredMadeForKids", "contains_synthetic_media": "containsSyntheticMedia"}
 DEFAULTS = (set(SNIPPET) | set(STATUS)) - {"title"}
 OMITTED = "未指定 (YouTube に任せる)"
@@ -303,6 +305,9 @@ def check_metadata(value) -> dict:
         raise SkillError("タグは合計で 500 文字までです")
     if not re.fullmatch(r"\d+", value.get("category_id", "0")):
         raise SkillError('category_id は "19" のような番号で書いてください')
+    wrong = [k for k in sorted(LANGUAGES & set(value)) if not re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", value[k])]
+    if wrong:
+        raise SkillError(f'言語は "ja" や "en-US" のような符号で書いてください: {", ".join(wrong)}')
     if len(text.encode()) > 5000:
         info("注意: 説明文が 5,000 バイトを超えています。YouTube に断られたら短くしてください")
     # 空の値を送ると、YouTube の既定に任せられず、空に決めたことになる
