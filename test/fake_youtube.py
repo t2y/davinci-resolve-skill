@@ -92,7 +92,11 @@ class Handler(BaseHTTPRequestHandler):
         if s.faults[:1] == ["quota"]:
             s.faults.pop(0)
             return self.refuse(403, "quotaExceeded")
-        s.bodies.append(json.loads(raw))
+        body = json.loads(raw)
+        # part に無い項目は保存されないので、食い違いを見逃さない
+        if set(parse_qs(urlsplit(self.path).query)["part"][0].split(",")) != set(body):
+            return self.refuse(400, "unexpectedPart")
+        s.bodies.append(body)
         s.data, s.total, s.dead = bytearray(), int(self.headers["X-Upload-Content-Length"]), False
         self.reply(200, Location=f"https://www.googleapis.com/upload?upload_id={SESSION}")
 

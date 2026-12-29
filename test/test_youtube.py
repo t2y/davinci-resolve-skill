@@ -16,7 +16,8 @@ from .helpers import SCRIPTS, TempCase, google_python, make_video
 
 GOOGLE_PYTHON = google_python()
 META = {"title": "試しの題名", "description": "説明", "tags": ["a b"], "category_id": "19",
-        "language": "ja", "audio_language": "en-US", "made_for_kids": False, "contains_synthetic_media": False}
+        "language": "ja", "audio_language": "en-US", "made_for_kids": False, "contains_synthetic_media": False,
+        "paid_promotion": False}
 SECRETS = (TOKEN, SESSION, "SECRET-refresh", "SECRET-client", "SECRET-code")
 QUOTE = "この内容で上げてください"
 
@@ -34,7 +35,8 @@ class MetadataTest(TempCase):
         self.assertEqual(youtube.check_metadata(META), {
             "snippet": {"title": "試しの題名", "description": "説明", "tags": ["a b"], "categoryId": "19",
                         "defaultLanguage": "ja", "defaultAudioLanguage": "en-US"},
-            "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": False}})
+            "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": False},
+            "paidProductPlacementDetails": {"hasPaidProductPlacement": False}})
         with self.assertRaisesRegex(SkillError, "title"):
             youtube.check_metadata({k: v for k, v in META.items() if k != "title"})
 
@@ -48,7 +50,7 @@ class MetadataTest(TempCase):
                                 ({"tags": ["a" * 60] * 9}, "500 文字"), ({"category_id": "travel"}, "番号"),
                                 ({"language": "日本語"}, "符号.*: language"), ({"audio_language": ""}, "符号.*: audio_language"),
                                 ({"description": None}, "description"), ({"made_for_kids": None}, "made_for_kids"),
-                                ({"contains_synthetic_media": "false"}, "contains_synthetic_media")):
+                                ({"contains_synthetic_media": "false"}, "contains_synthetic_media"), ({"paid_promotion": "no"}, "paid_promotion")):
             with self.subTest(change=change), self.assertRaisesRegex(SkillError, message):
                 youtube.check_metadata({**META, **change})
 
@@ -224,6 +226,7 @@ class UploadTest(ApiCase):
         self.assertEqual((done["video_id"], done["channel_id"], done["privacy"]), ("VIDEO1", "CHANNEL", "private"))
         self.assertEqual((server.count("insert"), server.count("send")), (1, 1))
         self.assertEqual(server.bodies[0]["status"], {"privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": False})
+        self.assertEqual(server.bodies[0]["paidProductPlacementDetails"], {"hasPaidProductPlacement": False})
         self.arrived()
         for path in (youtube.state_root(), *youtube.state_root().iterdir()):
             self.assertEqual(path.stat().st_mode & 0o077, 0, path)

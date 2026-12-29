@@ -29,11 +29,13 @@ REPORT_EVERY = 5  # 秒
 LOGIN_TIMEOUT = 600  # 秒
 LANGUAGES = {"language", "audio_language"}
 TEXT = {"title", "description", "category_id"} | LANGUAGES
-FLAGS = {"made_for_kids", "contains_synthetic_media"}
+FLAGS = {"made_for_kids", "contains_synthetic_media", "paid_promotion"}
 SNIPPET = {"title": "title", "description": "description", "tags": "tags", "category_id": "categoryId",
            "language": "defaultLanguage", "audio_language": "defaultAudioLanguage"}
 STATUS = {"made_for_kids": "selfDeclaredMadeForKids", "contains_synthetic_media": "containsSyntheticMedia"}
-DEFAULTS = (set(SNIPPET) | set(STATUS)) - {"title"}
+PAID = {"paid_promotion": "hasPaidProductPlacement"}
+PARTS = {"snippet": SNIPPET, "status": STATUS, "paidProductPlacementDetails": PAID}
+DEFAULTS = {k for names in PARTS.values() for k in names} - {"title"}
 OMITTED = "未指定 (YouTube に任せる)"
 HINTS = {
     "quotaExceeded": "API の 1 日の割り当てを使い切りました。太平洋時間の 0 時に戻ります",
@@ -314,7 +316,9 @@ def check_metadata(value) -> dict:
     given = lambda names: {api: value[ours] for ours, api in names.items() if ours in value}
     return {"snippet": given(SNIPPET),
             # 省くと、公開で上がる
-            "status": {"privacyStatus": "private", **given(STATUS)}}
+            "status": {"privacyStatus": "private", **given(STATUS)},
+            # 空で送ると、申告していないのに「いいえ」と申告したことになる
+            **({"paidProductPlacementDetails": paid} if (paid := given(PAID)) else {})}
 
 
 def length_of(path: Path) -> float | None:
@@ -417,8 +421,7 @@ def upload(a) -> dict:
             info("まだ送っていません。内容を利用者に示し、同意を得てから --quote を付けて実行してください")
             return {"uploaded": False, "channel": found["snippet"]["title"], "channel_id": found["id"], "privacy": "private", "file": str(path),
                     "size_gb": round(file["size"] / 1e9, 2), "length": hms(file["seconds"]) if file["seconds"] else None,
-                    **{ours: body["snippet"].get(api, OMITTED) for ours, api in SNIPPET.items()},
-                    **{ours: body["status"].get(api, OMITTED) for ours, api in STATUS.items()},
+                    **{ours: body.get(part, {}).get(api, OMITTED) for part, names in PARTS.items() for ours, api in names.items()},
                     "from_defaults": defaulted,
                     "resumes": bool(record.get("uri")) and not a.again, "again": a.again and bool(history)}
         if not a.quote.strip():
@@ -524,7 +527,7 @@ def send(creds, youtube, folder: Path, file: dict, body: dict, record: dict, sav
 
                 media = MediaIoBaseUpload(Source(stream, file, started), kind if kind.startswith("video/") else "application/octet-stream",
                                           chunksize=whole, resumable=True)
-                request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+                request = youtube.videos().insert(part=",".join(body), body=body, media_body=media)
                 if record.get("uri"):
                     request.resumable_uri = record["uri"]
                     done, place, reply = locate(request, file["size"])
