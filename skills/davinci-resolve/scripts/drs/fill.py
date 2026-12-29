@@ -10,7 +10,6 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-FIND_WIDTH = 480
 NEAR = 16  # 手本との色の差。Lab で測り、日なたと日陰で変わる明るさは軽く見る
 FAR = 34
 FLAT = 5.0
@@ -80,13 +79,15 @@ def _closed(mask, edges):
 
 
 def spot(frame, zone, model, extra=()):
+    """範囲の外へ続く部分も含める。含めないと、残りを景色として借りてしまう。"""
     lab, rough = _look(frame)
     edges, flat = model["edges"], model["flat"]
     colours, seeds = [*model["colours"], *extra], None
     for _ in range(FOLLOW):
         away = _far(lab, colours)
-        core = cv2.morphologyEx(((away < NEAR) & (rough < flat) & zone).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
-        kept = [(p, s[cv2.CC_STAT_AREA]) for p, s in _parts(core) if s[cv2.CC_STAT_AREA] >= 24 and (not edges or edges & _edges(p))]
+        core = cv2.morphologyEx(((away < NEAR) & (rough < flat)).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+        kept = [(p, (p & zone).sum()) for p, s in _parts(core) if s[cv2.CC_STAT_AREA] >= 24 and (p & zone).any() and (not edges or edges & _edges(p))]
+        kept = [(p, area) for p, area in kept if area >= 24]
         before, seeds = seeds, np.zeros_like(core)
         for part, area in kept:
             if area >= 0.2 * max(a for _, a in kept):
@@ -98,12 +99,11 @@ def spot(frame, zone, model, extra=()):
         # 逆光では 1 つの面の中でも明るさが変わるので、見つけた所の中で明るい色も手本に加える
         light = lab[seeds]
         colours = [*colours, np.median(light[light[:, 0] >= np.percentile(light[:, 0], 90)], 0)]
-    ys, xs = np.where(zone)
-    cut = (slice(max(0, ys.min() - 12), ys.max() + 12), slice(max(0, xs.min() - 12), xs.max() + 12))
+    ys, xs = np.where(seeds)
+    cut = (slice(max(0, ys.min() - 40), ys.max() + 40), slice(max(0, xs.min() - 40), xs.max() + 40))
     marks = np.where(away < FAR, cv2.GC_PR_BGD, cv2.GC_BGD).astype(np.uint8)
     marks[_grown(seeds, 5) & (marks == cv2.GC_PR_BGD)] = cv2.GC_PR_FGD
     marks[_shrunk(seeds, 2)] = cv2.GC_FGD
-    marks[~zone] = cv2.GC_BGD
     found = seeds.copy()
     if (marks[cut] == cv2.GC_FGD).any():
         part = marks[cut].copy()
@@ -116,7 +116,7 @@ def spot(frame, zone, model, extra=()):
         if (part & seeds).any():
             out |= part
     smooth = cv2.morphologyEx(out.astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) > 0
-    return _closed(smooth, edges) & zone
+    return _closed(smooth, edges)
 
 
 def find(frames, zone, model, threads=1):
@@ -401,26 +401,36 @@ def shrunk(luma, chroma, size):
     return (np.dstack([y, c]) >> 8).astype(np.uint8)
 
 
-def paint(filler, state, i, planes):
+def _bounds(areas, width, height, crop):
+    """指示された範囲の外は、縁のにじみを消すためでも変えない。色の 1 画素は 4 画素に効くので、すべて中に入る所だけにする。"""
+    allowed = np.zeros((height, width), bool)
+    for x, y, w, h in areas:
+        allowed[int(np.ceil(y * height - 1e-6)):int((y + h) * height + 1e-6), int(np.ceil(x * width - 1e-6)):int((x + w) * width + 1e-6)] = True
+    luma = allowed[crop["y"]:crop["y"] + crop["height"], crop["x"]:crop["x"] + crop["width"]]
+    return luma, luma[::2, ::2] & luma[1::2, ::2] & luma[::2, 1::2] & luma[1::2, 1::2]
+
+
+def paint(filler, state, i, planes, bounds):
     mask, lift = filler.mask[i], filler.light(state, i) * 256
     soft = cv2.GaussianBlur(_shrunk(mask, 2).astype(np.float32), (0, 0), 1.5)
-    out = []
+    out, changed = [], []
     for n, frames in enumerate(planes):
         old = frames[i]
         size = old.shape[1::-1]
         new = filler.fetch(state, frames, where=_grown(mask, 3))
         change = cv2.resize(lift[..., 0] if n == 0 else lift[..., 1:], size, interpolation=cv2.INTER_LINEAR)
-        alpha = cv2.resize(soft, size, interpolation=cv2.INTER_LINEAR)
+        alpha = cv2.resize(soft, size, interpolation=cv2.INTER_LINEAR) * bounds[n]
+        changed.append(alpha > 0)
         if n:
             alpha = alpha[..., None]
         low, high = 64 << 6, (940 if n == 0 else 960) << 6
         mixed = np.clip(new + change, low, high) * alpha + old * (1 - alpha)
         out.append(np.where(alpha > 0, np.rint(mixed), old).astype(np.uint16))
     # 書き出しは 10bit なので、下の桁を残すと、変えた所の判定とずれる
-    return [v & 0xFFC0 for v in out], [cv2.resize(soft, f[i].shape[1::-1], interpolation=cv2.INTER_LINEAR) > 0 for f in planes]
+    return [v & 0xFFC0 for v in out], changed
 
 
-def fill(frames, count, filler, marks, seen, people=None):
+def fill(frames, count, filler, bounds, marks, seen, people=None):
     """長い場面の範囲をすべて展開するとメモリーが足りなくなるので、marks、seen、people は、番号を渡すと範囲を返す関数で受け取る。"""
     size = (filler.width, filler.height)
     planes, state, read = ({}, {}), None, 0
@@ -444,7 +454,7 @@ def fill(frames, count, filler, marks, seen, people=None):
             state = filler.fresh(i) if state is None else filler.carry(state, i, i - 1)
             if filler.mask[i].any():
                 state, real, left = filler.solve(state, i, later.get(i))
-                made, changed = paint(filler, state, i, planes)
+                made, changed = paint(filler, state, i, planes, bounds)
                 planes[0][i], planes[1][i] = made
                 filler.small[i] = shrunk(*made, size)
                 yield i, made, changed, 0.0 if left > HOLE else real
@@ -506,7 +516,7 @@ def marks_job(job):
         for i in range(lead, fresh):
             here = [m[i] for m in found]
             seen.append(np.packbits(np.logical_or.reduce(here), axis=-1))
-            gone.append(np.packbits(np.logical_or.reduce([m & (a <= at + i <= b) for m, (_, _, a, b) in zip(here, objects)]), axis=-1))
+            gone.append(np.packbits(np.logical_or.reduce([m & zone & (a <= at + i <= b) for m, (zone, _, a, b) in zip(here, objects)]), axis=-1))
         keep = max(0, fresh - LAP)
         held, at = held[keep:], at + keep
     if not seen:
@@ -514,7 +524,9 @@ def marks_job(job):
     # 画面の端から数画素だけ出ているコマは、見つけられない。景色として借りると、筋になって残る
     seen, gone = (_lasting(v) for v in (seen, gone))
     np.savez(job["out"], gone=np.array(gone), seen=np.array(seen), width=width)
-    return {"frames": len(seen), "found": [i for i, m in enumerate(gone) if m.any()]}
+    ys, xs = np.where(np.unpackbits(np.bitwise_or.reduce(seen), axis=-1)[:, :width])
+    reach = [xs.min() / width, ys.min() / height, (xs.max() + 1) / width, (ys.max() + 1) / height] if len(xs) else None
+    return {"frames": len(seen), "found": [i for i, m in enumerate(gone) if m.any()], "reach": reach and [float(v) for v in reach]}
 
 
 def _lasting(found):
@@ -571,9 +583,10 @@ def paint_job(job):
     def shown(name, i):
         mask = np.unpackbits(data[name][i], axis=-1)[:, :small[1]]
         move = np.float32([[crop["width"] / size[0] * fx, 0, crop["x"] * fx], [0, crop["height"] / size[1] * fy, crop["y"] * fy]])
-        return cv2.warpAffine(mask * 255, move, size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP) > 127
+        return cv2.warpAffine(mask * 255, move, size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE) > 127
 
     wanted, rows, weights, position = job["indexes"], [], {}, 0
+    bounds = _bounds(job["areas"], width, height, crop)
     empty = np.zeros(cw * ch * 3 // 2, np.uint16).tobytes()
     writer = subprocess.Popen(job["write"], stdin=subprocess.PIPE)
     for part in job["parts"]:
@@ -583,7 +596,7 @@ def paint_job(job):
         planes = ((np.frombuffer(raw, np.uint16, cw * ch).reshape(ch, cw), np.frombuffer(raw, np.uint16, cw * ch // 2, cw * ch * 2).reshape(ch // 2, cw // 2, 2))
                   for raw in stream(part["read"], cw * ch * 3))
         log = []
-        for i, made, changed, real in fill(planes, count, Filler(*size, job["similar"]), marks, seen, people):
+        for i, made, changed, real in fill(planes, count, Filler(*size, job["similar"]), bounds, marks, seen, people):
             at = first + i - job["lead"]
             log.append((at, int(marks(i).sum()), real))
             while position < len(wanted) and wanted[position] < at:

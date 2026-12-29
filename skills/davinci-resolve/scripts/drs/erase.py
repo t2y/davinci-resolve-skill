@@ -67,6 +67,13 @@ def outline(project: Project, scene: dict) -> dict:
     return {"file": str(path), "lead": scene["first"] - _span(scene)[0]}
 
 
+def _reach(low: float, high: float, size: int) -> tuple:
+    """色の面は半分の大きさなので、偶数にそろえる。画面の端まで含めないと、端に物が線になって残る。"""
+    start, end = int(max(0, low - MARGIN) * size) // 2 * 2, min(size, math.ceil((high + MARGIN) * size / 2) * 2)
+    start = max(0, min(start, end - 64))
+    return start, end - start
+
+
 def _parts(found: list, low: int, high: int) -> list:
     out = []
     for i in found:
@@ -94,12 +101,13 @@ def erased(project: Project, scene: dict, output: dict, video) -> dict | None:
         return {"any": False, "rows": []}
     source, p = scene["file"], scene["params"]["erase"]
     width, height = fitted(source, output["width"], output["height"])
-    left, top = (min(o["area"][k] for o in p["objects"]) for k in (0, 1))
-    right, bottom = (max(o["area"][k] + o["area"][k + 2] for o in p["objects"]) for k in (0, 1))
-    # 余白の外の動きは使わない。色の面は半分の大きさなので、偶数にそろえる
-    x, y = int(max(0, left - MARGIN) * width) // 8 * 8, int(max(0, top - MARGIN) * height) // 8 * 8
-    box = {"x": x, "y": y, "width": max(64, (min(width, math.ceil((right + MARGIN) * width)) - x) // 8 * 8),
-           "height": max(64, (min(height, math.ceil((bottom + MARGIN) * height)) - y) // 8 * 8)}
+    # 物が範囲の外へ続いていても、その周りの景色の動きを測れるようにする
+    corners = [[o["area"][0], o["area"][1], o["area"][0] + o["area"][2], o["area"][1] + o["area"][3]] for o in p["objects"]]
+    corners.append(read_json(path.with_suffix(".json"))["reach"])
+    left, top = (min(c[k] for c in corners) for k in (0, 1))
+    right, bottom = (max(c[k] for c in corners) for k in (2, 3))
+    (x, wide), (y, tall) = _reach(left, right, width), _reach(top, bottom, height)
+    box = {"x": x, "y": y, "width": wide, "height": tall}
     first, end = _span(scene)
     low, high, step = first - scene["first"], end - scene["first"], step_of(scene)
     level, _ = color_filters(source)
@@ -110,7 +118,8 @@ def erased(project: Project, scene: dict, output: dict, video) -> dict | None:
         parts.append({"first": a - low, "count": b - a, "read": [*read, "-f", "rawvideo", "-"], "areas": _people(project, scene, scene["first"] + a, scene["first"] + b, video)})
     indexes = sorted(set(frame_indexes(scene["out"], scene["speed"], source["fps"], scene["fps"])))
     fps = float(rate)
-    job = {"width": width, "height": height, "crop": box, "lead": -low, "indexes": indexes, "similar": p["fill"] == "similar", "least": p["least"],
+    job = {"width": width, "height": height, "crop": box, "areas": [o["area"] for o in p["objects"]], "lead": -low,
+           "indexes": indexes, "similar": p["fill"] == "similar", "least": p["least"],
            "window": max(1, round(WINDOW * fps)), "fade": max(1, round(FADE * fps))}
     key = [path.name, scene["first"], [step.numerator, step.denominator], job, [[q["first"], q["count"], q["areas"] and Path(q["areas"]).name] for q in parts]]
     size = f"{box['width']}x{box['height']}"
@@ -162,6 +171,15 @@ def points(scenes: list, wholes: list, found: list) -> list:
             a, b = times(s, w, row)["seconds"]
             out += [(t, " x" if not row["left"] else " !") for t in sorted({a, (a + b) / 2, b})]
     return out
+
+
+def example(shown: list, places: list, length: int) -> tuple | None:
+    """選ばれた見本に取り除く所が無いと、利用者がそれを見ないまま同意することになる。"""
+    runs = [(b - a, row["scene"], a) for row in shown for a, b in row["shown"]]
+    if not runs or any(sid == row["scene"] and a < t + length and t <= b for sid, t in places for row in shown for a, b in row["shown"]):
+        return None
+    _, sid, at = max(runs)
+    return sid, at
 
 
 def seen(project: Project, scenes: list) -> list:

@@ -35,6 +35,15 @@ def scenery(count, still=False):
     return [wide[:, (x := 0 if still else i * 3):x + W].clip(0, 255).astype(np.uint8) for i in range(count)]
 
 
+def block(frames, shown, x, y, w, h):
+    """端がまっすぐな物。どの画素まで消えたかを、はっきり測れる。"""
+    out = [f.copy() for f in frames]
+    for i, f in enumerate(out):
+        if shown(i):
+            f[y:y + h, x:x + w] = (14, 12, 12)
+    return out
+
+
 def cover(frames, shown, at=lambda i: 1.0, colour=(14, 12, 12)):
     yy, xx = np.mgrid[:H, :W]
     out = []
@@ -59,8 +68,8 @@ class EraseTest(TempCase):
             self.addCleanup(patch.stop)
 
     def save(self, name, frames):
-        path = self.tmp / name
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-c:v", "libx264",
+        path, (height, width) = self.tmp / name, frames[0].shape[:2]
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-r", str(FPS), "-i", "-", "-c:v", "libx264",
                         "-preset", "ultrafast", "-crf", "6", "-pix_fmt", "yuv420p", str(path)], input=b"".join(f.tobytes() for f in frames), check=True)
         return path
 
@@ -86,12 +95,12 @@ class EraseTest(TempCase):
         return np.frombuffer(raw, np.uint8).reshape(-1, info["height"], info["width"], 3).astype(np.int16)
 
     def render(self, project, scene):
-        size = {"width": W, "height": H}
+        size = {k: scene["file"][k] for k in ("width", "height")}
         found = erase.erased(project, scene, size, scene["file"]["path"])
         return found, self.picture(video.render_scene(project, scene, size, video.Effects(gone=found)))
 
     def bare(self, project, scene):
-        return self.picture(video.render_scene(project, scene, {"width": W, "height": H}))
+        return self.picture(video.render_scene(project, scene, {k: scene["file"][k] for k in ("width", "height")}))
 
     def test_隠れた所が_隠す前の映像に近くなり_ほかは変わらない(self):
         clean = scenery(75)
@@ -113,6 +122,30 @@ class EraseTest(TempCase):
         self.assertEqual(row["result"], "取り除いた")
         self.assertAlmostEqual(row["source_times"][0], 20 / FPS, delta=0.15)
         self.assertAlmostEqual(row["source_times"][1], 60 / FPS, delta=0.15)
+
+    def test_範囲をまたぐ物でも_範囲のすぐ外から変わらない(self):
+        path = self.save("across.mkv", block(scenery(70), lambda i: 15 <= i < 55, 0, 0, 220, 120))
+        for wide, tall in ((0.2, 0.2), (0.25, 0.25)):
+            with self.subTest(wide=wide):
+                project, scene = self.scene(path, objects=[{**HAT, "area": [0, 0, wide, tall]}], least=0)
+                _, done = self.render(project, scene)
+                change = np.abs(done - self.bare(project, scene)).max((0, 3))
+                right, below = round(W * wide), round(H * tall)
+                self.assertGreater(change[5:below - 5, 5:right - 5].mean(), 60)
+                self.assertLess(change[:, right:].max(), 24)
+                self.assertLess(change[below:].max(), 24)
+
+    def test_半端な大きさの映像でも_画面の端に線が残らない(self):
+        """幅も高さも 8 の倍数でない。"""
+        frames = [np.vstack([f, f[-4:]])[:, :W - 6] for f in scenery(60)]
+        path = self.save("odd.mkv", block(frames, lambda i: 15 <= i < 45, W - 6 - 160, H + 4 - 90, 160, 90))
+        project, scene = self.scene(path, objects=[{"area": [0.6, 0.6, 0.4, 0.4], "samples": [{"at": 1, "point": [0.95, 0.95]}]}])
+        found, done = self.render(project, scene)
+        self.assertEqual({r["left"] for r in found["rows"]}, {False})
+        self.assertEqual(done.shape[1:3], (364, 634))
+        self.assertLess(self.bare(project, scene)[18:42, -80:, -150:].mean((0, 2, 3)).max(), 40)
+        self.assertGreater(done[18:42, -80:, -150:].mean((0, 2, 3)).min(), 70)
+        self.assertGreater(done[18:42, -80:, -150:].mean((0, 1, 3)).min(), 70)
 
     def test_範囲の中に入った_手本と違う物は残す(self):
         frames = cover(scenery(60), lambda i: 10 <= i)
@@ -208,6 +241,12 @@ class EraseTest(TempCase):
 
 
 class ObjectTest(unittest.TestCase):
+    def test_見本に取り除く所が無ければ_最も長く写る所を足す(self):
+        shown = [{"scene": 2, "shown": [[30, 31], [50, 58]]}, {"scene": 5, "shown": [[7, 9]]}]
+        self.assertEqual(erase.example(shown, [(1, 0), (2, 10)], 15), (2, 50))
+        self.assertIsNone(erase.example(shown, [(1, 0), (2, 20)], 15))
+        self.assertIsNone(erase.example([{"scene": 2, "shown": []}], [(1, 0)], 15))
+
     def test_読み取れない指定は断る(self):
         check = REGISTRY["erase"].params["objects"].check
         self.assertEqual(check("x", [{**HAT, "from": "0:10", "to": "0:20"}])[0]["to"], 20)

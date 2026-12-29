@@ -481,6 +481,11 @@ class WorkflowTest(TempCase):
                                                capture_output=True, check=True).stdout, np.uint8).reshape(-1, 3).astype(int)
             self.assertGreater(((red[:, 0] > 200) & (red[:, 1:].max(1) < 70)).sum(), 300)
             self.approve("preview")
+            # 場所を指定しなくても、取り除く場面を見比べられるようにする
+            with mock.patch.object(samples, "pick_samples", lambda *a, **k: [(2, 4)]):
+                chosen = samples.sample(self.project, length=5)["samples"]
+            self.assertEqual([m["scene"] for m in chosen], [2, 2, 1, 1])
+            self.assertEqual([r["result"] for r in chosen[3]["erased"]], ["取り除いた"])
             made = samples.sample(self.project, [(1, 1)], length=5)["samples"]
             self.assertEqual([m["case"] for m in made], ["before", "after"])
             before, after = (light(m["file"], 1) for m in made)

@@ -427,7 +427,7 @@ def parser():
     q.add_argument("--variant", action="append", metavar="機能.名前=値,…", help="設定を変えた案を足す")
     q.add_argument("--speed", action="append", type=float, metavar="倍", help="早送りの場面で比べる速さ")
     q.add_argument("--length", type=int, default=15, choices=range(5, 31), metavar="5-30")
-    q = add("look", cmd_look, "ぼかす場所を決めるために、目盛りを付けたコマを見る")
+    q = add("look", cmd_look, "ぼかす場所や取り除く物の場所を決めるために、目盛りを付けたコマを見る")
     q.add_argument("file", nargs="?", help="段階を踏む編集では使わず、1 本の動画を見るときに指定する")
     q.add_argument("-w", "--work", help="作業フォルダー")
     q.add_argument("--at", metavar="場面@時刻", help="素材の中の時刻")

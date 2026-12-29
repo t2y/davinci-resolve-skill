@@ -294,7 +294,7 @@ def render(job):
                     bits = cover.stdout.read(box[2] * box[3] * 3)
                     if len(bits) < box[2] * box[3] * 3:
                         raise RuntimeError("取り除いた所の映像が、途中で終わっています")
-                    patch = (bits, box, weights.get(str(index), 1)) if np.frombuffer(bits, np.uint64).any() else None
+                    patch = (bits, box, weights.get(str(index), 1)) if np.frombuffer(bits, np.uint16).any() else None
             if len(raw) < size:
                 break
             move = None if fix is None else fix[min(index + offset, len(fix) - 1)]

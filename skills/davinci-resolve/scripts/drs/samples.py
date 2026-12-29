@@ -57,6 +57,9 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
     mapped = [s for s in scenes.values() if s["map"]]
     if not at and mapped and not {s["id"] for s in mapped} & {sid for sid, _ in places}:
         places.append((mapped[0]["id"], mapped[0]["start"]))  # 地図の大きさと位置も、見本で確かめてもらう
+    if not at and (extra := erase.example(erase.seen(project, list(scenes.values())), places, length)):
+        sid, t = extra
+        places.append((sid, max(scenes[sid]["start"], t - 1)))  # 現れる所から見比べてもらう
     if not places:
         raise SkillError("見本に向く場面を選べません。`--at 場面の番号@素材の中の時刻` で指定してください (例: --at 3@0:12:30)")
     for speed in speeds or []:
