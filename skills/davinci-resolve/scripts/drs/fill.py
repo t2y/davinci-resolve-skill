@@ -14,7 +14,6 @@ NEAR = 16  # 手本との色の差。Lab で測り、日なたと日陰で変わ
 FAR = 34
 FLAT = 5.0
 REST = 0.15  # 物と画面の端の間を、物の続きとみなす幅。画面の幅に対する割合
-BEHIND = 0.5  # 物の奥に見える部分の広さの上限。物の広さに対する割合
 GAP = 4  # コマ
 EDGE = 2  # コマ
 CREEP = 0.25
@@ -26,6 +25,14 @@ def _look(frame):
     lab[..., 0] *= 0.5
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
     return lab, cv2.GaussianBlur(np.abs(gray - cv2.GaussianBlur(gray, (0, 0), 2)), (0, 0), 2)
+
+
+def _inside(frame, near):
+    """細い物では、縁の外の模様まで面の粗さに入るので、色の近い所だけで測る。"""
+    gray, near = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32), near.astype(np.float32)
+    weight = np.maximum(cv2.GaussianBlur(near, (0, 0), 2), 1e-3)
+    rest = np.abs(gray - cv2.GaussianBlur(gray * near, (0, 0), 2) / weight) * near
+    return cv2.GaussianBlur(rest, (0, 0), 2) / weight
 
 
 def _far(lab, colours):
@@ -67,10 +74,8 @@ def learn(frame, point):
             "flat": float(np.clip(2.5 * np.percentile(rough[_shrunk(same[0], 5)], 90), 0.8, FLAT)) if _shrunk(same[0], 5).any() else FLAT}
 
 
-def _closed(mask, edges):
-    """帽子の奥に見える顔のように、物と画面の端に挟まれた所は、色が違っても一緒に写り込んだ物である。
-    ひもが画面を横切るときの隣の景色も挟まれて見えるので、物より小さく、物の接する端にだけ触れる所に限る。
-    """
+def behind(mask, edges):
+    """帽子の奥に見える顔のように、物と画面の端に挟まれた所は、色が違っても一緒に写り込んだ物のことがある。"""
     filled = mask.copy()
     for edge, turned in (("left", filled), ("right", filled[:, ::-1]), ("top", filled.T), ("bottom", filled[::-1].T)):
         if edge in edges:
@@ -80,10 +85,20 @@ def _closed(mask, edges):
     free = _parts(~filled)
     if len(free) > 1:
         filled = ~max(free, key=lambda p: p[1][cv2.CC_STAT_AREA])[0]
-    out, limit = mask.copy(), BEHIND * mask.sum()
-    for part, stats in _parts(filled & ~mask):
-        if stats[cv2.CC_STAT_AREA] <= limit and _edges(part) <= edges:
+    out = np.zeros_like(mask)
+    for part, _ in _parts(filled & ~mask):
+        if _edges(part) <= edges:
             out |= part
+    return out
+
+
+def belongs(sizes, coarse):
+    """ひもで区切られた隣の景色も、挟まれて見える。顔は木や岩よりなめらかなので、面の粗さで分ける。
+    コマごとに決めると、顔が残るコマと消えるコマが混ざるので、続けて写っている間は同じ答えにする。
+    """
+    out, shown = np.zeros(len(sizes), bool), np.flatnonzero(sizes)
+    for run in np.split(shown, np.flatnonzero(np.diff(shown) > GAP) + 1) if len(shown) else []:
+        out[run] = (coarse[run] * sizes[run]).sum() <= FLAT * sizes[run].sum()
     return out
 
 
@@ -94,7 +109,10 @@ def spot(frame, zone, model, extra=()):
     colours, seeds = [*model["colours"], *extra], None
     for _ in range(FOLLOW):
         away = _far(lab, colours)
-        core = cv2.morphologyEx(((away < NEAR) & (rough < flat)).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+        near = away < NEAR
+        # 茂みの暗い所だけを拾わないように、すき間の多い所は除く
+        plain = (rough < flat) | (_shrunk(near, 1) & (_inside(frame, near) < flat) & (cv2.blur(near.astype(np.float32), (9, 9)) > 0.45))
+        core = cv2.morphologyEx((near & plain).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
         kept = [(p, (p & zone).sum()) for p, s in _parts(core) if s[cv2.CC_STAT_AREA] >= 24 and (p & zone).any() and (not edges or edges & _edges(p))]
         kept = [(p, area) for p, area in kept if area >= 24]
         before, seeds = seeds, np.zeros_like(core)
@@ -124,8 +142,9 @@ def spot(frame, zone, model, extra=()):
     for part, _ in _parts(found):
         if (part & seeds).any():
             out |= part
-    smooth = cv2.morphologyEx(out.astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) > 0
-    return _closed(smooth, edges)
+    # 縁の色は景色と混ざるので、切り抜きだけでは内側に寄る
+    out |= _grown(out, 3) & (away < FAR)
+    return cv2.morphologyEx(out.astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) > 0
 
 
 def find(frames, zone, model, threads=1):
@@ -162,7 +181,7 @@ def bridge(found):
 
 WORK_WIDTH = 1280  # 動きを測る大きさ。画素は、元の大きさのコマから読む
 PAST, AHEAD, BLOCK = 90, 45, 60  # コマ
-HALO = 7  # 物の縁のにじみは、範囲の外まで続く
+HALO = 10  # 物の縁のにじみは、範囲の外まで続く
 RING = 90
 JUMP = 0.35  # これより似ていない隣どうしは、撮影の切れ目とみなす
 LIFT = 35
@@ -512,7 +531,8 @@ def marks_job(job):
     width, height, count = job["width"], job["height"], job["count"]
     objects = [(_zone(o["area"], width, height), _teach(o["samples"], width, height), o["from"], o["to"]) for o in job["objects"]]
     source = stream(job["read"], width * height * 3)
-    held, gone, seen, at, over = [], [], [], 0, False
+    held, at, over = [], 0, False
+    fronts, backs, sizes, coarse = ([[] for _ in objects] for _ in range(4))
     while not over:
         while len(held) < CHUNK + LAP:
             raw = next(source, None) if at + len(held) < count else None
@@ -520,17 +540,26 @@ def marks_job(job):
                 over = True
                 break
             held.append(np.frombuffer(raw, np.uint8).reshape(height, width, 3))
-        lead = len(seen) - at
+        lead = len(fronts[0]) - at
         fresh = len(held) if over else len(held) - LAP
-        found = [find(held, zone, model, job["threads"]) for zone, model, _, _ in objects] if held else []
-        for i in range(lead, fresh):
-            here = [m[i] for m in found]
-            seen.append(np.packbits(np.logical_or.reduce(here), axis=-1))
-            gone.append(np.packbits(np.logical_or.reduce([m & zone & (a <= at + i <= b) for m, (zone, _, a, b) in zip(here, objects)]), axis=-1))
+        for n, (zone, model, _, _) in enumerate(objects):
+            for i, mask in enumerate(find(held, zone, model, job["threads"])[:fresh] if held else []):
+                if i < lead:
+                    continue
+                back = behind(mask, model["edges"])
+                fronts[n].append(np.packbits(mask, axis=-1))
+                backs[n].append(np.packbits(back, axis=-1))
+                sizes[n].append(int(back.sum()))
+                coarse[n].append(float(_look(held[i])[1][back].mean()) if back.any() else 0.0)
         keep = max(0, fresh - LAP)
         held, at = held[keep:], at + keep
-    if not seen:
+    if not fronts[0]:
         raise RuntimeError("映像を読めませんでした")
+    whole = [[f | b if mine else f for f, b, mine in zip(front, back, belongs(np.array(size), np.array(rough)))]
+             for front, back, size, rough in zip(fronts, backs, sizes, coarse)]
+    zones = [np.packbits(zone, axis=-1) for zone, _, _, _ in objects]
+    seen = [np.bitwise_or.reduce(masks) for masks in zip(*whole)]
+    gone = [np.bitwise_or.reduce([m & zone * np.uint8(a <= i <= b) for m, zone, (_, _, a, b) in zip(masks, zones, objects)]) for i, masks in enumerate(zip(*whole))]
     # 画面の端から数画素だけ出ているコマは、見つけられない。景色として借りると、筋になって残る
     seen, gone = (_lasting(v) for v in (seen, gone))
     np.savez(job["out"], gone=np.array(gone), seen=np.array(seen), width=width)

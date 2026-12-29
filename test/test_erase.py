@@ -250,14 +250,55 @@ class EraseTest(TempCase):
         self.assertEqual(cli.main(["erase", str(path), "-o", str(self.tmp / "no.mp4"), "--set", "objects=" + json.dumps(missing)]), 1)
         self.assertFalse((self.tmp / "no.mp4").exists())
 
-    def test_物の奥に見える小さな部分だけを_物の続きとみなす(self):
-        code = ("import sys, json, numpy as np; sys.path.insert(0, sys.argv[1]); from fill import _closed\n"
-                "hat = np.zeros((270, 480), bool); hat[:100, :200] = True; hat[:70, :30] = False\n"
-                "strap = np.zeros((270, 480), bool); strap[:, 110:140] = True\n"
-                "near = np.zeros((270, 480), bool); near[:, 10:40] = True\n"
-                "print(json.dumps([int(_closed(m, set(e)).sum()) for m, e in ((hat, ('top', 'left')), (strap, ('top', 'bottom')), (near, ('top', 'bottom')))]))")
-        got = json.loads(subprocess.run([str(TOOL_PYTHON), "-c", code, str(SCRIPTS / "drs")], capture_output=True, check=True, env=dict(os.environ)).stdout)
-        self.assertEqual(got, [20000, 270 * 30, 270 * 30])
+    def test_奥に見える顔は_大きさが揺れても続けて消す(self):
+        """手本は、へりの上の 1 点だけである。"""
+        yy, xx = np.mgrid[:H, :W]
+        clean = scenery(60)
+        truth = np.array(clean).astype(np.int16)
+        for face in (0.36, 0.5):
+            frames = [f.copy() for f in clean]
+            for i in range(10, 50):
+                brim, skin = 1 + 0.12 * np.sin(i / 3), face * (1 + 0.1 * np.sin(i / 2))
+                far = (xx / (240 * brim)) ** 2 + (yy / (150 * brim)) ** 2
+                frames[i][far < 1] = (14, 12, 12)
+                frames[i][far < skin] = (110, 140, 200)
+            with self.subTest(face=face):
+                project, scene = self.scene(self.save(f"face{face}.mkv", frames), objects=[{"area": [0, 0, 0.6, 0.7], "samples": [{"at": 1, "point": [0.3, 0.05]}]}])
+                found, done = self.render(project, scene)
+                self.assertEqual({r["left"] for r in found["rows"]}, {False})
+                self.assertLess(np.abs(done[12:48] - truth[12:48])[:, :110, :150].mean((1, 2, 3)).max(), 15)
+
+    def test_隅を斜めに横切る物では_隅の景色を消さない(self):
+        yy, xx = np.mgrid[:H, :W]
+        frames = scenery(60)
+        for f in frames[10:50]:
+            f[(xx + yy >= 150) & (xx + yy < 200)] = (14, 12, 12)
+        project, scene = self.scene(self.save("slant.mkv", frames), objects=[{"area": [0, 0, 0.5, 0.6], "samples": [{"at": 1, "point": [0.13, 0.24]}]}], least=0)
+        _, done = self.render(project, scene)
+        change = np.abs(done - self.bare(project, scene))
+        self.assertLess(change[:, :50, :60].mean(), 2)
+        self.assertGreater(change[20:40, 80:90, 80:90].mean(), 60)
+
+    def test_細いひもも_見つけて取り除く(self):
+        """縁の外の模様まで面の粗さに数えると、細い物は見つからない。"""
+        clean = scenery(60)
+        truth = np.array(clean).astype(np.int16)
+        project, scene = self.scene(self.save("thin.mkv", block(clean, lambda i: 10 <= i < 50, 100, 0, 12, H)), least=0,
+                                    objects=[{"area": [0, 0, 0.5, 1], "samples": [{"at": 1, "point": [106 / W, 0.1]}]}])
+        _, done = self.render(project, scene)
+        self.assertLess(np.abs(done[12:48] - truth[12:48])[:, :, 100:112].mean((1, 2, 3)).max(), 15)
+
+    def test_物の位置によらず_縁が残らない(self):
+        """物の縁が、縮めた画像の画素の境目からずれる位置を選んである。"""
+        clean = scenery(60)
+        truth = np.array(clean).astype(np.int16)
+        for x in (24, 40):
+            with self.subTest(x=x):
+                project, scene = self.scene(self.save(f"at{x}.mkv", block(clean, lambda i: 10 <= i < 50, x, 0, 40, H)), least=0,
+                                            objects=[{"area": [0, 0, 0.5, 1], "samples": [{"at": 1, "point": [(x + 20) / W, 0.1]}]}])
+                _, done = self.render(project, scene)
+                off = (done[15:45] - truth[15:45])[:, :, x:x + 40].mean((0, 1, 3))
+                self.assertLess(np.abs(off).max(), 9)
 
     def test_残す範囲は_物が小さい所で切り替える(self):
         code = ("import sys, json; sys.path.insert(0, sys.argv[1]); from fill import leave\n"
