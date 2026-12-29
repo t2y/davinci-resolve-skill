@@ -84,14 +84,24 @@ Google Cloud で保存したクライアントの JSON も開かない。
    終わったら、表示されたチャンネルが正しいことを確かめ、保存した JSON を消す。
 
 Personal は、クライアントを作った Google アカウントだけが使える区分で、Google の審査も、7 日での失効も無い。
-同じアカウントから追加で作ったチャンネル（ブランドアカウント）を認証できるかは、Google の文書で確かめられていない。
-チャンネルを選べないか、`client_user_mismatch` のエラーが出たら、次のようにする。
 
-1. 別のプロジェクトを作り、対象を「External」にする。
-2. 「Publish app」で、公開の状態を「In production」にする。「Testing」のままでは、認証が 7 日で失効する。
-3. 「Desktop app」のクライアントを作り、上の 3 と 5 を行う。確認されていないアプリだという警告が出るが、自分だけで使うなら審査は要らない。
+### ブランドアカウントのチャンネルを使うとき
 
-チャンネルが複数あるなら、`auth login --profile <名前>` のように名前を付けて分ける。
+Google アカウントから追加で作ったチャンネルは、ブランドアカウントに属していることが多い。
+Personal のクライアントでブランドアカウントのチャンネルを選ぶと、`client_user_mismatch` で断られた。
+次の手順で「External」のクライアントを作る。
+
+1. チャンネルを管理している個人の Google アカウントで、別のプロジェクトを作り、[対象](https://console.cloud.google.com/auth/audience)を「External」にする。
+2. [ブランディング](https://console.cloud.google.com/auth/branding)に、アプリ名、サポート用のメールアドレス、ホームページの URL、プライバシーポリシーの URL を入れる。4 つがそろわないと、次の「Publish app」を押せない。この skill がデータをどう扱うかは、[プライバシーポリシー](https://github.com/t2y/davinci-resolve-skill/blob/main/docs/privacy-policy.md)にある。
+3. 対象の画面で「Publish app」を押し、公開の状態を「In production」にする。「Testing」のままでは、認証が 7 日で失効する。テストユーザーを加えても、ブランドアカウントを認証できなかった例もある。
+4. 「Desktop app」のクライアントを作り、上の 3 と 5 を行う。確認されていないアプリだという警告が出るが、自分だけで使うなら審査は要らない。
+
+認証のあとに表示されるチャンネルの ID が、YouTube の[詳細設定](https://www.youtube.com/account_advanced)に出る ID と同じことを確かめる。個人のアカウントのほうのチャンネルを選んでいることがある。
+違っていたら、`auth logout` のあとで `auth login --client <JSON>` をやり直す。`auth logout` はクライアントの情報も消すので、保存した JSON は、チャンネルを確かめるまで消さない。
+
+### チャンネルが複数あるとき
+
+`auth login --profile <名前>` のように名前を付けて分ける。
 ほかのコマンドにも、同じ `--profile` を付ける。
 
 ## 送信の途中で止まったとき
