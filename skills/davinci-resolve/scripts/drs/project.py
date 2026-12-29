@@ -18,7 +18,7 @@ STAGES = {
 
 _guard, _locks = threading.Lock(), {}
 # 中身や処理を変えたら数を増やす。増やさないと、前の版の中間ファイルが使われる
-PIPELINE = 13
+PIPELINE = 14
 RECORDS = {"preview": "preview.json", "sample": "samples.json", "draft": "draft.json"}
 
 

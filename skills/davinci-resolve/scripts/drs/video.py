@@ -9,7 +9,7 @@ from pathlib import Path
 from .analyze import gpu, gpu_reads, worker
 from .media import fingerprint, frame_step, last_frame, probe
 from .project import Project
-from .util import read_json, run, write_json
+from .util import digest, read_json, run, write_json
 
 INTERMEDIATE_MBPS = 100
 MARGIN = 3  # これより遠くは、結果にほとんど影響しない
@@ -184,7 +184,7 @@ def render_scene(project: Project, scene: dict, output: dict, effects: Effects =
     if card:
         key.append([Path(card["file"]).name, over, extra[1]])
     if patch := effects.patch:
-        key.append(["erased", Path(patch["file"]).name])
+        key.append(["erased", [[Path(q["file"]).name, q["indexes"][0]] for q in patch["parts"]], digest(patch["weights"])])
     indexes = frame_indexes(count, scene["speed"], source["fps"], scene["fps"])
     step = step_of(scene)
     read = frame_reader(source["path"], scene["first"], source["fps"], len(set(indexes)), step, width, height, level, onboard)
@@ -197,7 +197,8 @@ def render_scene(project: Project, scene: dict, output: dict, effects: Effects =
                      "-i", "-", *extra, *draw, *encoder(mbps, share, **size), "-map_metadata", "-1", str(out)]
             job = {"fix": warp["file"] if warp else None, "offset": offset, "areas": blur["file"] if blur else None, "cells": blur["cells"] if blur else 6,
                    "indexes": indexes, "width": width, "height": height, "read": [*read, "-f", "rawvideo", "-"], "write": write, "threads": threads(),
-                   "patch": {"read": patch_reader(patch["file"]), "box": patch["box"], "weights": patch["weights"]} if patch else None}
+                   "patch": {"parts": [{"read": patch_reader(q["file"]), "indexes": q["indexes"]} for q in patch["parts"]],
+                             "box": patch["box"], "weights": patch["weights"]} if patch else None}
             worker("motion.py", "render", job, timeout=limit)
             return
         graph = read[read.index("-vf") + 1]
