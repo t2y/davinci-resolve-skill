@@ -19,7 +19,6 @@ PAIRS = 12
 
 
 def pictures(project: Project, made: list, output: dict) -> list:
-    """Resolve に渡す映像と、その中の始まりと終わりのコマ。"""
     out = []
     for i, shot in enumerate(made, 1):
         s = shot.scene
@@ -51,7 +50,7 @@ def require(project: Project, plan: dict, scenes: list) -> dict | None:
 
 
 def _finder(made: list, places: list):
-    """完成品の時刻のコマを、まだつないでいない場面の映像から探す。"""
+    """確認のためだけに全体をつなぐと、書き出しをもう一度するのと変わらない。"""
     fps = Fraction(made[0].scene["fps"])
 
     def find(seconds: float) -> tuple:
@@ -59,7 +58,6 @@ def _finder(made: list, places: list):
         shot, (video, first, _) = next((m, p) for m, p in reversed(list(zip(made, places))) if m.scene["at"] <= frame)
         s = shot.scene
         n = min(s["out"] - 1, frame - s["at"])
-        # 手を加えない場面は、元の動画をそのまま使う
         plain = video == s["file"]["path"]
         rate = Fraction(s["file"]["fps"]) if plain else fps
         return video, float((first + (int(n * step_of(s) + Fraction(1, 2)) if plain else n)) / rate)

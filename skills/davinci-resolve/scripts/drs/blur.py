@@ -166,7 +166,6 @@ def clock(seconds: float) -> str:
 
 
 def review(project: Project, draft, folder: Path, scenes: list, wide: list, found: list, more: list = (), chosen: set | None = None) -> dict:
-    """draft には、できた動画か、完成品の秒を渡すとファイルとその中の秒を返す関数を渡す。"""
     find = draft if callable(draft) else lambda t: (draft, t)
     private_dir(folder)
     for old in folder.glob("sheet-*.jpg"):
