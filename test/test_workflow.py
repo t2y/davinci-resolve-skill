@@ -38,7 +38,8 @@ class WorkflowTest(TempCase):
         for target, name, value in ((environment, "venv_python", lambda: Path(sys.executable)), (analyze, "gpu", lambda: False),
                                     (preview, "gpu", lambda: False), (estimate, "gpu", lambda: False), (scenes, "measure_fix", lambda *a: None),
                                     (samples, "measure_fix", lambda *a: None), (video, "gpu", lambda: False),
-                                    (session, "session", nullcontext), (session, "call", self.fake_resolve)):
+                                    (session, "session", nullcontext), (session, "call", self.fake_resolve),
+                                    (session, "other_resolve", lambda: [])):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
