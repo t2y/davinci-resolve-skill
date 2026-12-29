@@ -41,6 +41,8 @@ Google Cloud で保存したクライアントの JSON も開かない。
   "description": "説明文",
   "tags": ["登山", "日帰り"],
   "category_id": "19",
+  "language": "ja",
+  "audio_language": "ja",
   "made_for_kids": false,
   "contains_synthetic_media": false
 }
@@ -52,6 +54,8 @@ Google Cloud で保存したクライアントの JSON も開かない。
 | `description` | 5,000 文字まで。日本語では、5,000 バイトを超えると断られることがある。地図を使った動画には、`build` の結果の `map.credit` の文が要るので、省けない |
 | `tags` | 合計で 500 文字まで |
 | `category_id` | 番号で書く。19 は旅行とイベント、17 はスポーツ、22 はブログ |
+| `language` | 題名と説明文の言語。`ja` や `en-US` のような符号で書く |
+| `audio_language` | 動画の中で話している言語。書き方は `language` と同じ |
 | `made_for_kids` | 子ども向けか。`true` の動画は扱わない |
 | `contains_synthetic_media` | 実在の人、場所、出来事を、本物のように見える形で作り変えたか |
 
@@ -76,12 +80,14 @@ YouTube Studio のデフォルト設定の代わりに、`~/.config/davinci-reso
   "description": "いつもの説明文",
   "tags": ["登山"],
   "category_id": "19",
+  "language": "ja",
+  "audio_language": "ja",
   "made_for_kids": false,
   "contains_synthetic_media": false
 }
 ```
 
-- 書けるのは、上の 5 項目だけである。どれも省ける。
+- 書けるのは、上の 7 項目だけである。どれも省ける。
 - 動画ごとのメタデータに同じ項目があれば、そちらを使う。`description` と `tags` は、足さずに置き換える。地図の出典を足すときは、いつもの説明文も含めて、全体を動画ごとのメタデータに書く。
 - 値は、利用者に聞いて書く。YouTube Studio の設定は読み取らないので、Studio で変えたら、このファイルも直す。
 - 秘密の値は入らないので、エージェントが読み書きしてよい。
