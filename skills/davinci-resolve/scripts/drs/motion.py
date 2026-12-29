@@ -260,6 +260,22 @@ def warp_frame(raw, fix, zoom, width, height, areas=(), cells=6, patch=None):
     return y.tobytes() + c.tobytes()
 
 
+def _covers(parts):
+    for part in parts:
+        size = part["box"][2] * part["box"][3] * 3
+        reader = subprocess.Popen(part["read"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        try:
+            for index in part["indexes"]:
+                bits = reader.stdout.read(size)
+                if len(bits) < size:
+                    raise RuntimeError("取り除いた所の映像が、途中で終わっています")
+                yield index, bits, part["box"]
+        finally:
+            reader.stdout.close()
+            reader.terminate()
+            reader.wait()
+
+
 def render(job):
     import cv2
 
@@ -276,10 +292,10 @@ def render(job):
     reader = subprocess.Popen(job["read"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     writer = subprocess.Popen(job["write"], stdin=subprocess.PIPE)
     waiting, done, last, raw, at = deque(), 0, None, b"", -1
-    cover, patch, box, weights = None, None, None, {}
+    covers, cover, patch, weights = iter(()), None, None, {}
     if job.get("patch"):
-        box, weights = job["patch"]["box"], job["patch"]["weights"]
-        cover = subprocess.Popen(job["patch"]["read"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        covers, weights = _covers(job["patch"]["parts"]), job["patch"]["weights"]
+        cover = next(covers, None)
 
     def flush():
         nonlocal last
@@ -290,11 +306,11 @@ def render(job):
         for index in indexes:
             if index != at:
                 raw, at = reader.stdout.read(size), index
-                if cover:
-                    bits = cover.stdout.read(box[2] * box[3] * 3)
-                    if len(bits) < box[2] * box[3] * 3:
-                        raise RuntimeError("取り除いた所の映像が、途中で終わっています")
-                    patch = (bits, box, weights.get(str(index), 1)) if np.frombuffer(bits, np.uint16).any() else None
+                patch = None
+                if cover and cover[0] == index:
+                    if np.frombuffer(cover[1], np.uint16).any():
+                        patch = (cover[1], cover[2], weights.get(str(index), 1))
+                    cover = next(covers, None)
             if len(raw) < size:
                 break
             move = None if fix is None else fix[min(index + offset, len(fix) - 1)]
@@ -304,10 +320,10 @@ def render(job):
                 flush()
         while waiting:
             flush()
-    for p in (reader, cover) if cover else (reader,):
-        p.stdout.close()
-        p.terminate()
-        p.wait()
+    covers = None
+    reader.stdout.close()
+    reader.terminate()
+    reader.wait()
     # 素材の終わりで、1、2 コマ足りないことがある
     missing = len(indexes) - done
     if last is None or missing > 2:

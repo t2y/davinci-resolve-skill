@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, blur, build, cli, dsp, editplan, environment, estimate, music, preview, samples, scenes, session, sound, track, video
+from drs import analyze, blur, build, check, cli, dsp, editplan, environment, estimate, music, preview, samples, scenes, session, sound, track, video
 from drs.media import probe, scene_frames
 from drs.ops import REGISTRY
 from drs.params import load_profile, resolve_params
@@ -38,7 +38,8 @@ class WorkflowTest(TempCase):
         for target, name, value in ((environment, "venv_python", lambda: Path(sys.executable)), (analyze, "gpu", lambda: False),
                                     (preview, "gpu", lambda: False), (estimate, "gpu", lambda: False), (scenes, "measure_fix", lambda *a: None),
                                     (samples, "measure_fix", lambda *a: None), (video, "gpu", lambda: False),
-                                    (session, "session", nullcontext), (session, "call", self.fake_resolve)):
+                                    (session, "session", nullcontext), (session, "call", self.fake_resolve),
+                                    (session, "other_resolve", lambda: [])):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -494,6 +495,14 @@ class WorkflowTest(TempCase):
             self.assertEqual([r["result"] for r in made[1]["erased"]], ["取り除いた"])
             self.assertNotIn("erased", made[0])
             self.approve("sample")
+            self.assertEqual(check.check(self.project)["review"]["erase_sheets"], 1)
+            sheet = subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.project.folder / "review" / "erase-001.jpg"), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                                   capture_output=True, check=True).stdout
+            pixels = np.frombuffer(sheet, np.uint8).reshape(-1, 480 * 4 + 6 * 3)
+            # 左上の 1 組は、上が取り除く前、下が後である
+            old, new = (float(pixels[y + 40:y + 65, 10:60].mean()) for y in (0, 270))
+            self.assertLess(old, 40)
+            self.assertGreater(new, 80)
             done = build.build(self.project)
         self.assertGreater(light(done["file"], 1), 80)
         self.assertEqual([(r["scene"], r["result"]) for r in done["erased"]], [(1, "取り除いた")])
@@ -552,11 +561,63 @@ class WorkflowTest(TempCase):
             samples.sample(self.project, [(2, 6)], length=5)
             self.approve("sample")
             between = scenes()
-            made = build.build(self.project, overwrite=True)
+            with self.assertRaisesRegex(SkillError, "resolve-skill check"):
+                build.build(self.project, overwrite=True)
+            draft = self.project.folder / "output" / "試し-draft.mp4"
+            old = draft.stat().st_mtime_ns
+            seen = check.check(self.project)
+            self.assertEqual((seen["changed"], draft.stat().st_mtime_ns), ([1, 2], old))
+            sheets = self.project.folder / "review"
+            self.assertTrue((sheets / "sheet-001.jpg").is_file())
+            again = check.check(self.project)
+            self.assertEqual((again["changed"], again["review"]), ([], None))
+            self.assertTrue((sheets / "sheet-001.jpg").is_file(), "変わっていないときに、前の一覧を消さない")
+            self.assertEqual(seen["review"]["blur_changes"], [], "比べる相手が無ければ、変化とみなさない")
+            ready = scenes()
+            with mock.patch.object(blur, "review", side_effect=AssertionError("確かめた一覧を、もう一度作らない")):
+                made = build.build(self.project, overwrite=True)
+            self.assertEqual((scenes(), made["review"]), (ready, seen["review"]))
         after = scenes()
         self.assertTrue(all(after[k] == v for k, v in before.items()))
         self.assertEqual(len(set(after) - set(between)), 1)
         self.assertEqual([(b["scene"], b["added"]) for b in made["blurred"]], [(1, 1)])
+
+    @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
+    def test_人が見つからない場面でも_まだ見ていない時間は一覧に出す(self):
+        """見落とした人は、ぼかしのかかっていない場面にこそ写っている。"""
+        self.still_motion()
+        nobody = lambda project, scene: project.cached("people", [scene["first"]], ".json", lambda out: write_json(out, {
+            "frames": [[i, []] for i in range(scene["end_frame"] - scene["first"])], "ignored": []}))
+
+        def plan(start, **params):
+            write_json(self.project.folder / "edit.json", {"title": "試し", "params": {"condense": {"target_seconds": 8, "dissolve_seconds": 0}, **params}, "scenes": [
+                {"id": 1, "source": "s01", "start": 0, "end": 4, "kind": "normal"}, {"id": 2, "source": "s01", "start": start, "end": start + 4, "kind": "normal"}]})
+            return check.check(self.project)["changed"]
+
+        head = {"blur": {"target": "head"}}
+        with mock.patch.object(blur, "_detect", nobody), mock.patch.object(environment, "venv_python", lambda: TOOL_PYTHON), \
+                mock.patch.object(Project, "require", lambda *a: None):
+            self.assertEqual(plan(4), [1, 2])
+            self.assertEqual(plan(4, **head), [1, 2], "一覧を作らなかった場面を、確かめたことにしない")
+            self.assertEqual(plan(4, **head), [])
+            self.assertEqual(plan(7.5, **head), [2])
+
+    def test_前の版より広がったぼかしと_狭くなったぼかしを知らせる(self):
+        [src] = self.project.sources()
+        scene = {"id": 4, "file": src, "first": 30, "end_frame": 90, "speed": 1, "fps": "30", "out": 60, "at": 300}
+        box, wide, small = [0.5, 0.25, 0.1, 0.1], [0.5, 0.25, 0.2, 0.2, 1], [0.5, 0.25, 0.02, 0.02]
+
+        def save(name, at):
+            path = self.tmp / f"{name}.json"
+            write_json(path, {"areas": [[i, at(i)] for i in range(60)]})
+            return {"file": str(path), "any": True, "people": []}
+
+        old, new = save("old", lambda i: [box]), save("new", lambda i: [wide] if 10 <= i < 20 else [small] if 40 <= i < 45 else [box])
+        self.assertEqual(blur.compare(self.project, [scene], [scene], [old]), [])
+        blur.remember(self.project, [scene], [old])
+        self.assertEqual(blur.compare(self.project, [scene], [scene], [old]), [])
+        rows = blur.compare(self.project, [scene], [scene], [new])
+        self.assertEqual([(r["scene"], r["change"], r["from"], r["to"]) for r in rows], [(4, "広がった", "0:00:10.3", "0:00:10.6"), (4, "狭くなった", "0:00:11.3", "0:00:11.4")])
 
     @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
     def test_単独で短くするときも_見落としの確認用の一覧を残す(self):

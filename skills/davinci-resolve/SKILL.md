@@ -69,9 +69,13 @@ metadata:
    処理の前（`before`）と後（`after`）で、音、揺れ、ぼかし、取り除いた所、地図を比べてもらう。迷う所は `--variant audio.gate_db=10` や `--variant blur.target=body` で別の案を作る。
    取り除く物を指示した場面は、少なくとも 1 か所が自動で入る。ほかの所も確かめるなら `--at` で指定する。
    早送りは `--at 3@0:12:30 --speed 4 --speed 8` のように、速さを変えて比べてもらう。同意を `sample` に記録する。
-7. **本番**：`resolve-skill build -w <作業フォルダー>`
-   かかる時間を先に伝える。できるのは `-draft.mp4` である。ぼかしか、物の取り除きを使ったら、利用者に見せる前に `review/` の画像をすべて見て、見落としを直す。Resolve で仕上げを続けたい利用者には `--drp` を付ける。
-8. **完成**：利用者が draft を最後まで確かめたら、同意を `draft` に記録し、`resolve-skill finish -w <作業フォルダー>`
+7. **書き出し前の確認**：`resolve-skill check -w <作業フォルダー>`
+   ぼかしか、物の取り除きを使うときに実行する。全場面の映像を先に作り、`review/` に一覧を残す。かかる時間を先に伝える。作った映像は本番で使い回すので、全体の時間はほとんど増えない。
+   結果の `erase_suspects`（崩れやすい所）、`large_doubtful`（広くぼかしたが、人か怪しい所）、`blur_changes`（前の版から変わったぼかし）を先に見る。怪しい順に並べるための目安で、すべては挙がらない。
+   続けて一覧の画像をすべて見て、見落としや崩れた所を [references/privacy.md](references/privacy.md) と [references/erase.md](references/erase.md) に従って直し、直す所が無くなるまで `check` を繰り返す。2 回目からは、変わった場面だけが一覧に出る。
+8. **本番**：`resolve-skill build -w <作業フォルダー>`
+   かかる時間を先に伝える。できるのは `-draft.mp4` である。Resolve で仕上げを続けたい利用者には `--drp` を付ける。
+9. **完成**：利用者が draft を最後まで確かめたら、同意を `draft` に記録し、`resolve-skill finish -w <作業フォルダー>`
    YouTube に上げるなら、[references/youtube.md](references/youtube.md) に従い、別に同意を得る。
 
 「場面 12 を短く」のような直しは、`edit.json` のその場面だけを変え、4 からやり直す。

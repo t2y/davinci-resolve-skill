@@ -1,5 +1,6 @@
 """指示された物の範囲を見つけ、前後のコマに写っている景色で埋める。"""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -343,9 +344,26 @@ class Filler:
             state = self.settle(state, i)
         return out
 
-    def solve(self, state, i, later):
+    def clash(self, state, i, later):
+        """物の一部や光の反射を景色と間違えて借りると、前のコマと後のコマから借りた色が食い違う。"""
         mask = self.mask[i]
+        other = [np.full(mask.shape, -1, np.int32), *(np.zeros(mask.shape, w.dtype) for w in later[1:])]
+        for full, w in zip(other, later):
+            full[mask] = w
+        # 遠いコマは手元に残っていない
+        held = lambda v: mask & (v[0] >= max(i - PAST, min(self.small))) & (v[0] <= max(self.small)) & self.usable(v[0], v[1], v[2])
+        both = held(state) & held(other)
+        if both.sum() < 400:
+            return 0.0
+        weight = np.maximum(cv2.GaussianBlur(both.astype(np.float32), (0, 0), 8), 0.05)[..., None]
+        # 葉や枝の細かいずれは目立たないので、ならした色で比べる
+        smooth = lambda v: cv2.GaussianBlur(self.fetch(v, self.small, where=both) * both[..., None], (0, 0), 8) / weight
+        return float(np.abs(smooth(state) - smooth(other)).max(-1)[both].mean())
+
+    def solve(self, state, i, later):
+        mask, clash = self.mask[i], 0.0
         if later is not None:
+            clash = self.clash(state, i, later)
             gap = mask & (state[0] < 0)
             state = [v.copy() for v in state]
             for v, w in zip(state, later):
@@ -362,7 +380,7 @@ class Filler:
             state, holes = self.alike(state, holes, self.fetch(state, self.small), i)
             if holes.any():
                 state, holes = self.extend(state, holes)
-        return state, float(real) - self.torn(state, mask), float(holes.sum() / mask.sum())
+        return state, float(real) - self.torn(state, mask), float(holes.sum() / mask.sum()), clash
 
     def torn(self, state, mask):
         """本物の景色でも、大きく引き伸ばしたりねじったりすると不自然に見える。"""
@@ -492,11 +510,11 @@ def fill(frames, count, filler, bounds, marks, seen, people=None):
         for i in range(first, end):
             state = filler.fresh(i) if state is None else filler.carry(state, i, i - 1)
             if filler.mask[i].any():
-                state, real, left = filler.solve(state, i, later.get(i))
+                state, real, left, clash = filler.solve(state, i, later.get(i))
                 made, changed = paint(filler, state, i, planes, bounds)
                 planes[0][i], planes[1][i] = made
                 filler.small[i] = shrunk(*made, size)
-                yield i, made, changed, 0.0 if left > HOLE else real
+                yield i, made, changed, 0.0 if left > HOLE else real, clash
                 # 手元から消えるコマを指す所は、いま埋めた絵を指すように替える
                 old = filler.mask[i] & (state[0] >= 0) & (state[0] < i - PAST + 2)
                 state = tuple(np.where(old, v, w) for v, w in zip((i, 0, 0), state[:3])) + (state[3],)
@@ -539,7 +557,11 @@ def _teach(samples, width, height):
 def marks_job(job):
     cv2.setNumThreads(1)
     width, height, count = job["width"], job["height"], job["count"]
-    objects = [(_zone(o["area"], width, height), _teach(o["samples"], width, height), o["from"], o["to"]) for o in job["objects"]]
+    # 時刻だけが違う指示は、同じ物なので、1 回だけ探す
+    spans = {}
+    for o in job["objects"]:
+        spans.setdefault(json.dumps([o["area"], o["samples"]]), (o, []))[1].append((o["from"], o["to"]))
+    objects = [(_zone(o["area"], width, height), _teach(o["samples"], width, height), times) for o, times in spans.values()]
     source = stream(job["read"], width * height * 3)
     held, at, over = [], 0, False
     fronts, backs, sizes, coarse = ([[] for _ in objects] for _ in range(4))
@@ -552,7 +574,7 @@ def marks_job(job):
             held.append(np.frombuffer(raw, np.uint8).reshape(height, width, 3))
         lead = len(fronts[0]) - at
         fresh = len(held) if over else len(held) - LAP
-        for n, (zone, model, _, _) in enumerate(objects):
+        for n, (zone, model, _) in enumerate(objects):
             for i, mask in enumerate(find(held, zone, model, job["threads"])[:fresh] if held else []):
                 if i < lead:
                     continue
@@ -567,19 +589,27 @@ def marks_job(job):
         raise RuntimeError("映像を読めませんでした")
     whole = [[f | b if mine else f for f, b, mine in zip(front, back, belongs(np.array(size), np.array(rough)))]
              for front, back, size, rough in zip(fronts, backs, sizes, coarse)]
-    zones = [np.packbits(zone, axis=-1) for zone, _, _, _ in objects]
+    zones = [np.packbits(zone, axis=-1) for zone, _, _ in objects]
     seen = [np.bitwise_or.reduce(masks) for masks in zip(*whole)]
-    gone = [np.bitwise_or.reduce([m & zone * np.uint8(a <= i <= b) for m, zone, (_, _, a, b) in zip(masks, zones, objects)]) for i, masks in enumerate(zip(*whole))]
+    wanted = [[any(a <= i <= b for a, b in times) for i in range(len(seen))] for _, _, times in objects]
+    gone = [np.bitwise_or.reduce([m & zone * np.uint8(on[i]) for m, zone, on in zip(masks, zones, wanted)]) for i, masks in enumerate(zip(*whole))]
     # 画面の端から数画素だけ出ているコマは、見つけられない。景色として借りると、筋になって残る
     covered = np.array([np.unpackbits(m, axis=-1)[:, :width].mean() > COVERED for m in seen])
     shown = np.uint8(~covered)[:, None, None]
     seen, gone = (_lasting(np.array(v) * shown) for v in (seen, gone))
     seen = [np.full_like(m, 255) if c else m for m, c in zip(seen, covered)]
-    lost = [bool(c) and any(a <= i <= b for _, _, a, b in objects) for i, c in enumerate(covered)]
+    lost = [bool(c) and any(on[i] for on in wanted) for i, c in enumerate(covered)]
     np.savez(job["out"], gone=np.array(gone) * shown, seen=np.array(seen), lost=np.array(lost), width=width)
-    ys, xs = np.where(np.unpackbits(np.bitwise_or.reduce([m for m, c in zip(seen, covered) if not c] or seen), axis=-1)[:, :width])
-    reach = [xs.min() / width, ys.min() / height, (xs.max() + 1) / width, (ys.max() + 1) / height] if len(xs) else None
-    return {"frames": len(seen), "found": [i for i, m in enumerate(gone) if m.any() or lost[i]], "reach": reach and [float(v) for v in reach]}
+    reach = [None if c else _extent(m, width, height) for m, c in zip(seen, covered)]
+    # 範囲が変わったコマだけを、もう一度埋める
+    prints = [hashlib.sha256(a.tobytes() + b.tobytes()).hexdigest()[:16] for a, b in zip(np.array(gone) * shown, np.array(seen))]
+    return {"frames": len(seen), "found": [i for i, m in enumerate(gone) if m.any() or lost[i]], "lost": [i for i, v in enumerate(lost) if v],
+            "prints": prints, "reach": reach}
+
+
+def _extent(packed, width, height):
+    ys, xs = np.where(np.unpackbits(packed, axis=-1)[:, :width])
+    return [float(xs.min() / width), float(ys.min() / height), float((xs.max() + 1) / width), float((ys.max() + 1) / height)] if len(xs) else None
 
 
 def _lasting(found):
@@ -638,43 +668,49 @@ def paint_job(job):
         move = np.float32([[crop["width"] / size[0] * fx, 0, crop["x"] * fx], [0, crop["height"] / size[1] * fy, crop["y"] * fy]])
         return cv2.warpAffine(mask * 255, move, size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE) > 127
 
-    wanted, rows, weights, position = job["indexes"], [], {}, 0
+    first, wanted, log, position = job["first"], job["indexes"], [], 0
     bounds = _bounds(job["areas"], width, height, crop)
     empty = np.zeros(cw * ch * 3 // 2, np.uint16).tobytes()
     writer = subprocess.Popen(job["write"], stdin=subprocess.PIPE)
-    for part in job["parts"]:
-        first, count = part["first"], part["count"]
-        marks, seen = (partial(lambda name, at, i: shown(name, at + i), name, first) for name in ("gone", "seen"))
-        people = _hidden_people(part["areas"], width, crop, size) if part["areas"] else None
-        planes = ((np.frombuffer(raw, np.uint16, cw * ch).reshape(ch, cw), np.frombuffer(raw, np.uint16, cw * ch // 2, cw * ch * 2).reshape(ch // 2, cw // 2, 2))
-                  for raw in stream(part["read"], cw * ch * 3))
-        log = []
-        for i, made, changed, real in fill(planes, count, Filler(*size, job["similar"]), bounds, marks, seen, people):
-            at = first + i - job["lead"]
-            log.append((at, int(marks(i).sum()), real))
-            while position < len(wanted) and wanted[position] < at:
-                writer.stdin.write(empty)
-                position += 1
-            if position < len(wanted) and wanted[position] == at:
-                for plane, mask in zip(made, changed):
-                    writer.stdin.write(np.where(mask if plane.ndim == 2 else mask[..., None], plane, 0).astype(np.uint16).tobytes())
-                position += 1
-        for run in _runs(log):
-            at, sizes, real = (np.array(v) for v in zip(*run))
-            kept = leave(sizes, real, job["least"], job["window"])
-            strength = cv2.blur((~kept).astype(np.float32).reshape(1, -1), (job["fade"], 1), borderType=cv2.BORDER_REPLICATE)[0]
-            strength[kept] = np.minimum(strength[kept], 0.999)
-            weights.update({int(i): round(float(w), 3) for i, w in zip(at, strength) if w < 1})
-            rows += _rows(at, real, kept)
+    marks, seen = (partial(lambda name, i: shown(name, first + i), name) for name in ("gone", "seen"))
+    people = _hidden_people(job["people"], width, crop, size) if job["people"] else None
+    planes = ((np.frombuffer(raw, np.uint16, cw * ch).reshape(ch, cw), np.frombuffer(raw, np.uint16, cw * ch // 2, cw * ch * 2).reshape(ch // 2, cw // 2, 2))
+              for raw in stream(job["read"], cw * ch * 3))
+    for i, made, changed, real, clash in fill(planes, job["count"], Filler(*size, job["similar"]), bounds, marks, seen, people):
+        log.append([i, int(marks(i).sum()), float(real), round(clash, 1)])
+        while position < len(wanted) and wanted[position] < i:
+            writer.stdin.write(empty)
+            position += 1
+        if position < len(wanted) and wanted[position] == i:
+            for plane, mask in zip(made, changed):
+                writer.stdin.write(np.where(mask if plane.ndim == 2 else mask[..., None], plane, 0).astype(np.uint16).tobytes())
+            position += 1
     while position < len(wanted):
         writer.stdin.write(empty)
         position += 1
-    lost = np.flatnonzero(data["lost"]) - job["lead"]
-    rows += [{"from": int(run[0]), "to": int(run[-1]), "real": 0.0, "left": True} for run in np.split(lost, np.flatnonzero(np.diff(lost) > 1) + 1) if len(run)]
-    rows.sort(key=lambda row: row["from"])
     writer.stdin.close()
     if writer.wait():
         raise RuntimeError("取り除いた所の映像を書き出せませんでした")
+    return {"log": log}
+
+
+def judge_job(job):
+    """残す所を変えても、時間のかかる埋め直しをせずに済むように、埋める処理とは分ける。"""
+    rows, weights = [], {}
+    for run in (r for log in job["logs"] for r in _runs(log)):
+        at, sizes, real, clash = (np.array(v) for v in zip(*run))
+        asked = np.any([(a <= at) & (at <= b) for a, b in job["keep"]], axis=0) if job["keep"] else np.zeros(len(at), bool)
+        kept = leave(sizes, real, job["least"], job["window"]) | asked
+        strength = cv2.blur((~kept).astype(np.float32).reshape(1, -1), (job["fade"], 1), borderType=cv2.BORDER_REPLICATE)[0]
+        # 指示された所には、崩れた絵を薄くも残さない
+        strength[asked] = 0
+        strength[kept] = np.minimum(strength[kept], 0.999)
+        weights.update({int(i): round(float(w), 3) for i, w in zip(at, strength) if w < 1})
+        rows += _rows(at, real, _worst(clash, job["fade"]), kept, asked)
+    lost = np.array(job["lost"], int)
+    rows += [{"from": int(run[0]), "to": int(run[-1]), "real": 0.0, "left": True, "clash": 0.0, "worst": int(run[0])}
+             for run in np.split(lost, np.flatnonzero(np.diff(lost) > 1) + 1) if len(run)]
+    rows.sort(key=lambda row: row["from"])
     return {"weights": weights, "rows": rows}
 
 
@@ -688,15 +724,17 @@ def _runs(log):
     return out
 
 
-def _rows(at, real, kept):
-    edges = [0, *(np.flatnonzero(np.diff(kept)) + 1).tolist(), len(at)]
-    return [{"from": int(at[a]), "to": int(at[b - 1]), "real": round(float(real[a:b].mean()), 2), "left": bool(kept[a])} for a, b in zip(edges, edges[1:])]
+def _rows(at, real, clash, kept, asked):
+    edges = [0, *(np.flatnonzero(np.diff(kept * 1 + asked)) + 1).tolist(), len(at)]
+    return [{"from": int(at[a]), "to": int(at[b - 1]), "real": round(float(real[a:b].mean()), 2), "left": bool(kept[a]),
+             "clash": round(float(clash[a:b].max()), 1), "worst": int(at[a + int(clash[a:b].argmax())]), **({"asked": True} if asked[a] else {})}
+            for a, b in zip(edges, edges[1:])]
 
 
 def main():
     command, job = sys.argv[1], json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
     try:
-        result = {"marks": marks_job, "paint": paint_job}[command](job)
+        result = {"marks": marks_job, "paint": paint_job, "judge": judge_job}[command](job)
     except RuntimeError as e:
         raise SystemExit(str(e)) from None
     Path(job["result"]).write_text(json.dumps(result), encoding="utf-8")

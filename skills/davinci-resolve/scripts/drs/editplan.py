@@ -108,6 +108,8 @@ def check_plan(plan: dict, sources: list, wanted: list = ()) -> dict:
     base = resolve_params(REGISTRY, *layers)
     if base["blur"]["add"]:
         raise SkillError("blur.add は、その場面の params に書いてください。全体に書くと、どの素材の時刻か決まりません")
+    if base["erase"]["keep"]:
+        raise SkillError("erase.keep は、その場面の params に書いてください。全体に書くと、どの素材の時刻か決まりません")
     if any("from" in o or "to" in o for o in base["erase"]["objects"]):
         raise SkillError("erase.objects の from と to は、その場面の params に書いてください。全体に書くと、どの素材の時刻か決まりません")
     check_objects("全体", base, sources)
@@ -143,11 +145,11 @@ def check_plan(plan: dict, sources: list, wanted: list = ()) -> dict:
         chosen = raw.get("params") or {}
         if whole := refused(REGISTRY, chosen):
             raise SkillError(f"{where}の {'、'.join(whole)} は、全体に対する設定です。構成案の一番上の params に書いてください")
-        for name in ("mute", "restore"):
-            for a, b in ((raw.get("params") or {}).get("audio") or {}).get(name, []):
+        for op, name in (("audio", "mute"), ("audio", "restore"), ("erase", "keep")):
+            for a, b in (chosen.get(op) or {}).get(name, []):
                 # 外れた指定を黙って無視すると、消したつもりの声が残る
                 if parse_time(b) <= start or parse_time(a) >= end:
-                    raise SkillError(f"{where}の audio.{name} の {a} から {b} は、場面の外です。素材の中の時刻で指定してください")
+                    raise SkillError(f"{where}の {op}.{name} の {a} から {b} は、場面の外です。素材の中の時刻で指定してください")
         check_areas(where, params, start, end)
         check_objects(where, params, sources, raw["source"], start, end)
         scenes.append({"id": sid, "source": raw["source"], "start": start, "end": min(end, limit), "kind": kind,

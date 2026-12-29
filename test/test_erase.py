@@ -191,6 +191,58 @@ class EraseTest(TempCase):
         self.assertGreater(dark[32:44].min(), 80)
         self.assertLess(dark[48:60].max(), 30)
 
+    def painted(self, project, scene, **change):
+        """設定を変えて作り直し、埋め直した区間の数を数える。"""
+        scene = {**scene, "params": {**scene["params"], "erase": {**scene["params"]["erase"], **change}}}
+        with mock.patch.object(erase, "worker", side_effect=erase.worker) as spy:
+            found, done = self.render(project, scene)
+        return found, done, sum(c.args[1] == "paint" for c in spy.call_args_list)
+
+    def test_元に戻す時間を足しても_埋め直さない(self):
+        project, scene = self.scene(self.save("keep.mkv", cover(scenery(75), lambda i: 10 <= i < 65)))
+        _, _, count = self.painted(project, scene)
+        self.assertEqual(count, 1)
+        found, done, count = self.painted(project, scene, keep=[[1, 1.5]])
+        self.assertEqual(count, 0)
+        bare = self.bare(project, scene)
+        self.assertLess(np.abs(done - bare)[31:45].max(), 12)
+        self.assertGreater(done[14:18, 5:50, 5:90].mean((1, 2, 3)).min(), 80)
+        self.assertEqual([(r["left"], r.get("asked", False)) for r in found["rows"]], [(False, False), (True, True), (False, False)])
+        self.assertEqual(self.painted(project, scene, least=0.9)[2], 0)
+
+    def test_物の一部を景色と間違えて借りると_怪しい所として挙げる(self):
+        """日の当たった帽子のように、手本と色が違う所は、物と気付かずに借りてしまう。"""
+        clean = cover(scenery(80), lambda i: 10 <= i < 40)
+        lit = cover(clean, lambda i: 40 <= i < 46, colour=(235, 240, 240))
+        rows = []
+        for name, frames in (("plain", clean), ("lit", lit)):
+            project, scene = self.scene(self.save(f"{name}.mkv", frames), least=0)
+            found = erase.erased(project, scene, {"width": W, "height": H}, scene["file"]["path"])
+            rows.append(erase.suspects([scene], [scene], [found]))
+        self.assertEqual(rows[0], [])
+        [row] = rows[1]
+        self.assertTrue(10 / FPS <= row["seconds"] < 40 / FPS)
+
+    def test_離れた所を直しても_ほかの区間は埋め直さない(self):
+        path = self.save("apart.mkv", cover(scenery(260), lambda i: 10 <= i < 30 or 220 <= i < 240))
+        project, scene = self.scene(path, objects=[{**HAT, "samples": [{"at": 0.5, "point": [0.03, 0.04]}]}])
+        near = scene["params"]["erase"]["objects"][0]
+        whole, before, count = self.painted(project, scene)
+        self.assertEqual((count, len(whole["parts"])), (2, 2))
+        self.assertGreater(before[222:238, 5:50, 5:90].mean((1, 2, 3)).min(), 80)
+        _, after, count = self.painted(project, scene, objects=[{**near, "to": 4}, {**near, "from": 7.6}])
+        self.assertEqual(count, 1)
+        self.assertLess(np.abs(after - before)[:100].max(), 12)
+        self.assertLess(after[222:226, 5:50, 5:90].mean(), 40)
+        # 時間を分けて指示した物の範囲を変えても、ほかの時間には関係ない
+        split = lambda height: [{**near, "to": 4}, {**near, "from": 7, "area": [0, 0, 0.5, height]}]
+        self.assertEqual(self.painted(project, scene, objects=split(0.6))[2], 0)
+        found, wider, count = self.painted(project, scene, objects=split(0.7))
+        self.assertEqual(count, 1)
+        self.assertNotEqual(found["parts"][0]["box"], found["parts"][1]["box"])
+        self.assertLess(np.abs(wider - before)[:100].max(), 12)
+        self.assertGreater(wider[222:238, 5:50, 5:90].mean((1, 2, 3)).min(), 80)
+
     def gone_at(self, speed, fps):
         project, scene = self.scene(self.save("fast.mkv", cover(scenery(75), lambda i: 15 <= i < 60)), speed=speed, fps=fps)
         _, done = self.render(project, scene)
@@ -217,7 +269,7 @@ class EraseTest(TempCase):
 
         def behind(found):
             """帽子で隠れていた所に現れた数。縁の外に見えている分は、あとでぼかすので数えない。"""
-            v, (yy, xx) = self.picture(found["file"]), np.mgrid[:H, :W]
+            v, (yy, xx) = self.picture(found["parts"][0]["file"]), np.mgrid[:H, :W]
             pink = (v[..., 0] > 200) & (v[..., 2] > 200) & (v[..., 1] < 60)
             inside = (xx / 145) ** 2 + (yy / 90) ** 2 < 1
             return (pink & inside[:pink.shape[1], :pink.shape[2]]).sum((1, 2))
@@ -360,6 +412,14 @@ class ObjectTest(unittest.TestCase):
         sources = sources or [source()]
         return check_plan({"params": {"erase": {"objects": list(whole)}}, "scenes": [
             {"id": 1, "source": "s01", "start": 100, "end": 160, "params": {"erase": {"objects": list(objects)}} if objects else {}}]}, sources)
+
+    def test_元に戻す時間は_場面の中だけに書ける(self):
+        info = source("s01", 60)
+        plan = lambda whole, own: {"params": {"erase": whole}, "scenes": [{"id": 1, "source": "s01", "start": 10, "end": 20, "params": {"erase": own}}]}
+        check_plan(plan({}, {"keep": [[12, 13]]}), [info])
+        for whole, own in (({"keep": [[12, 13]]}, {}), ({}, {"keep": [[21, 22]]})):
+            with self.subTest(whole=whole), self.assertRaisesRegex(SkillError, "erase.keep"):
+                check_plan(plan(whole, own), [info])
 
     def test_手本の素材を番号にそろえ_場面の外の時刻は断る(self):
         two = [source(), source("s02", name="b.mp4")]

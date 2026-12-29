@@ -15,6 +15,9 @@ KEEP = 0.27  # 秒
 PATIENCE = 1.0  # 秒
 REVIEW_EVERY = 10  # 秒
 REVIEW_DOUBTS = 240
+GRID = 48  # 画面の幅の升目の数
+CHANGED = 0.02  # 画面に対する割合
+LARGE = 0.15  # 画面の幅に対する、人の高さ
 SHEET = 12
 
 
@@ -162,12 +165,17 @@ def clock(seconds: float) -> str:
     return f"{hms(tenths // 10)}.{tenths % 10}"
 
 
-def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list, found: list, more: list = ()) -> dict:
+def review(project: Project, draft, folder: Path, scenes: list, wide: list, found: list, more: list = (), chosen: set | None = None) -> dict:
+    find = draft if callable(draft) else lambda t: (draft, t)
     private_dir(folder)
     for old in folder.glob("sheet-*.jpg"):
         old.unlink()
     fps, doubts = float(Fraction(scenes[0]["fps"])), []
+    picked = [s for s in scenes if chosen is None or s["id"] in chosen]
+    inside = lambda t: any(s["at"] <= int(t * fps + 1e-3) < s["at"] + s["out"] for s in picked)
     for s, w, f in zip(scenes, wide, found):
+        if s not in picked:
+            continue
         step, lead = step_of(s), (s["first"] - w["first"]) / step_of(s)
         for p in f["people"] if f else []:
             if p["reasons"]:
@@ -176,7 +184,7 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
                                "ignored": p.get("ignored", False)})
     # 場所を指定した所は、始まりと終わりではみ出しやすい
     added = list(more)
-    for s in scenes:
+    for s in picked:
         rate, step = Fraction(s["file"]["fps"]), step_of(s)
         for a in s["params"]["blur"]["add"]:
             for t in (a["from"], (a["from"] + a["to"]) / 2, a["to"]):
@@ -190,12 +198,15 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
     total = sum(s["out"] for s in scenes) / fps
     marks = [(t, "") for t in range(0, math.ceil(total), REVIEW_EVERY)] + [(d["seconds"], " ?") for d in kept] + added
     marks = sorted((min(t, total - 1 / fps), m) for t, m in marks)
+    # 重ね合わせの分だけ、隣の場面の時刻になることがある
+    marks = [(t, m) for t, m in marks if inside(t)] or [(picked[0]["at"] / fps, "")]
     shots = private_dir(folder / "shots")
 
     def shot(item):
         i, (t, mark) = item
         text = f"{clock(t)}{mark}".replace(":", r"\:")
-        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0, t - 0.5 / fps):.6f}", "-i", draft, "-frames:v", "1", "-vf",
+        file, at = find(t)
+        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0, at - 0.5 / fps):.6f}", "-i", file, "-frames:v", "1", "-vf",
              f"scale=640:-2,drawtext=text='{text}':x=8:y=8:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6", "-q:v", "3", shots / f"{i:05d}.jpg"], timeout=120)
 
     with ThreadPoolExecutor(4) as pool:
@@ -206,19 +217,69 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
         f.unlink()
     shots.rmdir()
     rows = [{"at": clock(d["seconds"]), "scene": d["scene"], "reasons": d["reasons"]} for d in sorted(kept, key=lambda d: d["seconds"])]
-    write_json(folder / "review.json", {"file": str(draft), "every_seconds": REVIEW_EVERY, "doubtful": rows})
-    return {"folder": str(folder), "sheets": math.ceil(len(marks) / SHEET), "doubtful_shown": len(kept), "doubtful_found": len(doubts)}
+    # 広くぼかしたのに人か怪しい所は、間違いなら目立ち、本物なら外せない
+    large = [r for r, d in zip(rows, sorted(kept, key=lambda d: d["seconds"])) if d["size"] >= LARGE and not d["ignored"]]
+    write_json(folder / "review.json", {"file": None if callable(draft) else str(draft), "every_seconds": REVIEW_EVERY, "doubtful": rows})
+    return {"folder": str(folder), "sheets": math.ceil(len(marks) / SHEET), "doubtful_shown": len(kept), "doubtful_found": len(doubts), "large_doubtful": large}
+
+
+def _hidden(areas: list, ratio: float) -> set:
+    """重なった範囲を 2 度数えないように、升目で測る。"""
+    out = set()
+    for cx, cy, rx, ry, *square in areas:
+        for col in range(max(0, int((cx - rx) * GRID)), min(GRID, int((cx + rx) * GRID) + 1)):
+            for row in range(max(0, int((cy - ry) * GRID)), min(int(ratio * GRID), int((cy + ry) * GRID) + 1)):
+                x, y = (col + 0.5) / GRID - cx, (row + 0.5) / GRID - cy
+                if (abs(x) <= rx and abs(y) <= ry) if square and square[0] else (x / rx) ** 2 + (y / ry) ** 2 <= 1:
+                    out.add((col, row))
+    return out
+
+
+def compare(project: Project, scenes: list, wide: list, found: list) -> list:
+    """直した所だけを見ていると、同じ場面のほかのぼかしが広がったり外れたりしたことに気付けない。"""
+    path = project.cache / "blur.json"
+    known, out = read_json(path) if path.is_file() else {}, []
+    for s, w, f in zip(scenes, wide, found):
+        old = known.get(_place(w))
+        if not old or not f or old == f["file"] or not Path(old).is_file():
+            continue
+        ratio, rate = s["file"]["height"] / s["file"]["width"], Fraction(s["fps"])
+        before, now = (dict(read_json(Path(p))["areas"]) for p in (old, f["file"]))
+        step, cells, runs = step_of(s), GRID * int(ratio * GRID), {"広がった": [], "狭くなった": []}
+        for i in sorted(now):
+            n = round((w["first"] + i - s["first"]) / step)
+            if before.get(i) == now[i] or not 0 <= n < s["out"]:
+                continue
+            a, b = _hidden(before.get(i, []), ratio), _hidden(now[i], ratio)
+            for name, share in (("広がった", len(b - a) / cells), ("狭くなった", len(a - b) / cells)):
+                if share < CHANGED:
+                    continue
+                if runs[name] and n - runs[name][-1]["to"] <= rate / 2:
+                    last = runs[name][-1]
+                    last["to"] = n
+                    if share > last["share"]:
+                        last |= {"share": share, "worst": n}
+                else:
+                    runs[name].append({"from": n, "to": n, "share": share, "worst": n})
+        for name, rows in runs.items():
+            out += [{"scene": s["id"], "change": name, "seconds": float((s["at"] + r["worst"]) / rate), "share": round(r["share"], 2),
+                     **{k: clock(float((s["at"] + r[k]) / rate)) for k in ("from", "to")}} for r in rows]
+    return sorted(out, key=lambda r: r["seconds"])
+
+
+def _place(scene: dict) -> str:
+    return digest([fingerprint(scene["file"]), scene["first"], scene["end_frame"], scene["speed"]])
 
 
 def remember(project: Project, wide: list, found: list) -> None:
-    project.mark("blur.json", {digest([fingerprint(w["file"]), w["first"], w["end_frame"], w["speed"]]): f["file"] for w, f in zip(wide, found) if f})
+    project.mark("blur.json", {_place(w): f["file"] for w, f in zip(wide, found) if f})
 
 
 def look(project: Project | None, scene: dict, wide: dict, t: float, count: int, every: float, out: Path, marked: dict | None = None) -> dict:
     source, fps = scene["file"], Fraction(scene["file"]["fps"])
     used = sorted(set(frame_indexes(wide["out"], wide["speed"], source["fps"], wide["fps"])))
     path = project.cache / "blur.json" if project else None
-    known = read_json(path).get(digest([fingerprint(source), wide["first"], wide["end_frame"], wide["speed"]])) if path and path.is_file() else None
+    known = read_json(path).get(_place(wide)) if path and path.is_file() else None
     if known and not Path(known).is_file():
         known = None
     picked = []

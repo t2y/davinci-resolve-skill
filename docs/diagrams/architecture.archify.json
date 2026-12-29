@@ -61,7 +61,7 @@
       "type": "backend",
       "label": "段階ごとの処理",
       "sublabel": "下見、見本、本番",
-      "tag": "preview, samples, build"
+      "tag": "preview, samples, check, build"
     },
     {
       "id": "shared",
