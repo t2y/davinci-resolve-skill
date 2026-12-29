@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -38,6 +39,13 @@ def cmd_doctor(a):
 
 def cmd_setup(a):
     environment.setup(a.yes, a.gpu)
+
+
+def cmd_youtube(a):
+    python = environment.youtube_python()
+    if not python.is_file():
+        raise SkillError("YouTube に上げるための道具が入っていません。`resolve-skill setup` を実行してください")
+    os.execv(python, [str(python), str(environment.SCRIPTS / "youtube.py"), *a.rest])
 
 
 def cmd_ops(a):
@@ -405,6 +413,10 @@ def parser():
     q = add("setup", cmd_setup, "追加の道具を専用の場所に入れる")
     q.add_argument("--yes", action="store_true", help="利用者の同意を得たあとに付ける")
     q.add_argument("--gpu", action="store_true", help="ぼかす人を NVIDIA の GPU で探すためのパッケージも入れる")
+    # 続きの引数は youtube.py が読むので、- で始まるものもここでは解釈しない
+    q = sub.add_parser("youtube", help="完成した動画を YouTube に非公開で上げる", add_help=False, prefix_chars="\0")
+    q.set_defaults(func=cmd_youtube)
+    q.add_argument("rest", nargs=argparse.REMAINDER)
     add("ops", cmd_ops, "機能とパラメーターの一覧")
     add("scan", cmd_scan, "動画の形式、続きのファイル、重複を調べる").add_argument("paths", nargs="+")
     q = add("new", cmd_new, "作業フォルダーを作る", True)

@@ -35,4 +35,5 @@ jobs:
       - run: |
           python3 -m venv /opt/venv
           /opt/venv/bin/pip install --require-hashes --only-binary :all: -r skills/davinci-resolve/scripts/requirements.txt
+          /opt/venv/bin/pip install --require-hashes --only-binary :all: -r skills/davinci-resolve/scripts/requirements-youtube.txt
       - run: /opt/venv/bin/python -m test --part ${{ matrix.part }}/4

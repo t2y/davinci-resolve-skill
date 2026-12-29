@@ -16,6 +16,10 @@ Blackmagic Design が提供するものではありません。
 | `blur` | 写っている人を探し、顔、頭、全身のどれかをぼかす。場所と時刻も指定できる | 使える |
 | `erase` | 帽子のへりのように、たまたま写り込んだ物を、言葉で指示して取り除く。隠れていた所は、前後の映像に写っている景色で埋める | 使える |
 
+完成した動画は、`youtube` コマンドで、自分の YouTube チャンネルに非公開で上げられます。
+途中で止まっても続きから送れます。公開はしないので、上げたあとに YouTube Studio で変えてください。
+Google Cloud の設定と認証の手順は [YouTube に非公開で上げる](skills/davinci-resolve/references/youtube.md) にあります。
+
 各機能は、動画の種別に依存しません。
 違いはパラメーターで与え、よく使う値の組はプロファイルにまとめます。
 登山の動画用に `hiking` を同梱しています。
@@ -57,6 +61,7 @@ HTML 版：[docs/diagrams/editing-workflow.html](docs/diagrams/editing-workflow.
 - あなたの Resolve が起動中なら、何もせずに止まります。
 - 終了するのは、この skill が起動したものだけです。
 - 書き出した動画は、長さ、映像、音量を測ってから渡します。
+- YouTube には、内容とチャンネルを示し、あなたの同意を得てから、必ず非公開で上げます。認証情報は本人だけが読めるファイルに置き、画面には出しません。
 
 起動中の Resolve は、ポート 1144 をネットワークに向けて開きます。
 この skill は、書き出しと声の分離の間だけ起動しますが、信頼できないネットワークでは使わないでください。
@@ -85,6 +90,7 @@ NVIDIA の GPU があれば、`setup --gpu --yes` にすると、ぼかす人を
 ~/Videos/hike の動画を、会話を残しながら 1 時間くらいにまとめたい
 A.mp4 の 01:30 から 03:45 までは山頂なので、早送りにしないで
 16:40 から 17:20 の左上に、帽子のへりが写り込んでいるので取り除いて
+完成した動画を YouTube に非公開で上げて
 ```
 
 1 本の動画に 1 つの機能だけを使うこともできます。
@@ -114,6 +120,7 @@ resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60
 | [OpenCV](https://opencv.org) | Apache-2.0 | 揺れの測定と補正、ぼかし、物の取り除き |
 | NVIDIA の CUDA のライブラリー（`setup --gpu` だけ） | NVIDIA の利用許諾 | GPU での検出 |
 | [NumPy](https://numpy.org) | BSD-3-Clause | 音声と揺れの計算 |
+| [google-api-python-client](https://github.com/googleapis/google-api-python-client)、google-auth、google-auth-oauthlib | Apache-2.0 | YouTube へのアップロード |
 
 これらは同梱せず、`setup` が公式の配布元から取ります。
 

@@ -105,6 +105,17 @@ def write_json(path: Path, value) -> None:
     tmp.replace(path)
 
 
+def write_private(path: Path, value) -> None:
+    """認証情報を書く。書いてから権限を絞ると、その間に読まれるおそれがある。"""
+    private_dir(path.parent.parent)
+    private_dir(path.parent)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    with open(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8") as f:
+        f.write(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    tmp.replace(path)
+
+
 def hms(seconds: float) -> str:
     s = int(round(seconds))
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}"

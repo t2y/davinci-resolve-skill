@@ -122,6 +122,19 @@
       "label": "国土地理院の地図",
       "sublabel": "要る範囲だけ取る",
       "tag": "track.py"
+    },
+    {
+      "id": "upload",
+      "type": "security",
+      "label": "アップロード",
+      "sublabel": "同意とチャンネルを確かめる",
+      "tag": "youtube.py"
+    },
+    {
+      "id": "youtube",
+      "type": "cloud",
+      "label": "YouTube",
+      "sublabel": "非公開で受け取る"
     }
   ],
   "boundaries": [
@@ -134,7 +147,8 @@
         "stages",
         "shared",
         "workers",
-        "session"
+        "session",
+        "upload"
       ]
     }
   ],
@@ -237,6 +251,19 @@
       "to": "work",
       "label": "検証してから置く",
       "variant": "emphasis"
+    },
+    {
+      "id": "publish",
+      "from": "cli",
+      "to": "upload",
+      "label": "完成したあと"
+    },
+    {
+      "id": "send",
+      "from": "upload",
+      "to": "youtube",
+      "label": "非公開で送る",
+      "variant": "security"
     }
   ],
   "cards": [
@@ -262,7 +289,8 @@
       "title": "外に出るもの",
       "items": [
         "縮小画像をエージェントが見ると、AI のサービスに送られる",
-        "地図を使うと、ルートを含む範囲が国土地理院のサーバーに伝わる。GPX は送らない"
+        "地図を使うと、ルートを含む範囲が国土地理院のサーバーに伝わる。GPX は送らない",
+        "YouTube に上げると、動画と題名と説明文が Google に渡る。認証は利用者がブラウザーで行う"
       ]
     }
   ]
