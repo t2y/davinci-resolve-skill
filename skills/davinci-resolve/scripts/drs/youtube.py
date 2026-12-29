@@ -31,6 +31,7 @@ TEXT = {"title", "description", "category_id"}
 FLAGS = {"made_for_kids", "contains_synthetic_media"}
 SNIPPET = {"title": "title", "description": "description", "tags": "tags", "category_id": "categoryId"}
 STATUS = {"made_for_kids": "selfDeclaredMadeForKids", "contains_synthetic_media": "containsSyntheticMedia"}
+DEFAULTS = (set(SNIPPET) | set(STATUS)) - {"title"}
 OMITTED = "未指定 (YouTube に任せる)"
 HINTS = {
     "quotaExceeded": "API の 1 日の割り当てを使い切りました。太平洋時間の 0 時に戻ります",
@@ -49,12 +50,17 @@ def show(value) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
 
 
-def _root(variable: str, default: str) -> Path:
-    return Path(os.environ.get(variable) or Path.home() / default) / "davinci-resolve-skill" / "youtube"
+def _root(variable: str, default: str, name: str = "youtube") -> Path:
+    return Path(os.environ.get(variable) or Path.home() / default) / "davinci-resolve-skill" / name
 
 
 def config_root() -> Path:
     return _root("XDG_CONFIG_HOME", ".config")
+
+
+def defaults_path(profile: str) -> Path:
+    """エージェントも読み書きするので、開いてはいけない認証情報とは、フォルダーを分ける。"""
+    return _root("XDG_CONFIG_HOME", ".config", "youtube-defaults") / f"{profile}.json"
 
 
 def state_root() -> Path:
@@ -253,6 +259,18 @@ def network_errors() -> tuple:
 # --- 上げる内容 ---
 
 
+def add_defaults(value, path: Path) -> tuple[dict, list]:
+    if not path.is_file() or not isinstance(value, dict):
+        return value, []
+    defaults = read_json(path)
+    if not isinstance(defaults, dict):
+        raise SkillError(f"{path} は、JSON のオブジェクトで書いてください")
+    unknown = set(defaults) - DEFAULTS
+    if unknown:
+        raise SkillError(f"{path} に書けない項目があります: {', '.join(sorted(unknown))}。書けるのは {', '.join(sorted(DEFAULTS))} です")
+    return {**defaults, **value}, sorted(set(defaults) - set(value))
+
+
 def check_metadata(value) -> dict:
     if not isinstance(value, dict):
         raise SkillError("メタデータは、JSON のオブジェクトで書いてください")
@@ -363,7 +381,9 @@ def changed_uploads(path: Path, channel_id: str, file: dict) -> list:
 
 def upload(a) -> dict:
     path = Path(a.file).expanduser().resolve()
-    file, body = check_file(path), check_metadata(read_json(Path(a.metadata).expanduser()))
+    profile_folder(a.profile)
+    metadata, defaulted = add_defaults(read_json(Path(a.metadata).expanduser()), defaults_path(a.profile))
+    file, body = check_file(path), check_metadata(metadata)
     check_finished(path, file, a.work, body["snippet"].get("description", ""))
     creds, youtube, folder = connect(a.profile)
     found, bound = my_channel(youtube), read_private(folder / "channel.json")
@@ -394,6 +414,7 @@ def upload(a) -> dict:
                     "size_gb": round(file["size"] / 1e9, 2), "length": hms(file["seconds"]) if file["seconds"] else None,
                     **{ours: body["snippet"].get(api, OMITTED) for ours, api in SNIPPET.items()},
                     **{ours: body["status"].get(api, OMITTED) for ours, api in STATUS.items()},
+                    "from_defaults": defaulted,
                     "resumes": bool(record.get("uri")) and not a.again, "again": a.again and bool(history)}
         if not a.quote.strip():
             raise SkillError("利用者の発言をそのまま引用してください")

@@ -65,6 +65,7 @@ MTS などは、画質を変えずに MKV へ入れ替えるコマンドを表�
 |---|---|---|
 | `~/.local/share/davinci-resolve-skill/` | Python のパッケージ、モデル | よい。`setup --yes`（GPU も使うなら `setup --gpu --yes`）で元に戻る |
 | `~/.config/davinci-resolve-skill/youtube/` | YouTube の認証情報。本人だけが読める | `youtube auth logout` で消す |
+| `~/.config/davinci-resolve-skill/youtube-defaults/` | 説明文やタグなどの既定値 | よい。消すと、既定値を使わなくなる |
 | `~/.local/state/davinci-resolve-skill/youtube/` | アップロードの記録 | 送信の途中でなければよい。消すと、すでに上げた動画かどうかを見分けられなくなる |
 | `~/.cache/davinci-resolve-skill/work/` | 軽い写し、中間ファイル | よい。次の実行で作り直すので時間がかかる。`--drp` で渡したプロジェクトは、ここのファイルを使う |
 | `~/.cache/davinci-resolve-skill/tiles/` | 地図の画像 | よい。次に使うときに取り直す |

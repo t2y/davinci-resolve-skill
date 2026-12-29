@@ -53,6 +53,30 @@ class MetadataTest(TempCase):
         youtube.check_metadata({**META, "title": "あ" * 100, "description": "a" * 5000, "tags": ["a" * 99] * 4 + ["b" * 100]})
 
 
+class DefaultsTest(TempCase):
+    def add(self, value, defaults):
+        path = youtube.defaults_path("default")
+        write_json(path, defaults)
+        return youtube.add_defaults(value, path)
+
+    def test_動画ごとの値を優先し_書いていない項目だけを補う(self):
+        value, used = self.add({"title": "題名", "tags": [], "made_for_kids": False},
+                               {"description": "いつもの説明", "tags": ["a"], "category_id": "19", "made_for_kids": True})
+        self.assertEqual(value, {"title": "題名", "description": "いつもの説明", "tags": [], "category_id": "19", "made_for_kids": False})
+        self.assertEqual(used, ["category_id", "description"])
+
+    def test_既定値のファイルが無ければ何も補わない(self):
+        self.assertEqual(youtube.add_defaults({"title": "題名"}, youtube.defaults_path("default")), ({"title": "題名"}, []))
+
+    def test_既定値に題名と公開範囲を書けない(self):
+        for defaults in ({"title": "題名"}, {"privacy": "private"}, {"privacy": "public"}, ["a"]):
+            with self.subTest(defaults=defaults), self.assertRaisesRegex(SkillError, "default.json"):
+                self.add({"title": "題名"}, defaults)
+
+    def test_認証情報のフォルダーの外に置く(self):
+        self.assertNotIn(youtube.config_root(), youtube.defaults_path("default").parents)
+
+
 class FileTest(TempCase):
     def file(self, name="movie.mp4"):
         path = self.tmp / name
@@ -208,6 +232,22 @@ class UploadTest(ApiCase):
         self.assertEqual({k for k, v in shown.items() if v == youtube.OMITTED}, set(META) - {"title"})
         self.assertEqual(self.send()["privacy"], "private")
         self.assertEqual(server.bodies, [{"snippet": {"title": "題名"}, "status": {"privacyStatus": "private"}}])
+
+    def test_既定値を示してから送り_同意のあとで変わったら止まる(self):
+        server = self.serve()
+        write_json(self.meta, {"title": "題名"})
+        write_json(youtube.defaults_path("other"), {"description": "別のチャンネルの説明"})
+        write_json(youtube.defaults_path("default"), {"description": "いつもの説明", "made_for_kids": False})
+        shown = self.show()
+        self.assertEqual((shown["description"], shown["made_for_kids"], shown["tags"]), ("いつもの説明", False, youtube.OMITTED))
+        self.assertEqual(shown["from_defaults"], ["description", "made_for_kids"])
+        write_json(youtube.defaults_path("default"), {"description": "変えた説明"})
+        self.send(code=1)
+        self.assertIn("もう一度同意", self.err)
+        self.assertEqual(server.count("insert"), 0)
+        self.show()
+        self.send()
+        self.assertEqual(server.bodies, [{"snippet": {"title": "題名", "description": "変えた説明"}, "status": {"privacyStatus": "private"}}])
 
     def test_同意が無いか内容が変わったら送らない(self):
         self.serve()
