@@ -1,6 +1,6 @@
 ---
 name: davinci-resolve
-description: 画面なしの DaVinci Resolve Studio と ffmpeg を使って、動画を編集するときに使う。長い動画を目標の長さに短縮する（ダイジェスト、見せ場の切り出し、早送り）、カメラの揺れを抑える、写っている人の顔や頭をぼかす、GPX の記録からルートと現在地の地図を出す、2 人の声の音量をそろえる、息切れや風などの雑音を下げる、動画をつないで書き出す。解析、ヒアリング、下見、見本、本番の順に、利用者の同意を得ながら進める。Edit long videos with DaVinci Resolve Studio in headless mode, such as condensing, highlight reels, speed-up, stabilization, blurring faces and people, GPX route map overlay, voice leveling and noise reduction. 利用者の Resolve のプロジェクトや設定には触れない。
+description: 画面なしの DaVinci Resolve Studio と ffmpeg を使って、動画を編集するときに使う。長い動画を目標の長さに短縮する（ダイジェスト、見せ場の切り出し、早送り）、カメラの揺れを抑える、写っている人の顔や頭をぼかす、たまたま写り込んだ物を取り除く、GPX の記録からルートと現在地の地図を出す、2 人の声の音量をそろえる、息切れや風などの雑音を下げる、動画をつないで書き出す。解析、ヒアリング、下見、見本、本番の順に、利用者の同意を得ながら進める。Edit long videos with DaVinci Resolve Studio in headless mode, such as condensing, highlight reels, speed-up, stabilization, blurring faces and people, removing unwanted objects, GPX route map overlay, voice leveling and noise reduction. 利用者の Resolve のプロジェクトや設定には触れない。
 license: MIT
 compatibility: Linux、DaVinci Resolve Studio 21.2.2、ffmpeg、Python 3.12 以上が必要。
 metadata:
@@ -37,6 +37,7 @@ metadata:
 | 1 本の動画の音を整える | `resolve-skill audio in.mp4 -o out.mp4` |
 | 1 本の動画の揺れを抑える | `resolve-skill stabilize in.mp4 -o out.mp4` |
 | 1 本の動画に写る人をぼかす | `resolve-skill blur in.mp4 -o out.mp4`。`out-review/` の画像を見て、[references/privacy.md](references/privacy.md) に従って見落としを直す |
+| 1 本の動画から、写り込んだ物を取り除く | `resolve-skill erase in.mp4 -o out.mp4 --set 'objects=[…]'`。[references/erase.md](references/erase.md) に従う |
 | 1 本の動画に、GPX のルートと現在地の地図を出す | `resolve-skill map in.mp4 -o out.mp4 --set track=track.gpx`。[references/map.md](references/map.md) に従う |
 | 数分の動画を短くする | `resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60` |
 | 長い動画、複数の動画、内容を相談しながら作るもの | 次の「段階を踏む編集」 |
@@ -61,12 +62,13 @@ metadata:
    下書きは声と動きだけで選んだものなので、画像を見て必ず手直しする。形式は [references/edit-plan.md](references/edit-plan.md) にある。
    `resolve-skill plan -w <作業フォルダー>` で検査し、一覧を示して、同意を `plan` に記録する。
 5. **下見**：`resolve-skill preview -w <作業フォルダー>`
-   `preview.mp4` を利用者に見てもらう。揺れの補正と地図も入っているが、場面のつなぎの重ね合わせと、ぼかしは入っていない。他人の声の候補があれば、残すかどうかを尋ねる。同意を `preview` に記録する。
+   `preview.mp4` を利用者に見てもらう。揺れの補正と地図も入っているが、場面のつなぎの重ね合わせと、ぼかしは入っていない。取り除く物を指示されていれば、`to_erase` の時刻と、`look` で範囲を重ねた画像を見せる。他人の声の候補があれば、残すかどうかを尋ねる。同意を `preview` に記録する。
 6. **見本**：`resolve-skill sample -w <作業フォルダー>`
-   処理の前（`before`）と後（`after`）で、音、揺れ、ぼかし、地図を比べてもらう。迷う所は `--variant audio.gate_db=10` や `--variant blur.target=body` で別の案を作る。
+   処理の前（`before`）と後（`after`）で、音、揺れ、ぼかし、取り除いた所、地図を比べてもらう。迷う所は `--variant audio.gate_db=10` や `--variant blur.target=body` で別の案を作る。
+   取り除く物を指示した場面は、少なくとも 1 か所が自動で入る。ほかの所も確かめるなら `--at` で指定する。
    早送りは `--at 3@0:12:30 --speed 4 --speed 8` のように、速さを変えて比べてもらう。同意を `sample` に記録する。
 7. **本番**：`resolve-skill build -w <作業フォルダー>`
-   かかる時間を先に伝える。できるのは `-draft.mp4` である。ぼかしを使ったら、利用者に見せる前に `review/` の画像をすべて見て、見落としを直す。Resolve で仕上げを続けたい利用者には `--drp` を付ける。
+   かかる時間を先に伝える。できるのは `-draft.mp4` である。ぼかしか、物の取り除きを使ったら、利用者に見せる前に `review/` の画像をすべて見て、見落としを直す。Resolve で仕上げを続けたい利用者には `--drp` を付ける。
 8. **完成**：利用者が draft を最後まで確かめたら、同意を `draft` に記録し、`resolve-skill finish -w <作業フォルダー>`
 
 「場面 12 を短く」のような直しは、`edit.json` のその場面だけを変え、4 からやり直す。

@@ -45,9 +45,9 @@
 | 素材の調査と解析 | `media.py`、`analyze.py` |
 | 要望書と構成案の検査、同意の記録、結果の使い回し | `editplan.py`、`project.py` |
 | 段階ごとの処理 | `preview.py`（下見）、`samples.py`（見本）、`build.py`（本番と完成） |
-| 段階に共通の処理 | `scenes.py`（場面、補正、ぼかし、地図）、`sound.py` と `music.py`（音）、`video.py`（中間ファイル）、`estimate.py`（時間とディスクの見込み）、`verify.py`（できた動画の検証） |
-| ぼかしと地図 | `blur.py`、`track.py`、`overlay.py` |
-| 別のプロセスで動かす計算 | `motion.py`、`people.py`、`dsp.py`、`card.py` |
+| 段階に共通の処理 | `scenes.py`（場面、補正、ぼかし、物の取り除き、地図）、`sound.py` と `music.py`（音）、`video.py`（中間ファイル）、`estimate.py`（時間とディスクの見込み）、`verify.py`（できた動画の検証） |
+| ぼかし、物の取り除き、地図 | `blur.py`、`erase.py`、`track.py`、`overlay.py` |
+| 別のプロセスで動かす計算 | `motion.py`、`people.py`、`fill.py`、`dsp.py`、`card.py` |
 | Resolve の起動と操作 | `session.py`、`inside_resolve.py` |
 | 環境の確認と追加の道具 | `environment.py` |
 

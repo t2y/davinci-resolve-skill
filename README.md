@@ -14,6 +14,7 @@ Blackmagic Design が提供するものではありません。
 | `stabilize` | カメラの回転と揺れを抑える。早送りの区間にも使える | 使える |
 | `map` | GPX の時刻と撮影の時刻を照らし合わせ、ルートと現在地の地図を要所に出す | 使える |
 | `blur` | 写っている人を探し、顔、頭、全身のどれかをぼかす。場所と時刻も指定できる | 使える |
+| `erase` | 帽子のへりのように、たまたま写り込んだ物を、言葉で指示して取り除く。隠れていた所は、前後の映像に写っている景色で埋める | 使える |
 
 各機能は、動画の種別に依存しません。
 違いはパラメーターで与え、よく使う値の組はプロファイルにまとめます。
@@ -83,6 +84,7 @@ NVIDIA の GPU があれば、`setup --gpu --yes` にすると、ぼかす人を
 ```text
 ~/Videos/hike の動画を、会話を残しながら 1 時間くらいにまとめたい
 A.mp4 の 01:30 から 03:45 までは山頂なので、早送りにしないで
+16:40 から 17:20 の左上に、帽子のへりが写り込んでいるので取り除いて
 ```
 
 1 本の動画に 1 つの機能だけを使うこともできます。
@@ -91,6 +93,7 @@ A.mp4 の 01:30 から 03:45 までは山頂なので、早送りにしないで
 resolve-skill audio in.mp4 -o out.mp4 --set gate_db=20
 resolve-skill stabilize in.mp4 -o out.mp4 --set max_zoom=1.3
 resolve-skill blur in.mp4 -o out.mp4 --set target=face
+resolve-skill erase in.mp4 -o out.mp4 --set 'objects=[{"area": [0, 0, 0.5, 0.6], "samples": [{"at": 12.5, "point": [0.05, 0.1]}]}]'
 resolve-skill map in.mp4 -o out.mp4 --set track=track.gpx
 resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60
 ```
@@ -108,7 +111,7 @@ resolve-skill condense in.mp4 -o out.mp4 --set target_seconds=60
 | [ONNX Runtime](https://onnxruntime.ai) | MIT | モデルの実行 |
 | [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX)（[OpenCV Zoo](https://github.com/opencv/opencv_zoo) の配布版） | Apache-2.0 | 人の検出 |
 | [RTMPose](https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose) | Apache-2.0 | 頭の位置の推定 |
-| [OpenCV](https://opencv.org) | Apache-2.0 | 揺れの測定と補正、ぼかし |
+| [OpenCV](https://opencv.org) | Apache-2.0 | 揺れの測定と補正、ぼかし、物の取り除き |
 | NVIDIA の CUDA のライブラリー（`setup --gpu` だけ） | NVIDIA の利用許諾 | GPU での検出 |
 | [NumPy](https://numpy.org) | BSD-3-Clause | 音声と揺れの計算 |
 

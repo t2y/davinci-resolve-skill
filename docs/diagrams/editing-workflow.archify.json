@@ -114,7 +114,7 @@
       "lane": "agent",
       "type": "security",
       "label": "見落としの確認",
-      "sublabel": "ぼかしを使ったとき"
+      "sublabel": "ぼかしか取り除きのとき"
     },
     {
       "id": "watch",

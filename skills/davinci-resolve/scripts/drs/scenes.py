@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from fractions import Fraction
 
-from . import blur, overlay, track
+from . import blur, erase, overlay, track
 from .media import frame_step, last_frame, scene_frames
 from .project import Project
 from .sound import check_music
@@ -57,12 +57,15 @@ def shots(project: Project, plan: dict, scenes: list, signals: dict, size: dict,
     with ThreadPoolExecutor(threads()) as pool:
         fixes = list(pool.map(lambda w: measure_fix(project, w, signals[w["source"]]["proxy"]), wholes))
     hides = _hidden(project, wholes, signals) if hide else [None] * len(scenes)
-    return [Shot(s, *w, Effects(fix, found, scene_card(project, s, size, signals))) for s, w, fix, found in zip(scenes, wide, fixes, hides)]
+    gone = erase.erase_all(project, wholes, size, [signals[w["source"]]["proxy"] for w in wholes]) if hide else [None] * len(scenes)
+    return [Shot(s, *w, Effects(fix, found, scene_card(project, s, size, signals), away)) for s, w, fix, found, away in zip(scenes, wide, fixes, hides, gone)]
 
 
 def report(rows: list) -> dict:
-    scenes, effects = [s for s, _ in rows], [e for _, e in rows]
-    return {"stabilized": stable_table(scenes, [e.fix for e in effects]), "blurred": blur.table(scenes, [e.hide for e in effects]),
+    scenes, wholes, effects = [s for s, _, _ in rows], [w for _, w, _ in rows], [e for _, _, e in rows]
+    gone = erase.table(scenes, wholes, [e.gone for e in effects])
+    return {**({"erased": gone} if any(e.gone for e in effects) else {}),
+            "stabilized": stable_table(scenes, [e.fix for e in effects]), "blurred": blur.table(scenes, [e.hide for e in effects]),
             "map": map_table(scenes, [e.card for e in effects])}
 
 

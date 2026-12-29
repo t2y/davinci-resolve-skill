@@ -82,6 +82,20 @@ def check_areas(where: str, params: dict, start: float, end: float) -> None:
             raise SkillError(f"{where}の blur.add の時刻が、場面の外です。素材の中の時刻で指定してください: {area['points']}")
 
 
+def check_objects(where: str, params: dict, sources: list, source=None, start: float = 0, end: float = math.inf) -> None:
+    """手本の素材を番号にそろえ、使えない指定を、時間のかかる処理の前に断る。"""
+    for o in params["erase"]["objects"]:
+        if o.get("from", start) >= end or o.get("to", end) <= start:
+            raise SkillError(f"{where}の erase.objects の時刻が、場面の外です。素材の中の時刻で指定してください: {o['name']}")
+        for s in o["samples"]:
+            if s["source"] is None and source is None and len(sources) > 1:
+                raise SkillError(f"{where}の erase.objects の samples に、手本を取る素材を source で書いてください: {o['name']}")
+            found = find_source(sources, s["source"] or source or sources[0]["id"])
+            if s["at"] >= found["duration"]:
+                raise SkillError(f"{where}の erase.objects の手本の時刻が、素材の長さ {hms(found['duration'])} を超えています: {o['name']}")
+            s["source"] = found["id"]
+
+
 def check_plan(plan: dict, sources: list, wanted: list = ()) -> dict:
     if not isinstance(plan, dict) or not isinstance(plan.get("scenes"), list) or not plan["scenes"]:
         raise SkillError("構成案に scenes がありません")
@@ -94,6 +108,9 @@ def check_plan(plan: dict, sources: list, wanted: list = ()) -> dict:
     base = resolve_params(REGISTRY, *layers)
     if base["blur"]["add"]:
         raise SkillError("blur.add は、その場面の params に書いてください。全体に書くと、どの素材の時刻か決まりません")
+    if any("from" in o or "to" in o for o in base["erase"]["objects"]):
+        raise SkillError("erase.objects の from と to は、その場面の params に書いてください。全体に書くと、どの素材の時刻か決まりません")
+    check_objects("全体", base, sources)
     scenes, seen = [], set()
     for i, raw in enumerate(plan["scenes"], 1):
         where = f"{i} 番目の場面"
@@ -132,6 +149,7 @@ def check_plan(plan: dict, sources: list, wanted: list = ()) -> dict:
                 if parse_time(b) <= start or parse_time(a) >= end:
                     raise SkillError(f"{where}の audio.{name} の {a} から {b} は、場面の外です。素材の中の時刻で指定してください")
         check_areas(where, params, start, end)
+        check_objects(where, params, sources, raw["source"], start, end)
         scenes.append({"id": sid, "source": raw["source"], "start": start, "end": min(end, limit), "kind": kind,
                        "speed": speed, "params": params, "reason": raw.get("reason", "")})
     check_highlights(wanted, scenes, sources)

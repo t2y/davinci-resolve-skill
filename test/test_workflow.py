@@ -24,6 +24,7 @@ from drs.util import SkillError, file_sha256, private_dir, write_json
 from drs.verify import verify
 
 from .helpers import TOOL_PYTHON, TempCase, ffmpeg, make_video
+from .test_erase import cover, scenery
 
 QUOTE = "これで進めてください"
 
@@ -448,6 +449,55 @@ class WorkflowTest(TempCase):
         build.build(self.project, overwrite=True)
         self.assertEqual(used(), given)
         self.assertTrue(all(f.is_file() for f in given), "前に渡したプロジェクトが使うファイルは消さない")
+
+    @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
+    def test_写り込んだ物を_下見で知らせ_見本と本番で取り除く(self):
+        self.still_motion()
+        raw = b"".join(f.tobytes() for f in cover(scenery(180), lambda i: 45 <= i < 90))
+        (self.tmp / "hat").mkdir()
+        self.video = self.tmp / "hat" / "B_20260101_100000.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "640x360", "-r", "30", "-i", "-", "-f", "lavfi", "-i", "sine=f=440:d=6",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", "-pix_fmt", "yuv420p", "-c:a", "aac", str(self.video)], input=raw, check=True)
+        self.project = Project(self.tmp / "hat-work")
+        self.project.create([self.tmp / "hat"], "default")
+        self.fake_analysis()
+        self.set_brief(5)
+        write_json(self.project.folder / "edit.json", {"title": "試し", "params": {"condense": {"target_seconds": 5}, "stabilize": {"method": "off"}}, "scenes": [
+            {"id": 1, "source": "s01", "start": 1, "end": 4, "kind": "normal", "params": {"erase": {"objects": [
+                {"name": "へり", "area": [0, 0, 0.5, 0.6], "samples": [{"at": 2, "point": [0.03, 0.04]}]}]}}},
+            {"id": 2, "source": "s01", "start": 4, "end": 5.8, "kind": "normal"}]})
+        # 帽子の色の、左上の明るさ
+        light = lambda file, at: subprocess.run(["ffmpeg", "-v", "error", "-ss", str(at), "-i", file, "-vf", "crop=80:40:5:5,scale=1:1:flags=area", "-frames:v", "1",
+                                                 "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout[0]
+        with mock.patch.object(environment, "venv_python", lambda: TOOL_PYTHON):
+            self.approve("brief", "plan")
+            [row] = preview.preview(self.project)["to_erase"]
+            self.assertEqual(row["scene"], 1)
+            for got, want in zip(row["shown"][0], (1.5, 3), strict=True):
+                self.assertAlmostEqual(got, want, delta=0.15)
+            seen = preview.look(self.project, self.tmp / "look.jpg", (1, 2.2), count=1)
+            self.assertTrue(seen["shows_erase"])
+            red = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.tmp / "look.jpg"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                                               capture_output=True, check=True).stdout, np.uint8).reshape(-1, 3).astype(int)
+            self.assertGreater(((red[:, 0] > 200) & (red[:, 1:].max(1) < 70)).sum(), 300)
+            self.approve("preview")
+            # 場所を指定しなくても、取り除く場面を見比べられるようにする
+            with mock.patch.object(samples, "pick_samples", lambda *a, **k: [(2, 4)]):
+                chosen = samples.sample(self.project, length=5)["samples"]
+            self.assertEqual([m["scene"] for m in chosen], [2, 2, 1, 1])
+            self.assertEqual([r["result"] for r in chosen[3]["erased"]], ["取り除いた"])
+            made = samples.sample(self.project, [(1, 1)], length=5)["samples"]
+            self.assertEqual([m["case"] for m in made], ["before", "after"])
+            before, after = (light(m["file"], 1) for m in made)
+            self.assertLess(before, 40)
+            self.assertGreater(after, 80)
+            self.assertEqual([r["result"] for r in made[1]["erased"]], ["取り除いた"])
+            self.assertNotIn("erased", made[0])
+            self.approve("sample")
+            done = build.build(self.project)
+        self.assertGreater(light(done["file"], 1), 80)
+        self.assertEqual([(r["scene"], r["result"]) for r in done["erased"]], [(1, "取り除いた")])
+        self.assertTrue(done["review"]["sheets"])
 
     def test_書き出しに失敗したら_続け方を知らせる(self):
         self.ready()
