@@ -540,7 +540,11 @@ def _teach(samples, width, height):
 def marks_job(job):
     cv2.setNumThreads(1)
     width, height, count = job["width"], job["height"], job["count"]
-    objects = [(_zone(o["area"], width, height), _teach(o["samples"], width, height), o["from"], o["to"]) for o in job["objects"]]
+    # 時刻だけが違う指示は、同じ物なので、1 回だけ探す
+    spans = {}
+    for o in job["objects"]:
+        spans.setdefault(json.dumps([o["area"], o["samples"]]), (o, []))[1].append((o["from"], o["to"]))
+    objects = [(_zone(o["area"], width, height), _teach(o["samples"], width, height), times) for o, times in spans.values()]
     source = stream(job["read"], width * height * 3)
     held, at, over = [], 0, False
     fronts, backs, sizes, coarse = ([[] for _ in objects] for _ in range(4))
@@ -553,7 +557,7 @@ def marks_job(job):
             held.append(np.frombuffer(raw, np.uint8).reshape(height, width, 3))
         lead = len(fronts[0]) - at
         fresh = len(held) if over else len(held) - LAP
-        for n, (zone, model, _, _) in enumerate(objects):
+        for n, (zone, model, _) in enumerate(objects):
             for i, mask in enumerate(find(held, zone, model, job["threads"])[:fresh] if held else []):
                 if i < lead:
                     continue
@@ -568,15 +572,16 @@ def marks_job(job):
         raise RuntimeError("映像を読めませんでした")
     whole = [[f | b if mine else f for f, b, mine in zip(front, back, belongs(np.array(size), np.array(rough)))]
              for front, back, size, rough in zip(fronts, backs, sizes, coarse)]
-    zones = [np.packbits(zone, axis=-1) for zone, _, _, _ in objects]
+    zones = [np.packbits(zone, axis=-1) for zone, _, _ in objects]
     seen = [np.bitwise_or.reduce(masks) for masks in zip(*whole)]
-    gone = [np.bitwise_or.reduce([m & zone * np.uint8(a <= i <= b) for m, zone, (_, _, a, b) in zip(masks, zones, objects)]) for i, masks in enumerate(zip(*whole))]
+    wanted = [[any(a <= i <= b for a, b in times) for i in range(len(seen))] for _, _, times in objects]
+    gone = [np.bitwise_or.reduce([m & zone * np.uint8(on[i]) for m, zone, on in zip(masks, zones, wanted)]) for i, masks in enumerate(zip(*whole))]
     # 画面の端から数画素だけ出ているコマは、見つけられない。景色として借りると、筋になって残る
     covered = np.array([np.unpackbits(m, axis=-1)[:, :width].mean() > COVERED for m in seen])
     shown = np.uint8(~covered)[:, None, None]
     seen, gone = (_lasting(np.array(v) * shown) for v in (seen, gone))
     seen = [np.full_like(m, 255) if c else m for m, c in zip(seen, covered)]
-    lost = [bool(c) and any(a <= i <= b for _, _, a, b in objects) for i, c in enumerate(covered)]
+    lost = [bool(c) and any(on[i] for on in wanted) for i, c in enumerate(covered)]
     np.savez(job["out"], gone=np.array(gone) * shown, seen=np.array(seen), lost=np.array(lost), width=width)
     ys, xs = np.where(np.unpackbits(np.bitwise_or.reduce([m for m, c in zip(seen, covered) if not c] or seen), axis=-1)[:, :width])
     reach = [xs.min() / width, ys.min() / height, (xs.max() + 1) / width, (ys.max() + 1) / height] if len(xs) else None
