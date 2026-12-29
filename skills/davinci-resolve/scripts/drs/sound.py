@@ -134,7 +134,7 @@ def scene_tracks(project: Project, scenes: list, signals: dict, balance: dict | 
         key = [raw[i].name, raw[i - 1].name if i else None, {k: v for k, v in job.items() if k not in ("wav", "before")}]
         wavs.append(project.cached("track", key, ".wav", lambda o, job=job: dsp("join", {**job, "out": str(o)}, timeout=600)))
     levels = music.plan_levels(scenes)
-    songs = music.playlist(project, shared["music"]) if music.wanted(scenes) else None
+    songs = music.playlist(project, shared["music"], shared["music_seed"], levels[-1][0] / RATE) if music.wanted(scenes) else None
     talk = shared["target_lufs"]
     if songs:
         if balance:

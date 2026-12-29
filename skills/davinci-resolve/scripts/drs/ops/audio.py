@@ -9,7 +9,8 @@ OPERATION = Operation(
     params={
         "normal": Param("choice", "voice", "等速の区間の音。voice は声を整える、original は元のまま", choices=_TREATMENT),
         "fast": Param("choice", "ambience", "早送りの区間の音", choices=("ambience", "music", "mute")),
-        "music": Param("path", None, "曲のファイルか、曲を入れたフォルダー。フォルダーの曲は名前の順につなぎ、足りなければ繰り返す", whole=True),
+        "music": Param("path", None, "曲のファイルか、曲を入れたフォルダー。フォルダーの曲をつなぎ、足りなければ繰り返す", whole=True),
+        "music_seed": Param("integer", 0, "曲の順番を決める番号。番号ごとに違う順番になる。0 は名前の順", 0, 999999, whole=True),
         "music_db": Param("number", -10, "music を選んだ区間の曲の大きさ (会話との差、dB)", -60, 6),
         "music_under_db": Param("number", -60, "ほかの区間でも小さく流し続ける曲の大きさ (会話との差、dB)。-60 は流さない", -60, 6),
         "music_fade": Param("number", 1.5, "曲の音量を変えるときにかける時間 (秒)", 0.1, 10, whole=True),

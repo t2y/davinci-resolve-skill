@@ -4,7 +4,7 @@ import wave
 from fractions import Fraction
 from pathlib import Path
 
-from .util import SkillError, run
+from .util import SkillError, digest, run
 
 SUFFIXES = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus"}
 RATE = 48000
@@ -55,18 +55,37 @@ def _length(path: Path) -> int:
         return w.getnframes()
 
 
-def playlist(project, where: str | None) -> dict | None:
+def shuffled(names: list, seed: int, turn: int) -> list:
+    """乱数の並べ替えは Python の版で変わることがあり、下見で聞いた順番が本番で変わりかねない。"""
+    return sorted(range(len(names)), key=lambda i: digest([seed, turn, names[i]]))
+
+
+def _order(names: list, seed: int, turns: int) -> list:
+    order = []
+    for turn in range(turns):
+        one = shuffled(names, seed, turn)
+        if order and len(one) > 1 and one[0] == order[-1]:
+            one[:2] = one[1::-1]
+        order += one
+    return order
+
+
+def playlist(project, where: str | None, seed: int = 0, seconds: float = 0) -> dict | None:
     files = find(where)
     if not files:
         return None
     waves = [project.cached("music", [stamp([f]), CHAIN, LEVEL], ".wav", lambda out, f=f: _even(f, out)) for f in files]
     counts = [_length(w) for w in waves]
     lap = min(int(JOIN * RATE), min(counts) // 3)
+    once = sum(counts) - lap * len(counts)
+    # 最後まで並べておかないと、終わりの近くで最初の並びに戻る
+    order = _order([f.name for f in files], seed, int(seconds * RATE // once) + 1) if seed else range(len(files))
     starts, at = [], 0
-    for n in counts:
+    for i in order:
         starts.append(at)
-        at += n - lap
-    return {"files": [str(w) for w in waves], "names": [f.name for f in files], "starts": starts, "counts": counts, "lap": lap, "loop": at}
+        at += counts[i] - lap
+    return {"files": [str(waves[i]) for i in order], "names": [files[i].name for i in order], "starts": starts, "counts": [counts[i] for i in order],
+            "lap": lap, "loop": at, "once": once}
 
 
 def level(scene: dict) -> float:
@@ -90,5 +109,6 @@ def wanted(scenes: list) -> bool:
 def summary(songs: dict | None, seconds: float) -> dict | None:
     if not songs:
         return None
-    once = songs["loop"] / RATE
-    return {"songs": songs["names"], "minutes": round(once / 60, 1), "times_played": round(seconds / once, 1)}
+    once = songs["once"] / RATE
+    played = [n for n, at in zip(songs["names"], songs["starts"]) if at < seconds * RATE]
+    return {"songs": played, "minutes": round(once / 60, 1), "times_played": round(seconds / once, 1)}

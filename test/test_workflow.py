@@ -366,13 +366,13 @@ class WorkflowTest(TempCase):
     def test_曲を足すと_もう一度聞いてもらう(self):
         folder = self.tmp / "bgm"
         folder.mkdir()
-        ffmpeg("-f", "lavfi", "-i", "sine=f=900:d=10", folder / "a.mp3")
+        ffmpeg("-f", "lavfi", "-i", "sine=f=900:d=5", folder / "a.mp3")
         self.set_plan(8, audio={"fast": "music", "music": str(folder)})
         self.approve("brief", "plan")
         made = preview.preview(self.project)
         self.assertEqual((made["music"]["songs"], made["music"]["times_played"] > 0), (["a.mp3"], True))
         self.approve("preview")
-        ffmpeg("-f", "lavfi", "-i", "sine=f=500:d=10", folder / "b.mp3")
+        ffmpeg("-f", "lavfi", "-i", "sine=f=500:d=5", folder / "b.mp3")
         self.assertFalse(self.project.approved("plan"))
         self.approve("plan")
         with self.assertRaisesRegex(SkillError, "下見がまだ"):
@@ -992,6 +992,19 @@ class WorkflowTest(TempCase):
         got = cli._suggest(self.project, {"condense": {"target_seconds": 8, "min_scene": 1, "keep": [[2, 4]], "skip": [[9, 12]]}}, {})
         self.assertTrue(any(s["kind"] == "normal" and s["start"] <= 2 and s["end"] >= 4 for s in got["scenes"]))
         self.assertFalse(any(s["end"] > 9 for s in got["scenes"]))
+
+    def test_曲の順番は動画ごとに変わり_作り直しても変わらない(self):
+        other = Project(self.tmp / "other")
+        other.create([self.video], "default")
+        write_json(other.folder / "brief.json", self.project.brief())
+        condense = {"condense": {"target_seconds": 8, "min_scene": 1}}
+        seed = lambda project, **audio: cli._suggest(project, {**condense, **({"audio": audio} if audio else {})}, {})["params"]["audio"]["music_seed"]
+        signals = analyze.load_signals(self.project)
+        with mock.patch.object(cli, "load_signals", lambda project: signals):
+            self.assertGreater(seed(self.project), 0)
+            self.assertEqual(seed(self.project), seed(self.project))
+            self.assertNotEqual(seed(self.project), seed(other))
+            self.assertEqual(seed(self.project, music_seed=0), 0)
 
     def test_素材のフォルダーには書かない(self):
         with self.assertRaisesRegex(SkillError, "空ではありません"):

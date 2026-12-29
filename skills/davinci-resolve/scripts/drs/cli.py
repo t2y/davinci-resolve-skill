@@ -18,7 +18,7 @@ from .ops import REGISTRY
 from .ops.condense import suggest
 from .params import load_profile, parse_set, resolve_params
 from .project import STAGES, Project, need_space
-from .util import SkillError, cache_root, hms, info, parse_time, place, private_dir, read_json, run, write_json
+from .util import SkillError, cache_root, digest, hms, info, parse_time, place, private_dir, read_json, run, write_json
 from .verify import verify
 from .video import Effects, measure_fix, motion_file, render_scene
 
@@ -95,6 +95,8 @@ def _suggest(project, changes, overrides):
         o["keep"] = [*o.get("keep", []), [h["start"], h["end"]]]
         o["names"] = [*o.get("names", []), [h["start"], h["end"], h["name"]]]
     scenes = suggest([load_signals(project)[s["id"]] for s in project.sources()], resolved["condense"], overrides)
+    # どの動画も同じ曲で始まらないようにする。作り直しても、聞いてもらった順番を変えない
+    params.setdefault("audio", {}).setdefault("music_seed", int(digest(str(project.folder)), 16) % 999999 + 1)
     return {"title": project.folder.name, "profile": profile, "params": params, "scenes": scenes}
 
 

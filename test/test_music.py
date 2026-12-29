@@ -74,6 +74,47 @@ class MusicTest(TempCase):
                 self.assertEqual(len(dsp.song_slice(more, near, 100)), 100)
         self.assertGreater(more["loop"], songs["loop"])
 
+    def test_番号ごとに順番が変わり_周の変わり目で同じ曲が続かない(self):
+        names = [f"{c}.mp3" for c in "abcdefgh"]
+        orders = {seed: music._order(names, seed, 4) for seed in range(1, 200)}
+        for seed, order in orders.items():
+            turns = [order[i:i + 8] for i in range(0, 32, 8)]
+            for turn in turns:
+                self.assertEqual(sorted(turn), list(range(8)))
+            self.assertTrue(all(a != b for a, b in zip(order, order[1:])), seed)
+            self.assertGreater(len({tuple(t) for t in turns}), 1)
+            self.assertEqual(music._order(names, seed, 2), order[:16])  # 動画を延ばしても、前の順番は変わらない
+        self.assertGreater(len({tuple(o[:8]) for o in orders.values()}), 190)
+        self.assertEqual({o[0] for o in orders.values()}, set(range(8)))
+        self.assertEqual(music._order(names[:1], 5, 3), [0, 0, 0])
+        self.assertTrue(all(a != b for seed in range(1, 50) for o in [music._order(names[:2], seed, 6)] for a, b in zip(o, o[1:])))
+
+    def test_動画の終わりまで_並べた順に流れる(self):
+        folder = self.tmp / "bgm"
+        folder.mkdir()
+        for i, name in enumerate("abc"):
+            ffmpeg("-f", "lavfi", "-i", f"sine=f={300 * (i + 1)}:d=6", folder / f"{name}.wav")
+        make_video(self.tmp / "v.mp4", 2)
+        project = Project(self.tmp / "work")
+        project.create([self.tmp / "v.mp4"], "default")
+        plain = music.playlist(project, str(folder), 0, 50)
+        self.assertEqual(plain["names"], ["a.wav", "b.wav", "c.wav"])
+        songs = music.playlist(project, str(folder), 7, 50)
+        self.assertEqual(songs["once"], plain["loop"])
+        self.assertGreater(songs["loop"], 50 * RATE)
+        shown = music.summary(songs, 50)
+        self.assertEqual(shown["minutes"], music.summary(plain, 50)["minutes"])
+        self.assertEqual(shown["times_played"], music.summary(plain, 50)["times_played"])
+        self.assertEqual(shown["songs"], songs["names"][:len(shown["songs"])])
+        heard = []
+        for name, at in zip(songs["names"], songs["starts"]):
+            if at >= 47 * RATE:
+                break
+            tone = np.abs(np.fft.rfft(dsp.song_slice(songs, at + int(2.5 * RATE), RATE // 2)[:, 0]))
+            heard.append("abc"[round(np.argmax(tone) * 2 / 300) - 1] + ".wav")
+        self.assertGreater(len(heard), 9)
+        self.assertEqual(heard, shown["songs"][:len(heard)])
+
     def test_会話との音量の差が_指定どおりになる(self):
         """混ぜたあとで分けて測れるように、会話と曲を別の高さの音にする。"""
         from drs import sound
@@ -87,7 +128,7 @@ class MusicTest(TempCase):
         [source] = project.sources()
         n = int(40 / dsp.BLOCK)
         np.savez(self.tmp / "voice.npz", prob=np.ones((2, n)), level=np.full((2, n), -21.0), mode="shared", bank=np.zeros((0, 0)))
-        audio = {"normal": "original", "fast": "music", "music": str(folder), "music_db": -10, "music_under_db": -24, "music_fade": 1.5, "mute": [], "restore": [],
+        audio = {"normal": "original", "fast": "music", "music": str(folder), "music_seed": 0, "music_db": -10, "music_under_db": -24, "music_fade": 1.5, "mute": [], "restore": [],
                  "ambience_db": -90, "gate_db": 0, "voice_isolation": 0, "mics": "auto", "target_lufs": -14}
         scenes = [{"id": i, "kind": kind, "speed": 1, "start": i * 10, "first": i * 300, "end_frame": i * 300 + 300, "out": 300, "at": i * 300, "fps": "30/1", "file": source,
                    "params": {"audio": audio}} for i, kind in enumerate(("fast", "normal", "fast"))]
@@ -117,7 +158,7 @@ class MusicTest(TempCase):
         project = Project(self.tmp / "work")
         project.create([self.tmp / "v.mp4"], "default")
         [source] = project.sources()
-        audio = {"normal": "original", "fast": "music", "music": str(folder), "music_db": -10, "music_under_db": -60, "music_fade": 1.5, "mute": [], "restore": [],
+        audio = {"normal": "original", "fast": "music", "music": str(folder), "music_seed": 0, "music_db": -10, "music_under_db": -60, "music_fade": 1.5, "mute": [], "restore": [],
                  "ambience_db": -90, "gate_db": 0, "voice_isolation": 0, "mics": "auto", "target_lufs": -14}
         scenes = [{"id": i, "kind": kind, "speed": 1, "start": i * 10, "first": i * 300, "end_frame": i * 300 + 300, "out": 300, "at": i * 300, "fps": "30/1", "file": source,
                    "params": {"audio": audio}} for i, kind in enumerate(("normal", "fast", "normal"))]
