@@ -16,7 +16,7 @@ from .helpers import SCRIPTS, TempCase, google_python, make_video
 
 GOOGLE_PYTHON = google_python()
 META = {"title": "試しの題名", "description": "説明", "tags": ["a b"], "category_id": "19", "made_for_kids": False, "contains_synthetic_media": False}
-SECRETS = (TOKEN, SESSION, "SECRET-refresh", "SECRET-client")
+SECRETS = (TOKEN, SESSION, "SECRET-refresh", "SECRET-client", "SECRET-code")
 QUOTE = "この内容で上げてください"
 
 
@@ -149,7 +149,7 @@ class ApiCase(TempCase):
         return server
 
     def start(self, *args, **job):
-        job = json.dumps({**job, "url": self.server.url, "scripts": str(SCRIPTS), "umask": 0, "waits": str(self.tmp / "waits.json")})
+        job = json.dumps({"consent": "yes", **job, "url": self.server.url, "scripts": str(SCRIPTS), "umask": 0, "waits": str(self.tmp / "waits.json")})
         return subprocess.Popen([GOOGLE_PYTHON, Path(__file__).with_name("fake_youtube.py"), job, *map(str, args)],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
@@ -232,6 +232,29 @@ class UploadTest(ApiCase):
         self.assertTrue(self.send()["already_uploaded"])
         self.assertTrue(self.show()["already_uploaded"])
         self.assertEqual(server.count("insert"), 1)
+        self.arrived()
+
+    def test_位置の問い合わせを断られても_続きを尋ねられるようにしておく(self):
+        for fault, status, reason, sends in (("lost", 403, "rateLimitExceeded", 0), ("lost", 429, "rateLimitExceeded", 0),
+                                             ("lost", 400, "badRequest", 0), ("drop", 429, "rateLimitExceeded", 1)):
+            with self.subTest(fault=fault, status=status):
+                os.utime(self.video, ns=(1, self.video.stat().st_mtime_ns + 1))
+                server = self.serve(fault)
+                server.refusals = [(status, reason)]
+                self.show()
+                self.send(code=1)
+                self.assertIn(str(status), self.err)
+                before = server.count("send")
+                self.assertEqual(self.send()["video_id"], "VIDEO1")
+                self.assertEqual((server.count("insert"), server.count("send") - before), (1, sends))
+                self.arrived()
+
+    def test_中身を送って一時的に断られても_続きから送る(self):
+        server = self.serve(403)
+        self.show()
+        self.send(code=1)
+        self.send()
+        self.assertEqual((server.count("insert"), server.count("send")), (1, 2))
         self.arrived()
 
     def test_進まなければ間を延ばしながら10回で止まる(self):
@@ -363,8 +386,12 @@ class AccountTest(ApiCase):
         before = {p.name: p.read_bytes() for p in self.folder.iterdir()}
         self.call("auth", "login", "--client", self.client(), code=1)
         self.assertIn("別のチャンネル", self.err)
-        self.call("auth", "login", "--client", self.client(), code=1, granted=1)
+        self.server.granted = youtube.SCOPES[0]
+        self.call("auth", "login", "--client", self.client(), code=1)
         self.assertIn("許可が足りません", self.err)
+        for consent, message in (("no", "許可が選ばれなかった"), ("silent", "時間内に"), ("none", "ブラウザーを開けません")):
+            self.call("auth", "login", "--client", self.client(), code=1, consent=consent)
+            self.assertIn(message, self.err)
         self.call("auth", "login", "--client", self.client("web"), code=1)
         self.assertIn("Desktop app", self.err)
         self.assertEqual({p.name: p.read_bytes() for p in self.folder.iterdir()}, before)

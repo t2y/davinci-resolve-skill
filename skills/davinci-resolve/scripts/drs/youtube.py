@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import time
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 
@@ -25,6 +26,7 @@ CHUNK_UNIT = 256 * 1024
 TRIES = 10
 LONGEST_WAIT = 64  # 秒
 REPORT_EVERY = 5  # 秒
+LOGIN_TIMEOUT = 600  # 秒
 TEXT = {"title", "description", "category_id"}
 FLAGS = {"made_for_kids", "contains_synthetic_media"}
 HINTS = {
@@ -140,7 +142,8 @@ def connect(profile: str) -> tuple:
 
 
 def login(a) -> dict:
-    from google_auth_oauthlib.flow import InstalledAppFlow
+    from google_auth_oauthlib.flow import InstalledAppFlow, WSGITimeoutError
+    from oauthlib.oauth2 import AccessDeniedError
 
     folder = profile_folder(a.profile)
     saved = folder / "client.json"
@@ -150,11 +153,22 @@ def login(a) -> dict:
     flow = InstalledAppFlow.from_client_config(client, SCOPES)
     info("ブラウザーで認証してください。アカウントを選ぶ画面では、上げる先のチャンネルを選びます")
     # ライブラリーが認証の URL を標準出力に書くので、JSON に混ざらないようにする
-    with contextlib.redirect_stdout(sys.stderr):
-        creds = flow.run_local_server(host="127.0.0.1", port=0, timeout_seconds=600, prompt="select_account consent",
-                                      authorization_prompt_message="ブラウザーが開かなければ、次の URL を開いてください:\n{url}")
+    lacking = "必要な許可が足りません。もう一度実行し、求められた許可をすべて選んでください"
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            creds = flow.run_local_server(host="127.0.0.1", port=0, timeout_seconds=LOGIN_TIMEOUT, prompt="select_account consent",
+                                          authorization_prompt_message="ブラウザーが開かなければ、次の URL を開いてください:\n{url}")
+    except Warning:
+        # 許可の一部だけを選ぶと、oauthlib は警告の型をそのまま例外として投げる
+        raise SkillError(lacking) from None
+    except AccessDeniedError:
+        raise SkillError("ブラウザーで許可が選ばれなかったので、認証していません。もう一度実行してください") from None
+    except WSGITimeoutError:
+        raise SkillError("時間内に認証が終わりませんでした。もう一度実行してください") from None
+    except webbrowser.Error:
+        raise SkillError("ブラウザーを開けません。画面のある端末で実行してください") from None
     if not creds.refresh_token or not set(SCOPES) <= set(creds.granted_scopes or creds.scopes or []):
-        raise SkillError("必要な許可が足りません。もう一度実行し、求められた許可をすべて選んでください")
+        raise SkillError(lacking)
     found = my_channel(service(creds))
     bound = folder / "channel.json"
     if bound.is_file() and read_private(bound)["id"] != found["id"]:
@@ -461,7 +475,7 @@ def send(creds, youtube, folder: Path, file: dict, body: dict, record: dict, sav
     fresh = time.monotonic()
     with open(file["path"], "rb") as stream:
         while True:
-            request, reply = None, None
+            request, reply, sending = None, None, False
             try:
                 if time.monotonic() - fresh > 60:
                     refresh(creds, folder)
@@ -488,6 +502,7 @@ def send(creds, youtube, folder: Path, file: dict, body: dict, record: dict, sav
                 if failures and reply is not None and "retry-after" in reply:
                     wait(failures, reply)
                 # ライブラリーのやり直しは、2 回目に空の中身を送る
+                sending = True
                 _, done = request.next_chunk(num_retries=0)
                 if done:
                     return done
@@ -500,10 +515,13 @@ def send(creds, youtube, folder: Path, file: dict, body: dict, record: dict, sav
                 if status in (404, 410) and record.get("uri"):
                     return find_lost(youtube, file, record, save)
                 if status not in (500, 502, 503, 504):
-                    if status != 401:
-                        # 断られたセッションは、続きを送っても同じ答えになる
+                    if sending and status == 400:
+                        # 動画の中身が断られたので、続きは送れず、動画もできていない
                         record["uri"] = None
                         save()
+                    elif record.get("uri"):
+                        # ここで URI を捨てると、上がり終えていても、次の実行が同じ動画をもう 1 本作る
+                        info("送信の記録は残しました。時間をおいて同じコマンドを実行すると、届いた所を尋ねて続けます")
                     raise
                 cause = explain(e)
             except network_errors() as e:

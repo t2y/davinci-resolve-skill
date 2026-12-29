@@ -7,15 +7,18 @@ import re
 import sys
 import threading
 import time
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import urlopen
 
+SCOPES = [f"https://www.googleapis.com/auth/youtube.{name}" for name in ("upload", "readonly")]
 TOKEN, SESSION = "SECRET-access", "SECRET-session"
 
 
 class Server(ThreadingHTTPServer):
-    """`faults` は、中身を送る要求ごとに順に起こすこと。"""
+    """`faults` は中身を送る要求ごとに、`refusals` は位置の問い合わせごとに、順に起こすこと。"""
 
     daemon_threads = True
 
@@ -23,7 +26,7 @@ class Server(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.faults, self.channel, self.privacy = list(faults), channel, "private"
         self.data, self.total, self.bodies, self.calls, self.videos, self.dead = bytearray(), 0, [], [], [], False
-        self.act, self.stuck = None, False
+        self.act, self.stuck, self.refusals, self.granted = None, False, [], " ".join(SCOPES)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     @property
@@ -83,7 +86,8 @@ class Handler(BaseHTTPRequestHandler):
             s.calls.append("token")
             if s.faults[:1] == ["revoked"]:
                 return self.reply(400, {"error": "invalid_grant", "error_description": "SECRET-refresh"})
-            return self.reply(200, {"access_token": TOKEN, "expires_in": 3600, "token_type": "Bearer"})
+            first = {"refresh_token": "SECRET-refresh", "scope": s.granted} if b"authorization_code" in raw else {}
+            return self.reply(200, {"access_token": TOKEN, "expires_in": 3600, "token_type": "Bearer", **first})
         s.calls.append("insert")
         if s.faults[:1] == ["quota"]:
             s.faults.pop(0)
@@ -101,13 +105,15 @@ class Handler(BaseHTTPRequestHandler):
             s.dead = True
             self.rfile.read(left)
             return self.refuse(404, "notFound")
+        if not sent and s.refusals:
+            return self.refuse(*s.refusals.pop(0))
         if sent and s.stuck:
             return self.drop()
         if sent:
             if int(sent[1]) != len(s.data):
                 self.rfile.read(left)
                 return self.refuse(400, "badRequest")
-            stop = left // 2 if fault in ("drop", "act", 503, 401, 400) else 0
+            stop = left // 2 if fault in ("drop", "act", 503, 401, 403, 400) else 0
             while left > stop:
                 data = self.rfile.read(min(65536, left - stop))
                 s.data += data
@@ -119,8 +125,8 @@ class Handler(BaseHTTPRequestHandler):
                 left -= len(data)
             if left:
                 return
-            if fault in (503, 401, 400):
-                return self.refuse(fault, {503: "backendError", 401: "authError", 400: "badRequest"}[fault])
+            if fault in (503, 401, 403, 400):
+                return self.refuse(fault, {503: "backendError", 401: "authError", 403: "rateLimitExceeded", 400: "badRequest"}[fault])
         if len(s.data) == s.total:
             if not s.videos or s.videos[-1].get("session") != len(s.bodies):
                 s.finish()
@@ -147,16 +153,25 @@ def main():
         http.request = lambda uri, *a, **k: send(re.sub(r"^https://[^/]+", job["url"], uri), *a, **k)
         return http
 
-    def approve(flow, **options):
-        print(options["authorization_prompt_message"].format(url="http://example.com/consent"))
-        from google.oauth2.credentials import Credentials
+    class Browser:
+        """利用者の代わりに、許可の画面で選んだ結果だけを返す。"""
 
-        return Credentials(TOKEN, "SECRET-refresh", token_uri=f"{job['url']}/token", client_id="id", client_secret="SECRET-client",
-                           scopes=youtube.SCOPES, granted_scopes=youtube.SCOPES[:job.get("granted", 2)])
+        def open(self, url, **_):
+            asked = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
+            answer = {"code": "SECRET-code"} if job["consent"] == "yes" else {"error": "access_denied"}
+            back = f"{asked['redirect_uri']}?{urlencode({**answer, 'state': asked['state']})}"
+            if job["consent"] != "silent":
+                threading.Thread(target=lambda: urlopen(back).read(), daemon=True).start()
 
-    from google_auth_oauthlib.flow import InstalledAppFlow
+    def browser(_=None):
+        if job["consent"] == "none":
+            raise webbrowser.Error
+        return Browser()
 
-    InstalledAppFlow.run_local_server = approve
+    webbrowser.get = browser
+    # 手元の相手は TLS を使わない
+    os.environ["OAUTHLIB_INSECURE_TRANSPORT"] = "1"
+    youtube.LOGIN_TIMEOUT = 0.5 if job["consent"] == "silent" else 20
     youtube.transport = transport
     waits = []
     youtube.time = type("Clock", (), {"monotonic": staticmethod(time.monotonic), "sleep": staticmethod(waits.append)})
