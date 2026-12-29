@@ -571,6 +571,7 @@ class WorkflowTest(TempCase):
             again = check.check(self.project)
             self.assertEqual((again["changed"], again["review"]), ([], None))
             self.assertTrue((sheets / "sheet-001.jpg").is_file(), "変わっていないときに、前の一覧を消さない")
+            self.assertEqual(seen["review"]["blur_changes"], [], "比べる相手が無ければ、変化とみなさない")
             ready = scenes()
             with mock.patch.object(blur, "review", side_effect=AssertionError("確かめた一覧を、もう一度作らない")):
                 made = build.build(self.project, overwrite=True)
@@ -579,6 +580,23 @@ class WorkflowTest(TempCase):
         self.assertTrue(all(after[k] == v for k, v in before.items()))
         self.assertEqual(len(set(after) - set(between)), 1)
         self.assertEqual([(b["scene"], b["added"]) for b in made["blurred"]], [(1, 1)])
+
+    def test_前の版より広がったぼかしと_狭くなったぼかしを知らせる(self):
+        [src] = self.project.sources()
+        scene = {"id": 4, "file": src, "first": 30, "end_frame": 90, "speed": 1, "fps": "30", "out": 60, "at": 300}
+        box, wide, small = [0.5, 0.25, 0.1, 0.1], [0.5, 0.25, 0.2, 0.2, 1], [0.5, 0.25, 0.02, 0.02]
+
+        def save(name, at):
+            path = self.tmp / f"{name}.json"
+            write_json(path, {"areas": [[i, at(i)] for i in range(60)]})
+            return {"file": str(path), "any": True, "people": []}
+
+        old, new = save("old", lambda i: [box]), save("new", lambda i: [wide] if 10 <= i < 20 else [small] if 40 <= i < 45 else [box])
+        self.assertEqual(blur.compare(self.project, [scene], [scene], [old]), [])
+        blur.remember(self.project, [scene], [old])
+        self.assertEqual(blur.compare(self.project, [scene], [scene], [old]), [])
+        rows = blur.compare(self.project, [scene], [scene], [new])
+        self.assertEqual([(r["scene"], r["change"], r["from"], r["to"]) for r in rows], [(4, "広がった", "0:00:10.3", "0:00:10.6"), (4, "狭くなった", "0:00:11.3", "0:00:11.4")])
 
     @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
     def test_単独で短くするときも_見落としの確認用の一覧を残す(self):

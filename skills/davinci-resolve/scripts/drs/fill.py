@@ -344,9 +344,26 @@ class Filler:
             state = self.settle(state, i)
         return out
 
-    def solve(self, state, i, later):
+    def clash(self, state, i, later):
+        """物の一部や光の反射を景色と間違えて借りると、前のコマと後のコマから借りた色が食い違う。"""
         mask = self.mask[i]
+        other = [np.full(mask.shape, -1, np.int32), *(np.zeros(mask.shape, w.dtype) for w in later[1:])]
+        for full, w in zip(other, later):
+            full[mask] = w
+        # 遠いコマは手元に残っていない
+        held = lambda v: mask & (v[0] >= max(i - PAST, min(self.small))) & (v[0] <= max(self.small)) & self.usable(v[0], v[1], v[2])
+        both = held(state) & held(other)
+        if both.sum() < 400:
+            return 0.0
+        weight = np.maximum(cv2.GaussianBlur(both.astype(np.float32), (0, 0), 8), 0.05)[..., None]
+        # 葉や枝の細かいずれは目立たないので、ならした色で比べる
+        smooth = lambda v: cv2.GaussianBlur(self.fetch(v, self.small, where=both) * both[..., None], (0, 0), 8) / weight
+        return float(np.abs(smooth(state) - smooth(other)).max(-1)[both].mean())
+
+    def solve(self, state, i, later):
+        mask, clash = self.mask[i], 0.0
         if later is not None:
+            clash = self.clash(state, i, later)
             gap = mask & (state[0] < 0)
             state = [v.copy() for v in state]
             for v, w in zip(state, later):
@@ -363,7 +380,7 @@ class Filler:
             state, holes = self.alike(state, holes, self.fetch(state, self.small), i)
             if holes.any():
                 state, holes = self.extend(state, holes)
-        return state, float(real) - self.torn(state, mask), float(holes.sum() / mask.sum())
+        return state, float(real) - self.torn(state, mask), float(holes.sum() / mask.sum()), clash
 
     def torn(self, state, mask):
         """本物の景色でも、大きく引き伸ばしたりねじったりすると不自然に見える。"""
@@ -493,11 +510,11 @@ def fill(frames, count, filler, bounds, marks, seen, people=None):
         for i in range(first, end):
             state = filler.fresh(i) if state is None else filler.carry(state, i, i - 1)
             if filler.mask[i].any():
-                state, real, left = filler.solve(state, i, later.get(i))
+                state, real, left, clash = filler.solve(state, i, later.get(i))
                 made, changed = paint(filler, state, i, planes, bounds)
                 planes[0][i], planes[1][i] = made
                 filler.small[i] = shrunk(*made, size)
-                yield i, made, changed, 0.0 if left > HOLE else real
+                yield i, made, changed, 0.0 if left > HOLE else real, clash
                 # 手元から消えるコマを指す所は、いま埋めた絵を指すように替える
                 old = filler.mask[i] & (state[0] >= 0) & (state[0] < i - PAST + 2)
                 state = tuple(np.where(old, v, w) for v, w in zip((i, 0, 0), state[:3])) + (state[3],)
@@ -655,8 +672,8 @@ def paint_job(job):
     people = _hidden_people(job["people"], width, crop, size) if job["people"] else None
     planes = ((np.frombuffer(raw, np.uint16, cw * ch).reshape(ch, cw), np.frombuffer(raw, np.uint16, cw * ch // 2, cw * ch * 2).reshape(ch // 2, cw // 2, 2))
               for raw in stream(job["read"], cw * ch * 3))
-    for i, made, changed, real in fill(planes, job["count"], Filler(*size, job["similar"]), bounds, marks, seen, people):
-        log.append([i, int(marks(i).sum()), float(real)])
+    for i, made, changed, real, clash in fill(planes, job["count"], Filler(*size, job["similar"]), bounds, marks, seen, people):
+        log.append([i, int(marks(i).sum()), float(real), round(clash, 1)])
         while position < len(wanted) and wanted[position] < i:
             writer.stdin.write(empty)
             position += 1
@@ -677,7 +694,7 @@ def judge_job(job):
     """残す所を変えても、時間のかかる埋め直しをせずに済むように、埋める処理とは分ける。"""
     rows, weights = [], {}
     for run in (r for log in job["logs"] for r in _runs(log)):
-        at, sizes, real = (np.array(v) for v in zip(*run))
+        at, sizes, real, clash = (np.array(v) for v in zip(*run))
         asked = np.any([(a <= at) & (at <= b) for a, b in job["keep"]], axis=0) if job["keep"] else np.zeros(len(at), bool)
         kept = leave(sizes, real, job["least"], job["window"]) | asked
         strength = cv2.blur((~kept).astype(np.float32).reshape(1, -1), (job["fade"], 1), borderType=cv2.BORDER_REPLICATE)[0]
@@ -685,9 +702,10 @@ def judge_job(job):
         strength[asked] = 0
         strength[kept] = np.minimum(strength[kept], 0.999)
         weights.update({int(i): round(float(w), 3) for i, w in zip(at, strength) if w < 1})
-        rows += _rows(at, real, kept, asked)
+        rows += _rows(at, real, _worst(clash, job["fade"]), kept, asked)
     lost = np.array(job["lost"], int)
-    rows += [{"from": int(run[0]), "to": int(run[-1]), "real": 0.0, "left": True} for run in np.split(lost, np.flatnonzero(np.diff(lost) > 1) + 1) if len(run)]
+    rows += [{"from": int(run[0]), "to": int(run[-1]), "real": 0.0, "left": True, "clash": 0.0, "worst": int(run[0])}
+             for run in np.split(lost, np.flatnonzero(np.diff(lost) > 1) + 1) if len(run)]
     rows.sort(key=lambda row: row["from"])
     return {"weights": weights, "rows": rows}
 
@@ -702,9 +720,10 @@ def _runs(log):
     return out
 
 
-def _rows(at, real, kept, asked):
+def _rows(at, real, clash, kept, asked):
     edges = [0, *(np.flatnonzero(np.diff(kept * 1 + asked)) + 1).tolist(), len(at)]
-    return [{"from": int(at[a]), "to": int(at[b - 1]), "real": round(float(real[a:b].mean()), 2), "left": bool(kept[a]), **({"asked": True} if asked[a] else {})}
+    return [{"from": int(at[a]), "to": int(at[b - 1]), "real": round(float(real[a:b].mean()), 2), "left": bool(kept[a]),
+             "clash": round(float(clash[a:b].max()), 1), "worst": int(at[a + int(clash[a:b].argmax())]), **({"asked": True} if asked[a] else {})}
             for a, b in zip(edges, edges[1:])]
 
 

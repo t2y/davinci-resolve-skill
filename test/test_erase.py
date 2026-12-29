@@ -210,6 +210,19 @@ class EraseTest(TempCase):
         self.assertEqual([(r["left"], r.get("asked", False)) for r in found["rows"]], [(False, False), (True, True), (False, False)])
         self.assertEqual(self.painted(project, scene, least=0.9)[2], 0)
 
+    def test_物の一部を景色と間違えて借りると_怪しい所として挙げる(self):
+        """日の当たった帽子のように、手本と色が違う所は、物と気付かずに借りてしまう。"""
+        clean = cover(scenery(80), lambda i: 10 <= i < 40)
+        lit = cover(clean, lambda i: 40 <= i < 46, colour=(235, 240, 240))
+        rows = []
+        for name, frames in (("plain", clean), ("lit", lit)):
+            project, scene = self.scene(self.save(f"{name}.mkv", frames), least=0)
+            found = erase.erased(project, scene, {"width": W, "height": H}, scene["file"]["path"])
+            rows.append(erase.suspects([scene], [scene], [found]))
+        self.assertEqual(rows[0], [])
+        [row] = rows[1]
+        self.assertTrue(10 / FPS <= row["seconds"] < 40 / FPS)
+
     def test_離れた所を直しても_ほかの区間は埋め直さない(self):
         path = self.save("apart.mkv", cover(scenery(260), lambda i: 10 <= i < 30 or 220 <= i < 240))
         project, scene = self.scene(path, objects=[{**HAT, "samples": [{"at": 0.5, "point": [0.03, 0.04]}]}])

@@ -15,6 +15,7 @@ FIND_WIDTH = 480
 BEFORE, AFTER = 90, 45  # コマ。fill.py が、離れたコマから景色を借りられる範囲に合わせる
 MARGIN = 0.12  # 物の周りの動きを測るための余白
 WINDOW, FADE = 1.0, 0.3  # 秒
+CLASH = 30  # 明るさ 0 から 255 の差。登山の動画では、自然な所の多くが 23 以下で、目立って崩れた 7 か所のうち 5 か所が 31 以上だった
 
 
 def wanted(scene: dict) -> bool:
@@ -128,7 +129,7 @@ def erased(project: Project, scene: dict, output: dict, video) -> dict | None:
         patch = project.cached("erased", key, ".mkv", _painter({**look, "marks": str(path), "first": a - low, "count": count, "indexes": used, "people": people,
                                                                 "read": [*read, "-f", "rawvideo", "-"]}, source["fps"]))
         parts.append({"file": str(patch), "indexes": [a + i for i in used]})
-        logs.append([[a + i, size, real] for i, size, real in read_json(patch.with_suffix(".json"))["log"]])
+        logs.append([[a + i, *rest] for i, *rest in read_json(patch.with_suffix(".json"))["log"]])
     fps, inside = float(rate), lambda t: frame_at(t, source["fps"]) - scene["first"]
     job = {"logs": logs, "lost": [i + low for i in marked["lost"]], "keep": [[inside(a), inside(b)] for a, b in p["keep"]], "least": p["least"],
            "window": max(1, round(WINDOW * fps)), "fade": max(1, round(FADE * fps))}
@@ -173,6 +174,17 @@ def table(scenes: list, wholes: list, found: list) -> list:
             out.append({"scene": s["id"], "from": blur.clock(t["seconds"][0]), "to": blur.clock(t["seconds"][1]), "source_times": t["source"],
                         "real": row["real"], "result": "指示どおり残した" if row.get("asked") else "残した" if row["left"] else "取り除いた"})
     return out
+
+
+def suspects(scenes: list, wholes: list, found: list) -> list:
+    """長い動画では、並べた画像をすべて見ても見落とすので、崩れやすい順に示す。"""
+    out = []
+    for s, w, f in zip(scenes, wholes, found):
+        for row in f["rows"] if f else []:
+            if not row["left"] and row["clash"] >= CLASH:
+                at = times(s, w, {"from": row["worst"], "to": row["worst"]})
+                out.append({"scene": s["id"], "seconds": at["seconds"][0], "at": blur.clock(at["seconds"][0]), "source_time": at["source"][0], "clash": row["clash"]})
+    return sorted(out, key=lambda r: -r["clash"])
 
 
 def points(scenes: list, wholes: list, found: list) -> list:

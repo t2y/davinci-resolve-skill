@@ -67,8 +67,10 @@ def _finder(made: list, places: list):
     return find
 
 
-def _pairs(folder: Path, made: list, find, chosen: set, output: dict) -> int:
+def _pairs(folder: Path, made: list, find, chosen: set, output: dict, suspects: list) -> int:
     """崩れた所は、取り除く前と並べないと気付きにくい。"""
+    by_id = {m.scene["id"]: m.scene for m in made}
+    doubtful = [(by_id[r["scene"]], r["seconds"], " ?") for r in suspects]
     spots = []
     for m in made:
         if m.scene["id"] not in chosen or not m.effects.gone:
@@ -78,9 +80,11 @@ def _pairs(folder: Path, made: list, find, chosen: set, output: dict) -> int:
                 continue
             a, b = erase.times(m.scene, m.whole, row)["seconds"]
             count = max(1, math.ceil((b - a) / PAIR_EVERY))
-            spots += [(m.scene, a + (b - a) * (i + 0.5) / count) for i in range(count)]
+            spots += [(m.scene, a + (b - a) * (i + 0.5) / count, "") for i in range(count)]
     for old in folder.glob("erase-*.jpg"):
         old.unlink()
+    # 最初の画像から順に見れば、崩れやすい所を先に確かめられる
+    spots = doubtful + spots
     if not spots:
         return 0
     shots = private_dir(folder / "pairs")
@@ -88,8 +92,8 @@ def _pairs(folder: Path, made: list, find, chosen: set, output: dict) -> int:
     fit = f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:-1:-1,setsar=1,format=yuv420p"
 
     def shot(item):
-        i, (s, t) = item
-        text = f"{blur.clock(t)}  {s['id']}".replace(":", r"\:")
+        i, (s, t, mark) = item
+        text = f"{blur.clock(t)}  {s['id']}{mark}".replace(":", r"\:")
         rate, n = Fraction(s["file"]["fps"]), min(s["out"] - 1, int(t * float(Fraction(s["fps"])) + 1e-3) - s["at"])
         origin = float((s["first"] + int(n * step_of(s) + Fraction(1, 2))) / rate)
         video, at = find(t)
@@ -124,11 +128,15 @@ def check(project: Project, whole: bool = False) -> dict:
     before = {} if whole else last["scenes"]
     changed = {m.scene["id"] for m in made if before.get(str(m.scene["id"])) != names[str(m.scene["id"])]}
     folder, checks = private_dir(project.folder / "review"), None
-    blur.remember(project, wide, hides)
+    moved = blur.compare(project, scenes, wide, hides)
     if changed and needed(scenes):
         info(f"確かめるための一覧を作ります: {len(changed)} 場面")
         find = _finder(made, places)
-        checks = blur.review(project, find, folder, scenes, wide, hides, erase.points(scenes, wide, gone), changed)
-        checks["erase_sheets"] = _pairs(folder, made, find, changed, output)
+        checks = blur.review(project, find, folder, scenes, wide, hides, erase.points(scenes, wide, gone) + [(r["seconds"], " *") for r in moved], changed)
+        suspects = [r for r in erase.suspects(scenes, wide, gone) if r["scene"] in changed]
+        checks["erase_sheets"] = _pairs(folder, made, find, changed, output, suspects)
+        checks |= {"erase_suspects": suspects, "blur_changes": moved}
+    # 途中で止まったときに、比べる相手を失わない
+    blur.remember(project, wide, hides)
     project.mark(RECORD, {"plan": digest(plan), "scenes": names, "review": checks or last["review"]})
     return {"changed": sorted(changed), "review": checks, **report([(m.scene, m.whole, m.effects) for m in made])}
