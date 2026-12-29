@@ -600,12 +600,16 @@ def marks_job(job):
     seen = [np.full_like(m, 255) if c else m for m, c in zip(seen, covered)]
     lost = [bool(c) and any(on[i] for on in wanted) for i, c in enumerate(covered)]
     np.savez(job["out"], gone=np.array(gone) * shown, seen=np.array(seen), lost=np.array(lost), width=width)
-    ys, xs = np.where(np.unpackbits(np.bitwise_or.reduce([m for m, c in zip(seen, covered) if not c] or seen), axis=-1)[:, :width])
-    reach = [xs.min() / width, ys.min() / height, (xs.max() + 1) / width, (ys.max() + 1) / height] if len(xs) else None
+    reach = [None if c else _extent(m, width, height) for m, c in zip(seen, covered)]
     # 範囲が変わったコマだけを、もう一度埋める
     prints = [hashlib.sha256(a.tobytes() + b.tobytes()).hexdigest()[:16] for a, b in zip(np.array(gone) * shown, np.array(seen))]
     return {"frames": len(seen), "found": [i for i, m in enumerate(gone) if m.any() or lost[i]], "lost": [i for i, v in enumerate(lost) if v],
-            "prints": prints, "reach": reach and [float(v) for v in reach]}
+            "prints": prints, "reach": reach}
+
+
+def _extent(packed, width, height):
+    ys, xs = np.where(np.unpackbits(packed, axis=-1)[:, :width])
+    return [float(xs.min() / width), float(ys.min() / height), float((xs.max() + 1) / width), float((ys.max() + 1) / height)] if len(xs) else None
 
 
 def _lasting(found):

@@ -234,6 +234,14 @@ class EraseTest(TempCase):
         self.assertEqual(count, 1)
         self.assertLess(np.abs(after - before)[:100].max(), 12)
         self.assertLess(after[222:226, 5:50, 5:90].mean(), 40)
+        # 時間を分けて指示した物の範囲を変えても、ほかの時間には関係ない
+        split = lambda height: [{**near, "to": 4}, {**near, "from": 7, "area": [0, 0, 0.5, height]}]
+        self.assertEqual(self.painted(project, scene, objects=split(0.6))[2], 0)
+        found, wider, count = self.painted(project, scene, objects=split(0.7))
+        self.assertEqual(count, 1)
+        self.assertNotEqual(found["parts"][0]["box"], found["parts"][1]["box"])
+        self.assertLess(np.abs(wider - before)[:100].max(), 12)
+        self.assertGreater(wider[222:238, 5:50, 5:90].mean((1, 2, 3)).min(), 80)
 
     def gone_at(self, speed, fps):
         project, scene = self.scene(self.save("fast.mkv", cover(scenery(75), lambda i: 15 <= i < 60)), speed=speed, fps=fps)

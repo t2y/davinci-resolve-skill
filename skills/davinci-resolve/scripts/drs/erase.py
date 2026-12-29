@@ -102,25 +102,23 @@ def erased(project: Project, scene: dict, output: dict, video) -> dict | None:
         return {"any": False, "rows": []}
     source, p = scene["file"], scene["params"]["erase"]
     width, height = fitted(source, output["width"], output["height"])
-    # 物が範囲の外へ続いていても、その周りの景色の動きを測れるようにする
-    corners = [[o["area"][0], o["area"][1], o["area"][0] + o["area"][2], o["area"][1] + o["area"][3]] for o in p["objects"]]
-    if reach := read_json(path.with_suffix(".json"))["reach"]:
-        corners.append(reach)
-    left, top = (min(c[k] for c in corners) for k in (0, 1))
-    right, bottom = (max(c[k] for c in corners) for k in (2, 3))
-    (x, wide), (y, tall) = _reach(left, right, width), _reach(top, bottom, height)
-    box = {"x": x, "y": y, "width": wide, "height": tall}
     first, end = _span(scene)
     low, high = first - scene["first"], end - scene["first"]
     level, _ = color_filters(source)
     marked = read_json(path.with_suffix(".json"))
     indexes = sorted(set(frame_indexes(scene["out"], scene["speed"], source["fps"], scene["fps"])))
-    look = {"width": width, "height": height, "crop": box, "areas": sorted({tuple(o["area"]) for o in p["objects"]}), "similar": p["fill"] == "similar"}
+    inside = lambda t: frame_at(t, source["fps"]) - scene["first"]
     parts, logs = [], []
     for a, b in _parts(found, low, high):
         # この間に完成品で使うコマが無ければ、埋めても見えない
         if not (used := [i - a for i in indexes if a <= i < b]):
             continue
+        shown = [i for i in found if a <= i < b]
+        # ほかの時間の指示に合わせて範囲を決めると、それを直しただけで、この間も埋め直すことになる
+        areas = sorted({tuple(o["area"]) for o in p["objects"]
+                        if ("from" not in o or inside(o["from"]) <= shown[-1]) and ("to" not in o or shown[0] <= inside(o["to"]))})
+        box = _box(areas, [q for q in marked["reach"][a - low:b - low] if q], width, height)
+        look = {"width": width, "height": height, "crop": box, "areas": areas, "similar": p["fill"] == "similar"}
         at, count, people = scene["first"] + a, b - a, _people(project, scene, scene["first"] + a, scene["first"] + b, video)
         read = frame_reader(source["path"], at, source["fps"], count, Fraction(1), width, height, level, gpu_reads(source),
                             f",crop={box['width']}:{box['height']}:{box['x']}:{box['y']}:exact=1")
@@ -128,13 +126,22 @@ def erased(project: Project, scene: dict, output: dict, video) -> dict | None:
         key = [fingerprint(source), at, count, used, look, digest(marked["prints"][a - low:b - low]), people and digest(read_json(Path(people))["areas"])]
         patch = project.cached("erased", key, ".mkv", _painter({**look, "marks": str(path), "first": a - low, "count": count, "indexes": used, "people": people,
                                                                 "read": [*read, "-f", "rawvideo", "-"]}, source["fps"]))
-        parts.append({"file": str(patch), "indexes": [a + i for i in used]})
+        parts.append({"file": str(patch), "indexes": [a + i for i in used], "box": [box[k] for k in ("x", "y", "width", "height")]})
         logs.append([[a + i, *rest] for i, *rest in read_json(patch.with_suffix(".json"))["log"]])
-    fps, inside = float(rate), lambda t: frame_at(t, source["fps"]) - scene["first"]
+    fps = float(rate)
     job = {"logs": logs, "lost": [i + low for i in marked["lost"]], "keep": [[inside(a), inside(b)] for a, b in p["keep"]], "least": p["least"],
            "window": max(1, round(WINDOW * fps)), "fade": max(1, round(FADE * fps))}
     made = read_json(project.cached("judged", job, ".json", lambda out: write_json(out, worker("fill.py", "judge", job, timeout=300))))
-    return {"any": bool(parts), "parts": parts, "box": [box[k] for k in ("x", "y", "width", "height")], **made}
+    return {"any": bool(parts), "parts": parts, **made}
+
+
+def _box(areas: list, reach: list, width: int, height: int) -> dict:
+    """物が範囲の外へ続いていても、その周りの景色の動きを測れるようにする。"""
+    corners = [[x, y, x + w, y + h] for x, y, w, h in areas] + reach
+    left, top = (min(c[k] for c in corners) for k in (0, 1))
+    right, bottom = (max(c[k] for c in corners) for k in (2, 3))
+    (x, wide), (y, tall) = _reach(left, right, width), _reach(top, bottom, height)
+    return {"x": x, "y": y, "width": wide, "height": tall}
 
 
 def _painter(job: dict, fps: str):

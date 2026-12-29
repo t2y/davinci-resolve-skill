@@ -197,8 +197,8 @@ def render_scene(project: Project, scene: dict, output: dict, effects: Effects =
                      "-i", "-", *extra, *draw, *encoder(mbps, share, **size), "-map_metadata", "-1", str(out)]
             job = {"fix": warp["file"] if warp else None, "offset": offset, "areas": blur["file"] if blur else None, "cells": blur["cells"] if blur else 6,
                    "indexes": indexes, "width": width, "height": height, "read": [*read, "-f", "rawvideo", "-"], "write": write, "threads": threads(),
-                   "patch": {"parts": [{"read": patch_reader(q["file"]), "indexes": q["indexes"]} for q in patch["parts"]],
-                             "box": patch["box"], "weights": patch["weights"]} if patch else None}
+                   "patch": {"parts": [{"read": patch_reader(q["file"]), "indexes": q["indexes"], "box": q["box"]} for q in patch["parts"]],
+                             "weights": patch["weights"]} if patch else None}
             worker("motion.py", "render", job, timeout=limit)
             return
         graph = read[read.index("-vf") + 1]

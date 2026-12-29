@@ -260,15 +260,16 @@ def warp_frame(raw, fix, zoom, width, height, areas=(), cells=6, patch=None):
     return y.tobytes() + c.tobytes()
 
 
-def _covers(parts, size):
+def _covers(parts):
     for part in parts:
+        size = part["box"][2] * part["box"][3] * 3
         reader = subprocess.Popen(part["read"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
         try:
             for index in part["indexes"]:
                 bits = reader.stdout.read(size)
                 if len(bits) < size:
                     raise RuntimeError("取り除いた所の映像が、途中で終わっています")
-                yield index, bits
+                yield index, bits, part["box"]
         finally:
             reader.stdout.close()
             reader.terminate()
@@ -291,10 +292,9 @@ def render(job):
     reader = subprocess.Popen(job["read"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     writer = subprocess.Popen(job["write"], stdin=subprocess.PIPE)
     waiting, done, last, raw, at = deque(), 0, None, b"", -1
-    covers, cover, patch, box, weights = iter(()), None, None, None, {}
+    covers, cover, patch, weights = iter(()), None, None, {}
     if job.get("patch"):
-        box, weights = job["patch"]["box"], job["patch"]["weights"]
-        covers = _covers(job["patch"]["parts"], box[2] * box[3] * 3)
+        covers, weights = _covers(job["patch"]["parts"]), job["patch"]["weights"]
         cover = next(covers, None)
 
     def flush():
@@ -309,7 +309,7 @@ def render(job):
                 patch = None
                 if cover and cover[0] == index:
                     if np.frombuffer(cover[1], np.uint16).any():
-                        patch = (cover[1], box, weights.get(str(index), 1))
+                        patch = (cover[1], cover[2], weights.get(str(index), 1))
                     cover = next(covers, None)
             if len(raw) < size:
                 break

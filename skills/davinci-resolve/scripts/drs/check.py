@@ -8,6 +8,7 @@ from pathlib import Path
 from . import blur, erase
 from .analyze import load_signals
 from .estimate import estimate
+from .media import fingerprint
 from .project import Project, need_space
 from .scenes import Shot, prepare, report, shots
 from .util import SkillError, digest, hms, info, private_dir, read_json, run
@@ -120,7 +121,9 @@ def check(project: Project, whole: bool = False) -> dict:
     made: list[Shot] = shots(project, plan, scenes, signals, output)
     places = pictures(project, made, output)
     wide, hides, gone = [m.whole for m in made], [m.effects.hide for m in made], [m.effects.gone for m in made]
-    names = {str(m.scene["id"]): Path(p[0]).name for m, p in zip(made, places)}
+    # 手を加えない場面は元の動画をそのまま使うので、ファイルの名前だけでは、時刻を変えたことが分からない
+    names = {str(m.scene["id"]): digest([Path(p[0]).name, fingerprint(m.scene["file"]), *(m.scene[k] for k in ("first", "end_frame", "speed"))])
+             for m, p in zip(made, places)}
     path = project.cache / RECORD
     last = read_json(path) if path.is_file() else {"scenes": {}, "review": None}
     before = {} if whole else last["scenes"]
@@ -136,5 +139,6 @@ def check(project: Project, whole: bool = False) -> dict:
         checks |= {"erase_suspects": suspects, "blur_changes": moved}
     # 途中で止まったときに、比べる相手を失わない
     blur.remember(project, wide, hides)
-    project.mark(RECORD, {"plan": digest(plan), "scenes": names, "review": checks or last["review"]})
+    # 一覧を作らなかった場面を、確かめたことにしない
+    project.mark(RECORD, {"plan": digest(plan), "scenes": names if needed(scenes) else {}, "review": checks or last["review"]})
     return {"changed": sorted(changed), "review": checks, **report([(m.scene, m.whole, m.effects) for m in made])}

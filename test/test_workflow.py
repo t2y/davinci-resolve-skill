@@ -582,6 +582,26 @@ class WorkflowTest(TempCase):
         self.assertEqual(len(set(after) - set(between)), 1)
         self.assertEqual([(b["scene"], b["added"]) for b in made["blurred"]], [(1, 1)])
 
+    @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
+    def test_人が見つからない場面でも_まだ見ていない時間は一覧に出す(self):
+        """見落とした人は、ぼかしのかかっていない場面にこそ写っている。"""
+        self.still_motion()
+        nobody = lambda project, scene: project.cached("people", [scene["first"]], ".json", lambda out: write_json(out, {
+            "frames": [[i, []] for i in range(scene["end_frame"] - scene["first"])], "ignored": []}))
+
+        def plan(start, **params):
+            write_json(self.project.folder / "edit.json", {"title": "試し", "params": {"condense": {"target_seconds": 8, "dissolve_seconds": 0}, **params}, "scenes": [
+                {"id": 1, "source": "s01", "start": 0, "end": 4, "kind": "normal"}, {"id": 2, "source": "s01", "start": start, "end": start + 4, "kind": "normal"}]})
+            return check.check(self.project)["changed"]
+
+        head = {"blur": {"target": "head"}}
+        with mock.patch.object(blur, "_detect", nobody), mock.patch.object(environment, "venv_python", lambda: TOOL_PYTHON), \
+                mock.patch.object(Project, "require", lambda *a: None):
+            self.assertEqual(plan(4), [1, 2])
+            self.assertEqual(plan(4, **head), [1, 2], "一覧を作らなかった場面を、確かめたことにしない")
+            self.assertEqual(plan(4, **head), [])
+            self.assertEqual(plan(7.5, **head), [2])
+
     def test_前の版より広がったぼかしと_狭くなったぼかしを知らせる(self):
         [src] = self.project.sources()
         scene = {"id": 4, "file": src, "first": 30, "end_frame": 90, "speed": 1, "fps": "30", "out": 60, "at": 300}
