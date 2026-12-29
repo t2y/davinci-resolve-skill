@@ -49,8 +49,9 @@
     "plan",
     "preview",
     "sample",
-    "build",
+    "check",
     "review",
+    "build",
     "watch",
     "finish",
     "upload"
@@ -103,12 +104,12 @@
       "tag": "sample"
     },
     {
-      "id": "build",
+      "id": "check",
       "lane": "tool",
       "type": "backend",
-      "label": "本番",
-      "sublabel": "Resolve で書き出し、検証",
-      "tag": "build"
+      "label": "書き出し前の確認",
+      "sublabel": "全場面の映像と一覧",
+      "tag": "check"
     },
     {
       "id": "review",
@@ -116,6 +117,14 @@
       "type": "security",
       "label": "見落としの確認",
       "sublabel": "ぼかしか取り除きのとき"
+    },
+    {
+      "id": "build",
+      "lane": "tool",
+      "type": "backend",
+      "label": "本番",
+      "sublabel": "Resolve で書き出し、検証",
+      "tag": "build"
     },
     {
       "id": "watch",
@@ -187,20 +196,27 @@
     {
       "id": "sample-ok",
       "from": "sample",
-      "to": "build",
+      "to": "check",
       "label": "見本に同意",
       "variant": "emphasis"
     },
     {
       "id": "sheets",
-      "from": "build",
+      "from": "check",
       "to": "review",
       "label": "review/ を見る",
       "variant": "emphasis"
     },
     {
-      "id": "hand",
+      "id": "clear",
       "from": "review",
+      "to": "build",
+      "label": "直す所が無い",
+      "variant": "emphasis"
+    },
+    {
+      "id": "hand",
+      "from": "build",
       "to": "watch",
       "label": "draft を渡す",
       "variant": "emphasis"
@@ -258,7 +274,8 @@
       "title": "直しの戻り先",
       "items": [
         "どの段階で直しを頼まれても、構成案の場面を変えてやり直す",
-        "変えていない場面は使い回すので、早く終わる"
+        "変えていない場面は使い回すので、早く終わる",
+        "ぼかしか取り除きを使うときは、確認を済ませるまで本番を始めない。2 回目の確認では、変わった場面だけを見る"
       ]
     },
     {
