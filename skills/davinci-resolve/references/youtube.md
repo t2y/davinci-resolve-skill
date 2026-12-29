@@ -1,0 +1,112 @@
+# YouTube に非公開で上げる
+
+完成した動画を、自分の YouTube チャンネルへ非公開で上げる。
+公開はしない。公開するときは、上げたあとに、利用者が YouTube Studio で変える。
+
+## エージェントの手順
+
+1. 動画が完成品であることを確かめる。段階を踏む編集なら `finish` を済ませる。ぼかしを使った動画は、[privacy.md](privacy.md) の「アップロードの前」も確かめる。
+2. `resolve-skill youtube auth status` で、認証が使えるかを見る。使えなければ、次の「初めて使うときの準備」を利用者に頼む。
+3. 題名、説明文、申告の内容を利用者と決め、メタデータの JSON を書く。
+4. `--quote` を付けずに実行する。何も送らずに、上げる内容とチャンネルを表示する。
+
+   ```bash
+   resolve-skill youtube upload ~/Videos/out.mp4 --metadata ~/Videos/youtube.json
+   ```
+
+   作業フォルダーで作った動画には `-w <作業フォルダー>` も付ける。draft への同意と、同意したファイルと同じかどうかも確かめる。
+5. 表示された内容を利用者に示し、同意を得る。
+6. 同じコマンドに `--quote "<利用者の発言>"` を付けて実行する。長くかかるので、始める前に伝える。
+7. `resolve-skill youtube status <動画 ID>` で、YouTube の側の処理が終わったかを見る。
+
+内容かファイルを変えると、同意は無効になる。4 からやり直す。
+
+**認証情報の置き場所（`~/.config/davinci-resolve-skill/youtube/`）と、送信の記録の置き場所（`~/.local/state/davinci-resolve-skill/youtube/`）の中を、エージェントは開かない。**
+どちらにも、それだけで動画を送れる秘密の値が入っている。
+Google Cloud で保存したクライアントの JSON も開かない。
+
+## メタデータ
+
+```json
+{
+  "title": "題名",
+  "description": "説明文",
+  "tags": ["登山", "日帰り"],
+  "category_id": "19",
+  "made_for_kids": false,
+  "contains_synthetic_media": false
+}
+```
+
+| 項目 | 内容 |
+|---|---|
+| `title` | 必須。100 文字まで |
+| `description` | 必須。5,000 文字まで。日本語では、5,000 バイトを超えると断られることがある。地図を使った動画には、`build` の結果の `map.credit` の文を入れる |
+| `tags` | 省ける。合計で 500 文字まで |
+| `category_id` | 必須。番号で書く。19 は旅行とイベント、17 はスポーツ、22 はブログ |
+| `made_for_kids` | 必須。子ども向けか。`true` の動画は扱わない |
+| `contains_synthetic_media` | 必須。実在の人、場所、出来事を、本物のように見える形で作り変えたか |
+
+`title` と `description` に `<` と `>` は使えない。
+申告の 2 項目は、利用者に尋ねて決める。`erase` で物を取り除いた動画では、その内容を伝えたうえで `contains_synthetic_media` を決めてもらう。
+説明文に、利用者が同意していない文を足さない。
+
+## 初めて使うときの準備
+
+利用者が行う。エージェントは代わりに行わない。
+
+1. 15 分を超える動画を上げるなら、YouTube で[電話番号の確認](https://support.google.com/youtube/answer/71673)を済ませる。
+2. チャンネルを持つ Google アカウントで、Google Cloud の [Personal の設定画面](https://console.cloud.google.com/auth/overview/personal)を開く。種類に「Desktop app」を選んでクライアントを作り、JSON を保存する。クライアントの秘密の値は、あとから表示できない。
+3. 同じプロジェクトで、[YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com) を有効にする。
+4. `resolve-skill setup --yes` を済ませる。
+5. **AI のセッションの外の端末で**、次を実行する。
+
+   ```bash
+   ~/.claude/skills/davinci-resolve/scripts/resolve-skill youtube auth login --client ~/Downloads/client_secret.json
+   ```
+
+   ブラウザーで、上げる先のチャンネルを選んで許可する。
+   終わったら、表示されたチャンネルが正しいことを確かめ、保存した JSON を消す。
+
+Personal は、クライアントを作った Google アカウントだけが使える区分で、Google の審査も、7 日での失効も無い。
+同じアカウントから追加で作ったチャンネル（ブランドアカウント）を認証できるかは、Google の文書で確かめられていない。
+チャンネルを選べないか、`client_user_mismatch` のエラーが出たら、次のようにする。
+
+1. 別のプロジェクトを作り、対象を「External」にする。
+2. 「Publish app」で、公開の状態を「In production」にする。「Testing」のままでは、認証が 7 日で失効する。
+3. 「Desktop app」のクライアントを作り、上の 3 と 5 を行う。確認されていないアプリだという警告が出るが、自分だけで使うなら審査は要らない。
+
+チャンネルが複数あるなら、`auth login --profile <名前>` のように名前を付けて分ける。
+ほかのコマンドにも、同じ `--profile` を付ける。
+
+## 送信の途中で止まったとき
+
+同じコマンドをもう一度実行すると、届いた所から続ける。
+パソコンを再起動したあとでもよいが、続けられる期間には限りがある。YouTube は日数を公表していないので、早めに再開する。
+
+1 回の要求で全体を送るので、速さは回線の上りの速さでほぼ決まる。
+進み具合は、5 秒ごとに標準エラーへ出る。
+
+動画の中身を 2 本送らないように、次のときは止まる。
+
+| 状態 | 動作 |
+|---|---|
+| すでに上げた動画 | 送らずに、前の動画 ID を返す |
+| 続けられる期間が過ぎた | 最近上げた動画から、同じ大きさのものを探す。無ければ止まる |
+| 送りかけたあとで、ファイルかメタデータが変わった | 止まる |
+
+最初から送り直すなら、同じ動画がチャンネルに無いことを利用者に確かめてもらい、`--again` を付けて手順の 4 からやり直す。
+ファイルが変わったかは、大きさと更新時刻で見分ける。
+
+## 困ったとき
+
+| 表示 | すること |
+|---|---|
+| 認証が失効した | 利用者に `auth login` をやり直してもらう。6 か月使わないと失効する。クライアントも、6 か月使わないと Google に消される |
+| `accessNotConfigured` | YouTube Data API v3 を有効にする |
+| `uploadLimitExceeded` | チャンネルの 1 日の上限に達した。翌日に続ける |
+| `quotaExceeded` | API の 1 日の割り当てを使い切った。太平洋時間の 0 時に戻る |
+| 上がったのに処理が終わらない、断られた | `youtube status` の `reason` を見る |
+
+使うのをやめるときは、`resolve-skill youtube auth logout --revoke` で、Google の側の許可も取り消す。
+`--revoke` は、同じプロジェクトのほかのプロファイルの許可も取り消す。

@@ -23,6 +23,10 @@ def gpu_python() -> Path:
     return data_root() / "venv-gpu" / "bin" / "python"
 
 
+def youtube_python() -> Path:
+    return data_root() / "venv-youtube" / "bin" / "python"
+
+
 def model_path(name: str) -> Path:
     return data_root() / "models" / read_json(SCRIPTS / "models.json")[name]["file"]
 
@@ -83,6 +87,7 @@ def setup(yes: bool, gpu: bool = False) -> None:
     models = read_json(SCRIPTS / "models.json")
     info(f"次のものを {data_root()} だけに入れます。")
     info(f"  Python のパッケージ: {SCRIPTS / 'requirements.txt'} に書いた版")
+    info(f"  YouTube に上げるためのパッケージ: {SCRIPTS / 'requirements-youtube.txt'} に書いた版 (展開後 160 MB)")
     for name, m in models.items():
         info(f"  モデル {name}: {m['bytes'] / 1e6:.1f} MB、{m['license']}、{m['url']}")
     if gpu:
@@ -92,6 +97,7 @@ def setup(yes: bool, gpu: bool = False) -> None:
     if not yes:
         raise SkillError("内容を利用者に示し、同意を得てから `resolve-skill setup --yes` を実行してください" + ("。--gpu も付けてください" if gpu else ""))
     _install(data_root() / "venv", "requirements.txt", 900)
+    _install(data_root() / "venv-youtube", "requirements-youtube.txt", 900)
     if gpu:
         _install(data_root() / "venv-gpu", "requirements-gpu.txt", 3600)
     for name, m in models.items():
@@ -145,6 +151,8 @@ def doctor() -> list:
         add("ok" if ok else "warn", "ぼかしの GPU", "使えます" if ok else "動きません。`resolve-skill setup --gpu` をやり直してください")
     else:
         add("warn", "ぼかしの GPU", "無いので、人を探す処理が CPU になり、10 倍以上かかります。NVIDIA の GPU があれば `resolve-skill setup --gpu` で入れられます")
+    ok = youtube_python().is_file() and run([youtube_python(), "-c", "import googleapiclient, google_auth_oauthlib"], check=False, timeout=60).returncode == 0
+    add("ok" if ok else "warn", "YouTube", "使えます" if ok else "アップロードするなら、`resolve-skill setup` をやり直してください")
     busy = other_resolve()
     add("warn" if busy else "ok", "起動中の Resolve", f"PID {busy}。使う工程では止まります" if busy else "ありません")
     add("warn" if port_in_use() and not busy else "ok", "ポート 1144", "使われています" if port_in_use() else "空いています")

@@ -25,13 +25,24 @@ def tool_python():
 TOOL_PYTHON = tool_python()
 
 
+def google_python():
+    from drs.environment import youtube_python
+
+    for python in (os.environ.get("DRS_TEST_YOUTUBE_PYTHON"), sys.executable, youtube_python()):
+        code = "import googleapiclient, google_auth_oauthlib"
+        if python and Path(python).is_file() and subprocess.run([str(python), "-c", code], capture_output=True).returncode == 0:
+            return Path(python)
+    return None
+
+
 class TempCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="drs-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         before = dict(os.environ)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(before)))
-        os.environ |= {"DRS_CACHE": str(self.tmp / "cache"), "DRS_DATA": str(self.tmp / "data")}
+        os.environ |= {"DRS_CACHE": str(self.tmp / "cache"), "DRS_DATA": str(self.tmp / "data"),
+                       "XDG_CONFIG_HOME": str(self.tmp / "config"), "XDG_STATE_HOME": str(self.tmp / "state")}
         (self.tmp / "cache").mkdir()
 
 

@@ -50,6 +50,7 @@
 | 別のプロセスで動かす計算 | `motion.py`、`people.py`、`fill.py`、`dsp.py`、`card.py` |
 | Resolve の起動と操作 | `session.py`、`inside_resolve.py` |
 | 環境の確認と追加の道具 | `environment.py` |
+| YouTube へのアップロード | `youtube.py`。引数は `scripts/youtube.py` が読み、`venv-youtube/` の Python で動かす |
 
 場面の時刻は、秒を `start` と `stop`、素材のコマ番号を `first` と `end_frame` で表す。
 
