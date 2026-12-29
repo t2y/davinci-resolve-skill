@@ -52,7 +52,8 @@
     "build",
     "review",
     "watch",
-    "finish"
+    "finish",
+    "upload"
   ],
   "nodes": [
     {
@@ -130,6 +131,14 @@
       "label": "完成",
       "sublabel": "draft の名前を外す",
       "tag": "finish"
+    },
+    {
+      "id": "upload",
+      "lane": "tool",
+      "type": "backend",
+      "label": "アップロード",
+      "sublabel": "YouTube に非公開で",
+      "tag": "youtube upload"
     },
     {
       "id": "nogate",
@@ -224,6 +233,13 @@
       "to": "plan",
       "label": "見落としを直す",
       "variant": "dashed"
+    },
+    {
+      "id": "upload-ok",
+      "from": "finish",
+      "to": "upload",
+      "label": "頼まれたとき、同意を得て",
+      "variant": "dashed"
     }
   ],
   "cards": [
@@ -233,7 +249,8 @@
       "items": [
         "同意は、利用者の発言をそのまま引用して記録する",
         "内容を変えると、その段階と後の段階の同意は無効になる",
-        "図では本番の前だけに描いたが、下見、見本、完成の前でも、同意が無ければ同じように止まる"
+        "図では本番の前だけに描いたが、下見、見本、完成の前でも、同意が無ければ同じように止まる",
+        "アップロードは頼まれたときだけ行い、上げる内容とチャンネルに、draft とは別の同意を得る"
       ]
     },
     {
