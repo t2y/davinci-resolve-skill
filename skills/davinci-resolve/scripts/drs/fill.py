@@ -13,9 +13,11 @@ import numpy as np
 NEAR = 16  # 手本との色の差。Lab で測り、日なたと日陰で変わる明るさは軽く見る
 FAR = 34
 FLAT = 5.0
+SKIN = 4.0  # 面の粗さ。実際の登山の動画では、帽子の奥の顔が 2 以下、木や岩が 6 以上だった
 REST = 0.15  # 物と画面の端の間を、物の続きとみなす幅。画面の幅に対する割合
 GAP = 4  # コマ
 EDGE = 2  # コマ
+COVERED = 0.85  # 画面に対する割合。これより広く覆うコマで隅だけを埋めると、暗い画面に景色が浮いて見える
 CREEP = 0.25
 FOLLOW = 5
 
@@ -92,13 +94,20 @@ def behind(mask, edges):
     return out
 
 
+def coarseness(frame, part):
+    """物との境目の段差まで数えると、小さい顔ほど粗く見える。"""
+    core = _shrunk(part, 2)
+    core = core if core.any() else part
+    return float(_inside(frame, core)[core].mean())
+
+
 def belongs(sizes, coarse):
     """ひもで区切られた隣の景色も、挟まれて見える。顔は木や岩よりなめらかなので、面の粗さで分ける。
     コマごとに決めると、顔が残るコマと消えるコマが混ざるので、続けて写っている間は同じ答えにする。
     """
     out, shown = np.zeros(len(sizes), bool), np.flatnonzero(sizes)
     for run in np.split(shown, np.flatnonzero(np.diff(shown) > GAP) + 1) if len(shown) else []:
-        out[run] = (coarse[run] * sizes[run]).sum() <= FLAT * sizes[run].sum()
+        out[run] = (coarse[run] * sizes[run]).sum() <= SKIN * sizes[run].sum()
     return out
 
 
@@ -132,7 +141,8 @@ def spot(frame, zone, model, extra=()):
     marks[_grown(seeds, 5) & (marks == cv2.GC_PR_BGD)] = cv2.GC_PR_FGD
     marks[_shrunk(seeds, 2)] = cv2.GC_FGD
     found = seeds.copy()
-    if (marks[cut] == cv2.GC_FGD).any():
+    # 画面のほとんどが物の色のコマでは、背景の手本が足りず、grabCut が止まる
+    if (marks[cut] == cv2.GC_FGD).any() and np.isin(marks[cut], (cv2.GC_BGD, cv2.GC_PR_BGD)).sum() >= 50:
         part = marks[cut].copy()
         cv2.setRNGSeed(0)
         cv2.grabCut(frame[cut].copy(), part, None, np.zeros((1, 65)), np.zeros((1, 65)), 2, cv2.GC_INIT_WITH_MASK)
@@ -550,7 +560,7 @@ def marks_job(job):
                 fronts[n].append(np.packbits(mask, axis=-1))
                 backs[n].append(np.packbits(back, axis=-1))
                 sizes[n].append(int(back.sum()))
-                coarse[n].append(float(_look(held[i])[1][back].mean()) if back.any() else 0.0)
+                coarse[n].append(coarseness(held[i], back) if back.any() else 0.0)
         keep = max(0, fresh - LAP)
         held, at = held[keep:], at + keep
     if not fronts[0]:
@@ -561,11 +571,15 @@ def marks_job(job):
     seen = [np.bitwise_or.reduce(masks) for masks in zip(*whole)]
     gone = [np.bitwise_or.reduce([m & zone * np.uint8(a <= i <= b) for m, zone, (_, _, a, b) in zip(masks, zones, objects)]) for i, masks in enumerate(zip(*whole))]
     # 画面の端から数画素だけ出ているコマは、見つけられない。景色として借りると、筋になって残る
-    seen, gone = (_lasting(v) for v in (seen, gone))
-    np.savez(job["out"], gone=np.array(gone), seen=np.array(seen), width=width)
-    ys, xs = np.where(np.unpackbits(np.bitwise_or.reduce(seen), axis=-1)[:, :width])
+    covered = np.array([np.unpackbits(m, axis=-1)[:, :width].mean() > COVERED for m in seen])
+    shown = np.uint8(~covered)[:, None, None]
+    seen, gone = (_lasting(np.array(v) * shown) for v in (seen, gone))
+    seen = [np.full_like(m, 255) if c else m for m, c in zip(seen, covered)]
+    lost = [bool(c) and any(a <= i <= b for _, _, a, b in objects) for i, c in enumerate(covered)]
+    np.savez(job["out"], gone=np.array(gone) * shown, seen=np.array(seen), lost=np.array(lost), width=width)
+    ys, xs = np.where(np.unpackbits(np.bitwise_or.reduce([m for m, c in zip(seen, covered) if not c] or seen), axis=-1)[:, :width])
     reach = [xs.min() / width, ys.min() / height, (xs.max() + 1) / width, (ys.max() + 1) / height] if len(xs) else None
-    return {"frames": len(seen), "found": [i for i, m in enumerate(gone) if m.any()], "reach": reach and [float(v) for v in reach]}
+    return {"frames": len(seen), "found": [i for i, m in enumerate(gone) if m.any() or lost[i]], "reach": reach and [float(v) for v in reach]}
 
 
 def _lasting(found):
@@ -655,6 +669,9 @@ def paint_job(job):
     while position < len(wanted):
         writer.stdin.write(empty)
         position += 1
+    lost = np.flatnonzero(data["lost"]) - job["lead"]
+    rows += [{"from": int(run[0]), "to": int(run[-1]), "real": 0.0, "left": True} for run in np.split(lost, np.flatnonzero(np.diff(lost) > 1) + 1) if len(run)]
+    rows.sort(key=lambda row: row["from"])
     writer.stdin.close()
     if writer.wait():
         raise RuntimeError("取り除いた所の映像を書き出せませんでした")

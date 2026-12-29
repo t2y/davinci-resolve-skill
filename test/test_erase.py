@@ -255,18 +255,20 @@ class EraseTest(TempCase):
         yy, xx = np.mgrid[:H, :W]
         clean = scenery(60)
         truth = np.array(clean).astype(np.int16)
-        for face in (0.36, 0.5):
+        rng = np.random.default_rng(1)
+        for face, uneven in ((0.05, 0), (0.1, 6), (0.36, 0), (0.5, 6)):
             frames = [f.copy() for f in clean]
             for i in range(10, 50):
                 brim, skin = 1 + 0.12 * np.sin(i / 3), face * (1 + 0.1 * np.sin(i / 2))
                 far = (xx / (240 * brim)) ** 2 + (yy / (150 * brim)) ** 2
                 frames[i][far < 1] = (14, 12, 12)
-                frames[i][far < skin] = (110, 140, 200)
-            with self.subTest(face=face):
+                frames[i][far < skin] = (np.array((110, 140, 200)) + rng.normal(0, uneven, (int((far < skin).sum()), 1))).clip(0, 255)
+            with self.subTest(face=face, uneven=uneven):
                 project, scene = self.scene(self.save(f"face{face}.mkv", frames), objects=[{"area": [0, 0, 0.6, 0.7], "samples": [{"at": 1, "point": [0.3, 0.05]}]}])
                 found, done = self.render(project, scene)
                 self.assertEqual({r["left"] for r in found["rows"]}, {False})
                 self.assertLess(np.abs(done[12:48] - truth[12:48])[:, :110, :150].mean((1, 2, 3)).max(), 15)
+                self.assertLess(np.abs(done[12:48] - truth[12:48])[:, :25, :40].mean((1, 2, 3)).max(), 20)
 
     def test_隅を斜めに横切る物では_隅の景色を消さない(self):
         yy, xx = np.mgrid[:H, :W]
@@ -278,6 +280,19 @@ class EraseTest(TempCase):
         change = np.abs(done - self.bare(project, scene))
         self.assertLess(change[:, :50, :60].mean(), 2)
         self.assertGreater(change[20:40, 80:90, 80:90].mean(), 60)
+
+    def test_画面の全体が物の色になるコマがあっても_ほかのコマを仕上げる(self):
+        """レンズを手で覆ったときや、暗転である。"""
+        frames = cover(scenery(65), lambda i: 10 <= i < 40)
+        for f in frames[48:56]:
+            f[:] = (14, 12, 12)
+        project, scene = self.scene(self.save("dark.mkv", frames), objects=[{**HAT, "samples": [{"at": 1, "point": [0.03, 0.04]}]}])
+        found, done = self.render(project, scene)
+        self.assertEqual(len(done), scene["out"])
+        self.assertGreater(done[12:38, 5:50, 5:90].mean((1, 2, 3)).min(), 80)
+        # 黒い画面の隅だけに、景色を浮かせない
+        self.assertLess(done[49:55].max(), 40)
+        self.assertEqual([(r["left"], r["from"] in range(46, 50)) for r in found["rows"]], [(False, False), (True, True)])
 
     def test_細いひもも_見つけて取り除く(self):
         """縁の外の模様まで面の粗さに数えると、細い物は見つからない。"""

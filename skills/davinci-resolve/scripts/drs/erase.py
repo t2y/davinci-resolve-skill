@@ -103,7 +103,8 @@ def erased(project: Project, scene: dict, output: dict, video) -> dict | None:
     width, height = fitted(source, output["width"], output["height"])
     # 物が範囲の外へ続いていても、その周りの景色の動きを測れるようにする
     corners = [[o["area"][0], o["area"][1], o["area"][0] + o["area"][2], o["area"][1] + o["area"][3]] for o in p["objects"]]
-    corners.append(read_json(path.with_suffix(".json"))["reach"])
+    if reach := read_json(path.with_suffix(".json"))["reach"]:
+        corners.append(reach)
     left, top = (min(c[k] for c in corners) for k in (0, 1))
     right, bottom = (max(c[k] for c in corners) for k in (2, 3))
     (x, wide), (y, tall) = _reach(left, right, width), _reach(top, bottom, height)
