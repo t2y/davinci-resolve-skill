@@ -44,7 +44,8 @@ Google Cloud で保存したクライアントの JSON も開かない。
   "language": "ja",
   "audio_language": "ja",
   "made_for_kids": false,
-  "contains_synthetic_media": false
+  "contains_synthetic_media": false,
+  "paid_promotion": false
 }
 ```
 
@@ -58,6 +59,7 @@ Google Cloud で保存したクライアントの JSON も開かない。
 | `audio_language` | 動画の中で話している言語。書き方は `language` と同じ |
 | `made_for_kids` | 子ども向けか。`true` の動画は扱わない |
 | `contains_synthetic_media` | 実在の人、場所、出来事を、本物のように見える形で作り変えたか |
+| `paid_promotion` | 有料プロモーション（企業などから、お金や商品の提供を受けて紹介する内容）を含むか |
 
 `title` と `description` に `<` と `>` は使えない。
 公開範囲は、書かなくても `private` で送る。
@@ -66,7 +68,7 @@ Google Cloud で保存したクライアントの JSON も開かない。
 [YouTube のヘルプ](https://support.google.com/youtube/answer/2660027)では、YouTube Studio の「アップロード動画のデフォルト設定」が使われるのは、ブラウザーから上げた動画だけである。
 実際にこのコマンドで上げた動画にも、説明文、タグ、カテゴリーのデフォルト設定は入らなかった。
 
-`made_for_kids` と `contains_synthetic_media` は投稿者の申告なので、エージェントが推測で書かない。
+`made_for_kids`、`contains_synthetic_media`、`paid_promotion` は投稿者の申告なので、エージェントが推測で書かない。
 `erase` で物を取り除いた動画では、その内容を伝えて、`contains_synthetic_media` を書くかどうかと、その値を利用者に決めてもらう。既定値があっても尋ね、決めた値を動画ごとのメタデータに書く。
 説明文に、利用者が同意していない文を足さない。
 
@@ -83,11 +85,12 @@ YouTube Studio のデフォルト設定の代わりに、`~/.config/davinci-reso
   "language": "ja",
   "audio_language": "ja",
   "made_for_kids": false,
-  "contains_synthetic_media": false
+  "contains_synthetic_media": false,
+  "paid_promotion": false
 }
 ```
 
-- 書けるのは、上の 7 項目だけである。どれも省ける。
+- 書けるのは、上の 8 項目だけである。どれも省ける。
 - 動画ごとのメタデータに同じ項目があれば、そちらを使う。`description` と `tags` は、足さずに置き換える。地図の出典を足すときは、いつもの説明文も含めて、全体を動画ごとのメタデータに書く。
 - 値は、利用者に聞いて書く。YouTube Studio の設定は読み取らないので、Studio で変えたら、このファイルも直す。
 - 秘密の値は入らないので、エージェントが読み書きしてよい。
