@@ -378,6 +378,10 @@ class WorkflowTest(TempCase):
         with self.assertRaisesRegex(SkillError, "下見がまだ"):
             self.approve("preview")
         self.assertEqual(preview.preview(self.project)["music"]["songs"], ["a.mp3", "b.mp3"])
+        seed = next(n for n in range(1, 99) if music.shuffled(["a.mp3", "b.mp3"], n, 0) == [1, 0])
+        self.set_plan(8, audio={"fast": "music", "music": str(folder), "music_seed": seed})
+        self.approve("plan")
+        self.assertEqual(preview.preview(self.project)["music"]["songs"][:2], ["b.mp3", "a.mp3"])
 
     def test_mp4に入らない映像は_始める前に断る(self):
         path = self.tmp / "prores.mov"
@@ -541,7 +545,8 @@ class WorkflowTest(TempCase):
             self.assertEqual(self.single("condense", "--set", "target_seconds=6", "--set", "min_scene=1"), 0)
         self.assertAlmostEqual(verify(self.tmp / "condense.mp4")["seconds"], 6, delta=0.1)
         self.assertTrue(used[0].is_relative_to(self.tmp / "cache"))
-        self.assertTrue((self.tmp / "condense-settings.json").is_file())
+        # 作業フォルダーの名前が毎回変わるので、番号を決めると、同じコマンドでも曲の順番が変わる
+        self.assertEqual(json.loads((self.tmp / "condense-settings.json").read_text())["plan"]["params"]["audio"]["music_seed"], 0)
 
     @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
     def test_ぼかしを足した場面だけを作り直す(self):
@@ -994,17 +999,26 @@ class WorkflowTest(TempCase):
         self.assertFalse(any(s["end"] > 9 for s in got["scenes"]))
 
     def test_曲の順番は動画ごとに変わり_作り直しても変わらない(self):
-        other = Project(self.tmp / "other")
-        other.create([self.video], "default")
-        write_json(other.folder / "brief.json", self.project.brief())
-        condense = {"condense": {"target_seconds": 8, "min_scene": 1}}
-        seed = lambda project, **audio: cli._suggest(project, {**condense, **({"audio": audio} if audio else {})}, {})["params"]["audio"]["music_seed"]
         signals = analyze.load_signals(self.project)
-        with mock.patch.object(cli, "load_signals", lambda project: signals):
-            self.assertGreater(seed(self.project), 0)
-            self.assertEqual(seed(self.project), seed(self.project))
-            self.assertNotEqual(seed(self.project), seed(other))
-            self.assertEqual(seed(self.project, music_seed=0), 0)
+
+        def seed(name, *args, **audio):
+            profile = self.tmp / f"{name}.json"
+            write_json(profile, {"params": {"audio": audio}})
+            project = Project(self.tmp / name)
+            if not (project.folder / "project.json").is_file():
+                project.create([self.video], str(profile))
+                write_json(project.folder / "brief.json", self.project.brief())
+                project.approve("brief", "はい")
+            with mock.patch.object(cli, "load_signals", lambda project: signals), redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["suggest", "-w", str(project.folder), "--overwrite", "--set", "condense.min_scene=1", *args]), 0)
+            return project.plan()["params"]["audio"]["music_seed"]
+
+        self.assertGreater(seed("one"), 0)
+        self.assertEqual(seed("one"), seed("one"))
+        self.assertNotEqual(seed("one"), seed("two"))
+        self.assertEqual(seed("one", "--set", "audio.music_seed=0"), 0)
+        self.assertEqual([seed("named", music_seed=0), seed("chosen", music_seed=42)], [0, 42])
+        self.assertEqual(seed("chosen", "--set", "audio.music_seed=7", music_seed=42), 7)
 
     def test_素材のフォルダーには書かない(self):
         with self.assertRaisesRegex(SkillError, "空ではありません"):

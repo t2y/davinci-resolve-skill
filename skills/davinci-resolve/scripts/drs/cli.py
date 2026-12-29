@@ -95,9 +95,15 @@ def _suggest(project, changes, overrides):
         o["keep"] = [*o.get("keep", []), [h["start"], h["end"]]]
         o["names"] = [*o.get("names", []), [h["start"], h["end"], h["name"]]]
     scenes = suggest([load_signals(project)[s["id"]] for s in project.sources()], resolved["condense"], overrides)
-    # どの動画も同じ曲で始まらないようにする。作り直しても、聞いてもらった順番を変えない
-    params.setdefault("audio", {}).setdefault("music_seed", int(digest(str(project.folder)), 16) % 999999 + 1)
     return {"title": project.folder.name, "profile": profile, "params": params, "scenes": scenes}
+
+
+def _own_order(project, plan):
+    """どの動画も同じ曲で始まらないようにする。作り直しても、聞いてもらった順番を変えない。"""
+    # 構成案に書くと、利用者がプロファイルで決めた番号が使われなくなる
+    if "music_seed" not in load_profile(plan["profile"])["params"].get("audio", {}):
+        plan["params"].setdefault("audio", {}).setdefault("music_seed", int(digest(str(project.folder)), 16) % 999999 + 1)
+    return plan
 
 
 def cmd_suggest(a):
@@ -118,7 +124,7 @@ def cmd_suggest(a):
     for s in project.sources():
         for kind, ranges in overrides.get(s["id"], {}).items():
             _inside(f"--{kind}", ranges, s["duration"])
-    write_json(path, _suggest(project, parse_set(a.set), overrides))
+    write_json(path, _own_order(project, _suggest(project, parse_set(a.set), overrides)))
     show(_table(project))
 
 
