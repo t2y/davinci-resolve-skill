@@ -28,17 +28,24 @@ class MetadataTest(TempCase):
             with self.assertRaisesRegex(SkillError, "private だけ"):
                 youtube.check_metadata({**META, "privacy": privacy})
 
-    def test_申告を既定値で埋めない(self):
-        for key in ("made_for_kids", "contains_synthetic_media"):
-            with self.assertRaisesRegex(SkillError, key):
-                youtube.check_metadata({k: v for k, v in META.items() if k != key})
+    def test_題名のほかは省け_省いた項目は送らない(self):
+        self.assertEqual(youtube.check_metadata({"title": "題名"}), {"snippet": {"title": "題名"}, "status": {"privacyStatus": "private"}})
+        self.assertEqual(youtube.check_metadata(META), {
+            "snippet": {"title": "試しの題名", "description": "説明", "tags": ["a b"], "categoryId": "19"},
+            "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": False}})
+        with self.assertRaisesRegex(SkillError, "title"):
+            youtube.check_metadata({k: v for k, v in META.items() if k != "title"})
+
+    def test_子ども向けの動画を断る(self):
         with self.assertRaisesRegex(SkillError, "子ども向け"):
             youtube.check_metadata({**META, "made_for_kids": True})
 
     def test_受け付けられない内容を送る前に断る(self):
         for change, message in (({"publish_at": "x"}, "知らない項目"), ({"title": " "}, "題名"), ({"title": "あ" * 101}, "題名"),
                                 ({"description": "あ" * 5001}, "説明文"), ({"description": "a<b"}, "< と >"), ({"tags": "a"}, "tags"),
-                                ({"tags": ["a" * 60] * 9}, "500 文字"), ({"category_id": "travel"}, "番号")):
+                                ({"tags": ["a" * 60] * 9}, "500 文字"), ({"category_id": "travel"}, "番号"),
+                                ({"description": None}, "description"), ({"made_for_kids": None}, "made_for_kids"),
+                                ({"contains_synthetic_media": "false"}, "contains_synthetic_media")):
             with self.subTest(change=change), self.assertRaisesRegex(SkillError, message):
                 youtube.check_metadata({**META, **change})
 
@@ -193,6 +200,14 @@ class UploadTest(ApiCase):
         self.arrived()
         for path in (youtube.state_root(), *youtube.state_root().iterdir()):
             self.assertEqual(path.stat().st_mode & 0o077, 0, path)
+
+    def test_題名だけでも_任せる項目を示してから非公開で送る(self):
+        server = self.serve()
+        write_json(self.meta, {"title": "題名"})
+        shown = self.show()
+        self.assertEqual({k for k, v in shown.items() if v == youtube.OMITTED}, set(META) - {"title"})
+        self.assertEqual(self.send()["privacy"], "private")
+        self.assertEqual(server.bodies, [{"snippet": {"title": "題名"}, "status": {"privacyStatus": "private"}}])
 
     def test_同意が無いか内容が変わったら送らない(self):
         self.serve()

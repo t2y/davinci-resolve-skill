@@ -29,6 +29,9 @@ REPORT_EVERY = 5  # 秒
 LOGIN_TIMEOUT = 600  # 秒
 TEXT = {"title", "description", "category_id"}
 FLAGS = {"made_for_kids", "contains_synthetic_media"}
+SNIPPET = {"title": "title", "description": "description", "tags": "tags", "category_id": "categoryId"}
+STATUS = {"made_for_kids": "selfDeclaredMadeForKids", "contains_synthetic_media": "containsSyntheticMedia"}
+OMITTED = "未指定 (YouTube に任せる)"
 HINTS = {
     "quotaExceeded": "API の 1 日の割り当てを使い切りました。太平洋時間の 0 時に戻ります",
     "uploadLimitExceeded": "チャンネルの 1 日のアップロードの上限に達しました。時間をおいてください",
@@ -258,15 +261,20 @@ def check_metadata(value) -> dict:
         raise SkillError(f"メタデータに知らない項目があります: {', '.join(sorted(unknown))}")
     if value.get("privacy", "private") != "private":
         raise SkillError("公開範囲は private だけです。公開するときは、上げたあとに利用者が YouTube Studio で変えてください")
-    wrong = [k for k in sorted(TEXT) if not isinstance(value.get(k), str)] + [k for k in sorted(FLAGS) if not isinstance(value.get(k), bool)]
+    if "title" not in value:
+        raise SkillError("メタデータに title (題名) を書いてください")
+    wrong = [k for k in sorted(TEXT & set(value)) if not isinstance(value[k], str)]
     if wrong:
-        raise SkillError(f"メタデータに書いてください (文字、または true か false): {', '.join(wrong)}。申告の項目は、利用者に尋ねて決めます")
-    if value["made_for_kids"]:
+        raise SkillError(f"文字で書いてください: {', '.join(wrong)}")
+    wrong = [k for k in sorted(FLAGS & set(value)) if not isinstance(value[k], bool)]
+    if wrong:
+        raise SkillError(f"true か false で書いてください: {', '.join(wrong)}")
+    if value.get("made_for_kids"):
         raise SkillError("子ども向けの動画には別の決まりがあるので、扱いません。YouTube Studio から上げてください")
     tags = value.get("tags", [])
     if not isinstance(tags, list) or not all(isinstance(t, str) and t.strip() for t in tags):
         raise SkillError("tags は、文字の並びで書いてください")
-    title, text = value["title"], value["description"]
+    title, text = value["title"], value.get("description", "")
     if not title.strip() or len(title) > 100:
         raise SkillError(f"題名は 1 文字から 100 文字にしてください (今は {len(title)} 文字)")
     if len(text) > 5000:
@@ -275,13 +283,15 @@ def check_metadata(value) -> dict:
         raise SkillError("題名と説明文に < と > は使えません")
     if sum(len(t) + 2 * (" " in t) for t in tags) + max(0, len(tags) - 1) > 500:
         raise SkillError("タグは合計で 500 文字までです")
-    if not re.fullmatch(r"\d+", value["category_id"]):
+    if not re.fullmatch(r"\d+", value.get("category_id", "0")):
         raise SkillError('category_id は "19" のような番号で書いてください')
     if len(text.encode()) > 5000:
         info("注意: 説明文が 5,000 バイトを超えています。YouTube に断られたら短くしてください")
-    return {"snippet": {"title": title, "description": text, "tags": tags, "categoryId": value["category_id"]},
+    # 空の値を送ると、YouTube の既定に任せられず、空に決めたことになる
+    given = lambda names: {api: value[ours] for ours, api in names.items() if ours in value}
+    return {"snippet": given(SNIPPET),
             # 省くと、公開で上がる
-            "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": value["contains_synthetic_media"]}}
+            "status": {"privacyStatus": "private", **given(STATUS)}}
 
 
 def length_of(path: Path) -> float | None:
@@ -354,7 +364,7 @@ def changed_uploads(path: Path, channel_id: str, file: dict) -> list:
 def upload(a) -> dict:
     path = Path(a.file).expanduser().resolve()
     file, body = check_file(path), check_metadata(read_json(Path(a.metadata).expanduser()))
-    check_finished(path, file, a.work, body["snippet"]["description"])
+    check_finished(path, file, a.work, body["snippet"].get("description", ""))
     creds, youtube, folder = connect(a.profile)
     found, bound = my_channel(youtube), read_private(folder / "channel.json")
     if found["id"] != bound["id"]:
@@ -382,9 +392,8 @@ def upload(a) -> dict:
             info("まだ送っていません。内容を利用者に示し、同意を得てから --quote を付けて実行してください")
             return {"uploaded": False, "channel": found["snippet"]["title"], "channel_id": found["id"], "privacy": "private", "file": str(path),
                     "size_gb": round(file["size"] / 1e9, 2), "length": hms(file["seconds"]) if file["seconds"] else None,
-                    "title": body["snippet"]["title"], "description": body["snippet"]["description"], "tags": body["snippet"]["tags"],
-                    "category_id": body["snippet"]["categoryId"], "made_for_kids": False,
-                    "contains_synthetic_media": body["status"]["containsSyntheticMedia"],
+                    **{ours: body["snippet"].get(api, OMITTED) for ours, api in SNIPPET.items()},
+                    **{ours: body["status"].get(api, OMITTED) for ours, api in STATUS.items()},
                     "resumes": bool(record.get("uri")) and not a.again, "again": a.again and bool(history)}
         if not a.quote.strip():
             raise SkillError("利用者の発言をそのまま引用してください")
