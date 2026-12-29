@@ -19,7 +19,7 @@ def job_seconds(source: float, out: float, measured: bool, warp: bool, rendered:
     return (source / 8 if measured else 0) + (source * 2 if rendered else 0) + (out * 3 if warp else 0) + out * 4
 
 
-def estimate(scenes: list) -> dict:
+def estimate(scenes: list, checked: bool = False) -> dict:
     """揺れは測るまで分からないので、短く見積もらないように、補正するものとみなす。"""
     seconds, video = 60.0 + isolate_seconds(sum(s["seconds"] for s in scenes if isolates(s))), 0.0
     for s in scenes:
@@ -34,6 +34,8 @@ def estimate(scenes: list) -> dict:
         # 取り除いた所は、劣化の無い形式で別に持つ
         video += s["seconds"] * INTERMEDIATE_MBPS * (3 if erase.wanted(s) else 1) if rendered else 0
     total = sum(s["seconds"] for s in scenes)
+    if checked:
+        seconds = 60 + total * (0.6 if gpu() else 4)
     return {"seconds": seconds, "bytes": (video * 2 + total * 45 * 2) * 1e6 / 8 + total * RATE * 4 * 3, "output_bytes": total * 45e6 / 8}
 
 

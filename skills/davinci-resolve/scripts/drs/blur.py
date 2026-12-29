@@ -162,12 +162,18 @@ def clock(seconds: float) -> str:
     return f"{hms(tenths // 10)}.{tenths % 10}"
 
 
-def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list, found: list, more: list = ()) -> dict:
+def review(project: Project, draft, folder: Path, scenes: list, wide: list, found: list, more: list = (), chosen: set | None = None) -> dict:
+    """draft には、できた動画か、完成品の秒を渡すとファイルとその中の秒を返す関数を渡す。"""
+    find = draft if callable(draft) else lambda t: (draft, t)
     private_dir(folder)
     for old in folder.glob("sheet-*.jpg"):
         old.unlink()
     fps, doubts = float(Fraction(scenes[0]["fps"])), []
+    picked = [s for s in scenes if chosen is None or s["id"] in chosen]
+    inside = lambda t: any(s["at"] <= int(t * fps + 1e-3) < s["at"] + s["out"] for s in picked)
     for s, w, f in zip(scenes, wide, found):
+        if s not in picked:
+            continue
         step, lead = step_of(s), (s["first"] - w["first"]) / step_of(s)
         for p in f["people"] if f else []:
             if p["reasons"]:
@@ -176,7 +182,7 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
                                "ignored": p.get("ignored", False)})
     # 場所を指定した所は、始まりと終わりではみ出しやすい
     added = list(more)
-    for s in scenes:
+    for s in picked:
         rate, step = Fraction(s["file"]["fps"]), step_of(s)
         for a in s["params"]["blur"]["add"]:
             for t in (a["from"], (a["from"] + a["to"]) / 2, a["to"]):
@@ -190,12 +196,15 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
     total = sum(s["out"] for s in scenes) / fps
     marks = [(t, "") for t in range(0, math.ceil(total), REVIEW_EVERY)] + [(d["seconds"], " ?") for d in kept] + added
     marks = sorted((min(t, total - 1 / fps), m) for t, m in marks)
+    # 重ね合わせの分だけ、隣の場面の時刻になることがある
+    marks = [(t, m) for t, m in marks if inside(t)] or [(picked[0]["at"] / fps, "")]
     shots = private_dir(folder / "shots")
 
     def shot(item):
         i, (t, mark) = item
         text = f"{clock(t)}{mark}".replace(":", r"\:")
-        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0, t - 0.5 / fps):.6f}", "-i", draft, "-frames:v", "1", "-vf",
+        file, at = find(t)
+        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0, at - 0.5 / fps):.6f}", "-i", file, "-frames:v", "1", "-vf",
              f"scale=640:-2,drawtext=text='{text}':x=8:y=8:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6", "-q:v", "3", shots / f"{i:05d}.jpg"], timeout=120)
 
     with ThreadPoolExecutor(4) as pool:
@@ -206,7 +215,7 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
         f.unlink()
     shots.rmdir()
     rows = [{"at": clock(d["seconds"]), "scene": d["scene"], "reasons": d["reasons"]} for d in sorted(kept, key=lambda d: d["seconds"])]
-    write_json(folder / "review.json", {"file": str(draft), "every_seconds": REVIEW_EVERY, "doubtful": rows})
+    write_json(folder / "review.json", {"file": None if callable(draft) else str(draft), "every_seconds": REVIEW_EVERY, "doubtful": rows})
     return {"folder": str(folder), "sheets": math.ceil(len(marks) / SHEET), "doubtful_shown": len(kept), "doubtful_found": len(doubts)}
 
 

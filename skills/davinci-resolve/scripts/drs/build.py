@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 
-from . import blur, erase, session
+from . import blur, check, erase, session
 from .analyze import load_signals
 from .estimate import estimate
 from .media import check_unchanged, frame_count
@@ -12,7 +12,7 @@ from .scenes import prepare, report, shots
 from .sound import master, scene_tracks
 from .util import SkillError, digest, hms, info, place, private_dir, write_json
 from .verify import verify
-from .video import concat, render_scene
+from .video import concat
 
 PRESET = "H.265 Master"
 
@@ -46,9 +46,10 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
           review: Path | None = None) -> dict:
     plan, signals = project.plan(), load_signals(project)
     scenes, output = prepare(project, plan), project.data["output"]
-    cost = estimate(scenes)
+    cost = estimate(scenes, bool(check.done(project, plan)))
     if not single:
         project.require("brief", "plan", "preview", "sample")
+    seen = None if single else check.require(project, plan, scenes)
     folder = Path(out_dir).expanduser().resolve() if out_dir else project.folder / "output"
     final = folder / f"{safe_name(plan['title'])}-draft.mp4"
     if final.exists() and not overwrite:
@@ -59,16 +60,11 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     tracks = scene_tracks(project, scenes, signals)
     jobs, wavs, sound = [], tracks["wavs"], tracks["audible"]
     made = shots(project, plan, scenes, signals, output)
-    for i, (shot, wav) in enumerate(zip(made, wavs), 1):
+    for i, (shot, wav, (video, first, end)) in enumerate(zip(made, wavs, check.pictures(project, made, output)), 1):
         s, fix = shot.scene, shot.effects.fix
-        video, first, end = s["file"]["path"], s["first"], s["end_frame"]
-        if s["kind"] == "fast" or shot.effects:
-            video, first = str(render_scene(project, shot.whole, output, shot.effects, lead=shot.before / float(Fraction(s["fps"])))), shot.before
-            end = first + s["out"]
         room = min(shot.after, made[i].before) if i < len(made) else 0
         jobs.append({"id": s["id"], "video": video, "first": first, "end": end, "audio": str(wav), "out": s["out"], "dissolve": room * 2,
                      "stabilize": bool(fix and fix["method"] == "resolve")})
-        info(f"  場面 {s['id']} の準備: 済み ({i}/{len(scenes)})")
     jobs, joined = join_scenes(project, jobs)
     work = private_dir(project.cache / "render")
     for old in work.glob("master.*"):
@@ -110,9 +106,10 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
         joined.unlink()  # 場面ごとの中間ファイルから、すぐに作り直せる
     applied = report([(m.scene, m.whole, m.effects) for m in made])
     write_json(folder / f"{safe_name(plan['title'])}-settings.json", {"plan": plan, "output": output, "result": checked, "music": tracks["music"], **applied})
-    checks, wide, hides = None, [m.whole for m in made], [m.effects.hide for m in made]
+    checks, wide, hides = seen and seen["review"], [m.whole for m in made], [m.effects.hide for m in made]
     gone = [m.effects.gone for m in made]
-    if any(hides) or any(gone):
+    # 先に確かめた映像をつないだだけなので、同じ一覧をもう一度作らない
+    if not seen and (any(hides) or any(gone)):
         info("見落としを確かめるための一覧を作ります")
         blur.remember(project, wide, hides)
         checks = blur.review(project, final, review or project.folder / "review", scenes, wide, hides, erase.points(scenes, wide, gone))

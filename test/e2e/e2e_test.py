@@ -88,6 +88,7 @@ class E2ETest(unittest.TestCase):
             if make:
                 self.command(make[0], "-w", work, *make[1:])
             self.command("approve", "-w", work, stage, "--quote", "テスト")
+        self.assertGreaterEqual(self.command("check", "-w", work)["review"]["sheets"], 1)
         made = self.command("build", "-w", work, "--drp")
         found = probe(Path(made["file"]))
         self.assertEqual((found["width"], found["fps"], found["codec"], found["pix_fmt"]), (3840, "30000/1001", "hevc", "yuv420p10le"))

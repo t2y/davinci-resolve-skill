@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, blur, build, cli, dsp, editplan, environment, estimate, music, preview, samples, scenes, session, sound, track, video
+from drs import analyze, blur, build, check, cli, dsp, editplan, environment, estimate, music, preview, samples, scenes, session, sound, track, video
 from drs.media import probe, scene_frames
 from drs.ops import REGISTRY
 from drs.params import load_profile, resolve_params
@@ -494,6 +494,14 @@ class WorkflowTest(TempCase):
             self.assertEqual([r["result"] for r in made[1]["erased"]], ["取り除いた"])
             self.assertNotIn("erased", made[0])
             self.approve("sample")
+            self.assertEqual(check.check(self.project)["review"]["erase_sheets"], 1)
+            sheet = subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.project.folder / "review" / "erase-001.jpg"), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                                   capture_output=True, check=True).stdout
+            pixels = np.frombuffer(sheet, np.uint8).reshape(-1, 480 * 4 + 6 * 3)
+            # 左上の 1 組は、上が取り除く前、下が後である
+            old, new = (float(pixels[y + 40:y + 65, 10:60].mean()) for y in (0, 270))
+            self.assertLess(old, 40)
+            self.assertGreater(new, 80)
             done = build.build(self.project)
         self.assertGreater(light(done["file"], 1), 80)
         self.assertEqual([(r["scene"], r["result"]) for r in done["erased"]], [(1, "取り除いた")])
@@ -552,7 +560,21 @@ class WorkflowTest(TempCase):
             samples.sample(self.project, [(2, 6)], length=5)
             self.approve("sample")
             between = scenes()
-            made = build.build(self.project, overwrite=True)
+            with self.assertRaisesRegex(SkillError, "resolve-skill check"):
+                build.build(self.project, overwrite=True)
+            draft = self.project.folder / "output" / "試し-draft.mp4"
+            old = draft.stat().st_mtime_ns
+            seen = check.check(self.project)
+            self.assertEqual((seen["changed"], draft.stat().st_mtime_ns), ([1, 2], old))
+            sheets = self.project.folder / "review"
+            self.assertTrue((sheets / "sheet-001.jpg").is_file())
+            again = check.check(self.project)
+            self.assertEqual((again["changed"], again["review"]), ([], None))
+            self.assertTrue((sheets / "sheet-001.jpg").is_file(), "変わっていないときに、前の一覧を消さない")
+            ready = scenes()
+            with mock.patch.object(blur, "review", side_effect=AssertionError("確かめた一覧を、もう一度作らない")):
+                made = build.build(self.project, overwrite=True)
+            self.assertEqual((scenes(), made["review"]), (ready, seen["review"]))
         after = scenes()
         self.assertTrue(all(after[k] == v for k, v in before.items()))
         self.assertEqual(len(set(after) - set(between)), 1)

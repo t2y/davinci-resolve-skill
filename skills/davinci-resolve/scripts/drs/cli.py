@@ -10,7 +10,7 @@ from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import __version__, blur, build, environment, erase, estimate, overlay, preview, samples, scenes, session, sound, track
+from . import __version__, blur, build, check, environment, erase, estimate, overlay, preview, samples, scenes, session, sound, track
 from .analyze import analyze, load_signals, voice_only
 from .editplan import check_brief, check_objects, find_source, highlights
 from .media import last_frame, probe, scan, scene_frames
@@ -188,6 +188,10 @@ def cmd_look(a):
         return
     places = _places([a.at]) if a.at else [None]
     show(preview.look(Project(a.work), out, places[0], None if a.time is None else parse_time(a.time), a.count, a.every))
+
+
+def cmd_check(a):
+    show(check.check(Project(a.work), a.all))
 
 
 def cmd_build(a):
@@ -448,6 +452,8 @@ def parser():
     q.add_argument("--every", type=float, default=0.5, metavar="秒")
     q.add_argument("-o", "--output", required=True)
     q.add_argument("--overwrite", action="store_true")
+    q = add("check", cmd_check, "書き出す前に、ぼかしと取り除いた所の一覧を作る", True)
+    q.add_argument("--all", action="store_true", help="前に確かめてから変わっていない場面も、一覧に入れる")
     q = add("build", cmd_build, "本番の draft を作る", True)
     q.add_argument("-o", "--output", help="書き出すフォルダー")
     q.add_argument("--overwrite", action="store_true")
