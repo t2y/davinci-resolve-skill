@@ -60,7 +60,8 @@ Google Cloud で保存したクライアントの JSON も開かない。
 
 省いた項目は送らず、YouTube に任せる。
 [YouTube のヘルプ](https://support.google.com/youtube/answer/2660027)では、YouTube Studio の「アップロード動画のデフォルト設定」が使われるのは、ブラウザーから上げた動画だけである。
-このコマンドで上げた動画に使われるかは確かめていないので、上げたあとに、省いた項目を YouTube Studio で利用者に見てもらう。
+実際にこのコマンドで上げた動画にも、説明文、タグ、カテゴリーのデフォルト設定は入らなかった。
+デフォルト設定と同じ内容にしたい項目は、メタデータに書く。
 
 `made_for_kids` と `contains_synthetic_media` は投稿者の申告なので、エージェントが推測で書かない。
 `erase` で物を取り除いた動画では、その内容を伝えて、`contains_synthetic_media` を書くかどうかと、その値を利用者に決めてもらう。
@@ -94,7 +95,7 @@ Personal のクライアントでブランドアカウントのチャンネル�
 1. チャンネルを管理している個人の Google アカウントで、別のプロジェクトを作り、[対象](https://console.cloud.google.com/auth/audience)を「External」にする。
 2. [ブランディング](https://console.cloud.google.com/auth/branding)に、アプリ名、サポート用のメールアドレス、ホームページの URL、プライバシーポリシーの URL を入れる。4 つがそろわないと、次の「Publish app」を押せない。この skill がデータをどう扱うかは、[プライバシーポリシー](https://github.com/t2y/davinci-resolve-skill/blob/main/docs/privacy-policy.md)にある。
 3. 対象の画面で「Publish app」を押し、公開の状態を「In production」にする。「Testing」のままでは、認証が 7 日で失効する。テストユーザーを加えても、ブランドアカウントを認証できなかった例もある。
-4. 「Desktop app」のクライアントを作り、上の 3 と 5 を行う。確認されていないアプリだという警告が出るが、自分だけで使うなら審査は要らない。
+4. 「Desktop app」のクライアントを作り、「初めて使うときの準備」の 3（API を有効にする）と 5（`auth login`）を行う。確認されていないアプリだという警告が出るが、自分だけで使うなら審査は要らない。
 
 認証のあとに表示されるチャンネルの ID が、YouTube の[詳細設定](https://www.youtube.com/account_advanced)に出る ID と同じことを確かめる。個人のアカウントのほうのチャンネルを選んでいることがある。
 違っていたら、`auth logout` のあとで `auth login --client <JSON>` をやり直す。`auth logout` はクライアントの情報も消すので、保存した JSON は、チャンネルを確かめるまで消さない。

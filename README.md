@@ -19,6 +19,7 @@ Blackmagic Design が提供するものではありません。
 完成した動画は、`youtube` コマンドで、自分の YouTube チャンネルに非公開で上げられます。
 途中で止まっても続きから送れます。公開はしないので、上げたあとに YouTube Studio で変えてください。
 Google Cloud の設定と認証の手順は [YouTube に非公開で上げる](skills/davinci-resolve/references/youtube.md) にあります。
+データの扱いは [プライバシーポリシー](docs/privacy-policy.md) に書いています。
 
 各機能は、動画の種別に依存しません。
 違いはパラメーターで与え、よく使う値の組はプロファイルにまとめます。
