@@ -67,7 +67,7 @@
       "id": "shared",
       "type": "backend",
       "label": "場面ごとの処理",
-      "sublabel": "補正、ぼかし、地図、音",
+      "sublabel": "補正、ぼかし、取り除き、地図、音",
       "tag": "scenes, sound"
     },
     {
@@ -75,7 +75,7 @@
       "type": "backend",
       "label": "計算のプロセス",
       "sublabel": "OpenCV、ONNX、NumPy",
-      "tag": "motion, people, dsp, card"
+      "tag": "motion, people, fill, dsp, card"
     },
     {
       "id": "ffmpeg",

@@ -162,7 +162,7 @@ def clock(seconds: float) -> str:
     return f"{hms(tenths // 10)}.{tenths % 10}"
 
 
-def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list, found: list) -> dict:
+def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list, found: list, more: list = ()) -> dict:
     private_dir(folder)
     for old in folder.glob("sheet-*.jpg"):
         old.unlink()
@@ -175,7 +175,7 @@ def review(project: Project, draft: Path, folder: Path, scenes: list, wide: list
                 doubts.append({"seconds": (s["at"] + at) / fps, "scene": s["id"], "size": p["box"][3], "reasons": p["reasons"],
                                "ignored": p.get("ignored", False)})
     # 場所を指定した所は、始まりと終わりではみ出しやすい
-    added = []
+    added = list(more)
     for s in scenes:
         rate, step = Fraction(s["file"]["fps"]), step_of(s)
         for a in s["params"]["blur"]["add"]:
@@ -214,7 +214,7 @@ def remember(project: Project, wide: list, found: list) -> None:
     project.mark("blur.json", {digest([fingerprint(w["file"]), w["first"], w["end_frame"], w["speed"]]): f["file"] for w, f in zip(wide, found) if f})
 
 
-def look(project: Project | None, scene: dict, wide: dict, t: float, count: int, every: float, out: Path) -> dict:
+def look(project: Project | None, scene: dict, wide: dict, t: float, count: int, every: float, out: Path, marked: dict | None = None) -> dict:
     source, fps = scene["file"], Fraction(scene["file"]["fps"])
     used = sorted(set(frame_indexes(wide["out"], wide["speed"], source["fps"], wide["fps"])))
     path = project.cache / "blur.json" if project else None
@@ -235,8 +235,9 @@ def look(project: Project | None, scene: dict, wide: dict, t: float, count: int,
         label = hms(int(at)) + f"{at % 1:.3f}"[1:]
         read = frame_reader(source["path"], wide["first"] + i, source["fps"], 1, Fraction(1), width, height, "", False, ",format=bgr24")
         frames.append([i, label, [*read, "-f", "rawvideo", "-"]])
-    worker("people.py", "look", {"width": width, "height": height, "frames": frames, "areas": known, "out": str(out)}, timeout=300)
-    return {"file": str(out), "scene": scene["id"], "source": source.get("id") or source["path"], "times": times, "shows_blur": bool(known)}
+    worker("people.py", "look", {"width": width, "height": height, "frames": frames, "areas": known, "marked": marked, "out": str(out)}, timeout=300)
+    return {"file": str(out), "scene": scene["id"], "source": source.get("id") or source["path"], "times": times, "shows_blur": bool(known),
+            **({"shows_erase": True} if marked else {})}
 
 
 def at_output(scenes: list, seconds: float) -> tuple:

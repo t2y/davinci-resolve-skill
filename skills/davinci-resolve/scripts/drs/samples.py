@@ -2,9 +2,9 @@ import math
 from fractions import Fraction
 from pathlib import Path
 
-from . import blur, music, track
+from . import blur, erase, music, track
 from .analyze import load_signals
-from .editplan import check_areas
+from .editplan import check_areas, check_objects
 from .media import frames as frame_at
 from .media import source_time
 from .ops import REGISTRY
@@ -79,12 +79,13 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
             _check_map(s, change, changed)
             check_music([(s["kind"], changed["audio"])])
             check_areas(f"場面 {sid} の案", changed, s["start"], s["stop"])
+            check_objects(f"場面 {sid} の案", changed, project.sources(), s["source"], s["start"], s["stop"])
     if any(scenes[sid]["params"]["stabilize"]["method"] == "resolve" for sid, _ in places):
         info(RESOLVE_NOTE)
     size = len(places) * (2 + len(variants or [])) * max(1, len(speeds or [])) * length * 45e6 / 8
     need_space(folder, size)
     need_space(project.cache, size)
-    tried = [{**scenes[sid], "params": resolve_params(REGISTRY, scenes[sid]["params"], v)} for sid, _ in places for v in variants or []]
+    tried = [{**scenes[sid], "params": _changed(project, scenes[sid], v)} for sid, _ in places for v in variants or []]
     isolate(project, [*scenes.values(), *tried], signals)
     # 指定の誤りや、利用者の Resolve が起動中のときに、前の見本を失わせない
     previous = project.cache / RECORDS["sample"]
@@ -107,6 +108,12 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
         raise
     project.mark("samples.json", {"plan": digest(plan), "file": str(folder), "samples": made})
     return {"samples": made}
+
+
+def _changed(project: Project, scene: dict, change: dict) -> dict:
+    params = resolve_params(REGISTRY, scene["params"], change)
+    check_objects("見本の案", params, project.sources(), scene["source"])
+    return params
 
 
 def _check_variant(change: dict) -> None:
@@ -141,12 +148,12 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
     clip["end_frame"] = first + max(1, round(frames * step_of(clip)))
     now = scene["params"]
     before = {**now, "stabilize": {**now["stabilize"], "method": "off"}, "blur": {**now["blur"], "target": "off", "add": []},
-              "map": {**now["map"], "show": "off"}}
+              "erase": {**now["erase"], "objects": []}, "map": {**now["map"], "show": "off"}}
     if not fast:
         before["audio"] = {**now["audio"], "normal": "original", "mute": [], "music": None, "music_under_db": music.OFF}
     if now["stabilize"]["method"] == "resolve":
         now = {**now, "stabilize": {**now["stabilize"], "method": "auto"}}
-    cases = {"before": before, "after": now} | {f"variant{i}": resolve_params(REGISTRY, now, v) for i, v in enumerate(variants, 1)}
+    cases = {"before": before, "after": now} | {f"variant{i}": _changed(project, {**scene, "params": now}, v) for i, v in enumerate(variants, 1)}
     inside = speed == scene["speed"] and clip["end_frame"] <= scene["end_frame"]
     seconds = frames / float(fps)
     for name, params in cases.items():
@@ -163,13 +170,13 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
                 wide = widened(plan, scene)[0]
                 span = {**wide, "speed": speed, "params": params, "end_frame": max(wide["end_frame"], clip["end_frame"])}
             hide = blur.hidden(project, shown, motion_file(project, span, proxy), span)
-        effects = Effects(fix, hide, _sample_card(project, shown, seconds, signals))
+        effects = Effects(fix, hide, _sample_card(project, shown, seconds, signals), erase.erased(project, shown, project.data["output"], proxy))
         picture = render_scene(project, clip, project.data["output"], effects, offset=shift, mbps=40, share=True)
         [wav] = scene_tracks(project, [{**clip, "params": params}], signals, balance)["wavs"]
         label = f"x{speed:g}-{name}" if fast else name
         out, raw = folder / f"scene{scene['id']:03d}-{int(t):05d}s-{label}.mp4", project.cache / "sample-joined.mkv"
-        made.append({"scene": scene["id"], "at": hms(t), "case": label, "file": str(out), "settings": {k: params[k] for k in ("audio", "stabilize", "blur", "map")},
-                     **report([(shown, effects)])})
+        made.append({"scene": scene["id"], "at": hms(t), "case": label, "file": str(out), "settings": {k: params[k] for k in ("audio", "stabilize", "erase", "blur", "map")},
+                     **report([({**shown, "at": 0}, shown, effects)])})
         run(["ffmpeg", "-v", "error", "-y", "-i", picture, "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-t", f"{seconds:.6f}", raw], timeout=300)
         if fast or name != "before":
             # もう一度大きくすると、曲や環境音だけが大きくなり、本番とのつり合いが変わる

@@ -9,9 +9,9 @@ from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import __version__, blur, build, environment, estimate, overlay, preview, samples, scenes, session, sound, track
+from . import __version__, blur, build, environment, erase, estimate, overlay, preview, samples, scenes, session, sound, track
 from .analyze import analyze, load_signals, voice_only
-from .editplan import check_brief, find_source, highlights
+from .editplan import check_brief, check_objects, find_source, highlights
 from .media import last_frame, probe, scan, scene_frames
 from .ops import REGISTRY
 from .ops.condense import suggest
@@ -225,7 +225,7 @@ def _single(a, op):
         raise SkillError("出力の名前は .mp4 にしてください")
     if out == Path(a.file).expanduser().resolve():
         raise SkillError("出力は、元の動画と別のファイルにしてください")
-    for path in (out, settings, *([_review_folder(out)] if op in ("blur", "condense") else [])):
+    for path in (out, settings, *([_review_folder(out)] if op in ("blur", "condense", "erase") else [])):
         if path.exists() and not a.overwrite:
             raise SkillError(f"{path} がすでにあります。置き換えてよいか利用者に確かめ、よければ --overwrite を付けてください")
     if set(changes) - {op}:
@@ -314,6 +314,23 @@ def cmd_blur(a):
         rows = blur.table([scene], [found])
         checks = blur.review(project, out, _review_folder(out), [scene], [scene], [found])
         _deliver(job, "blur", checked, {"blurred": rows}, {"review": checks})
+
+
+def cmd_erase(a):
+    with _single(a, "erase") as job:
+        project, params, out = job.project, job.params, job.out
+        if not params["erase"]["objects"]:
+            raise SkillError("取り除く物を、--set 'objects=[…]' で指定してください。書き方は references/edit-plan.md にあります")
+        scene = _whole(project, params)
+        check_objects("この動画", params, project.sources(), scene["file"]["id"], 0, scene["file"]["duration"])
+        size = {k: scene["file"][k] // 2 * 2 for k in ("width", "height")}
+        # 元の動画をそのまま写すだけなので、人のぼかしは行わない
+        found = erase.erased(project, {**scene, "params": {**params, "blur": {**params["blur"], "target": "off", "add": []}}}, size, scene["file"]["path"])
+        if not found["any"]:
+            raise SkillError("指定した物が見つからないので、動画は作りませんでした。手本の点が物の上にあるかを `resolve-skill look` で確かめてください")
+        checked = _picture(project, scene, out, Effects(gone=found))
+        checks = blur.review(project, out, _review_folder(out), [scene], [scene], [None], erase.points([scene], [scene], [found]))
+        _deliver(job, "erase", checked, {"erased": erase.table([scene], [scene], [found])}, {"review": checks})
 
 
 def cmd_map(a):
@@ -430,6 +447,7 @@ def parser():
     q.add_argument("file")
     q.add_argument("--seconds", type=float)
     for name, func, text in (("audio", cmd_audio, "1 本の動画の音声を整える"), ("stabilize", cmd_stabilize, "1 本の動画の揺れを抑える"),
+                             ("erase", cmd_erase, "1 本の動画から、指示した物を取り除く"),
                              ("blur", cmd_blur, "1 本の動画に写る人をぼかす"), ("map", cmd_map, "1 本の動画に、GPX のルートと現在地の地図を出す"),
                              ("condense", cmd_condense, "1 本の動画を短くする")):
         q = add(name, func, text)

@@ -20,6 +20,7 @@ class Effects:
     fix: dict | None = None
     hide: dict | None = None
     card: dict | None = None
+    gone: dict | None = None
 
     @property
     def warp(self) -> dict | None:
@@ -29,8 +30,12 @@ class Effects:
     def blur(self) -> dict | None:
         return self.hide if self.hide and self.hide["any"] else None
 
+    @property
+    def patch(self) -> dict | None:
+        return self.gone if self.gone and self.gone["any"] else None
+
     def __bool__(self) -> bool:
-        return bool(self.warp or self.blur or self.card)
+        return bool(self.warp or self.blur or self.card or self.patch)
 
 
 UNTOUCHED = Effects()
@@ -158,6 +163,10 @@ def warp_proxy(project: Project, scene: dict, proxy, width: int, height: int, fi
     return project.cached("preview-stable", [fingerprint(scene["file"]), scene["first"], scene["end_frame"], Path(fix["file"]).name, offset], ".mkv", make)
 
 
+def patch_reader(path) -> list:
+    return ["ffmpeg", "-v", "error", "-threads", "4", "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough", "-pix_fmt", "p010le", "-f", "rawvideo", "-"]
+
+
 def render_scene(project: Project, scene: dict, output: dict, effects: Effects = UNTOUCHED, offset: int = 0, mbps: float = INTERMEDIATE_MBPS,
                  share: bool = False, lead: float = 0.0) -> Path:
     source, count = scene["file"], scene["out"]
@@ -174,6 +183,8 @@ def render_scene(project: Project, scene: dict, output: dict, effects: Effects =
     extra, over = layer(card, lead) if card else ([], "")
     if card:
         key.append([Path(card["file"]).name, over, extra[1]])
+    if patch := effects.patch:
+        key.append(["erased", Path(patch["file"]).name])
     indexes = frame_indexes(count, scene["speed"], source["fps"], scene["fps"])
     step = step_of(scene)
     read = frame_reader(source["path"], scene["first"], source["fps"], len(set(indexes)), step, width, height, level, onboard)
@@ -185,7 +196,8 @@ def render_scene(project: Project, scene: dict, output: dict, effects: Effects =
             write = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "p010le", "-s", f"{width}x{height}", "-r", scene["fps"],
                      "-i", "-", *extra, *draw, *encoder(mbps, share, **size), "-map_metadata", "-1", str(out)]
             job = {"fix": warp["file"] if warp else None, "offset": offset, "areas": blur["file"] if blur else None, "cells": blur["cells"] if blur else 6,
-                   "indexes": indexes, "width": width, "height": height, "read": [*read, "-f", "rawvideo", "-"], "write": write, "threads": threads()}
+                   "indexes": indexes, "width": width, "height": height, "read": [*read, "-f", "rawvideo", "-"], "write": write, "threads": threads(),
+                   "patch": {"read": patch_reader(patch["file"]), "box": patch["box"], "weights": patch["weights"]} if patch else None}
             worker("motion.py", "render", job, timeout=limit)
             return
         graph = read[read.index("-vf") + 1]

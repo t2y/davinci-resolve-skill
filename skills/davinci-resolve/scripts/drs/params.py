@@ -60,7 +60,42 @@ class Param:
             if not isinstance(value, list):
                 raise SkillError(f'{name} は [{{"points": [[時刻, 左, 上, 幅, 高さ], …]}}, …] で指定してください: {value!r}')
             return [_area(name, item) for item in value]
+        if self.type == "objects":
+            if not isinstance(value, list):
+                raise SkillError(f'{name} は [{{"area": [左, 上, 幅, 高さ], "samples": [{{"at": 時刻, "point": [横, 縦]}}]}}, …] で指定してください: {value!r}')
+            return [_object(name, item) for item in value]
         raise AssertionError(self.type)
+
+
+def _shares(name: str, values, count: int) -> list:
+    if not isinstance(values, (list, tuple)) or len(values) != count or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1 for v in values):
+        raise SkillError(f"{name} は、画面に対する 0 から 1 の割合を {count} つ並べてください: {values!r}")
+    return list(values)
+
+
+def _object(name: str, item) -> dict:
+    """読み取れない指定を通すと、残したい物まで消すことがある。"""
+    if not isinstance(item, dict) or set(item) - {"name", "area", "from", "to", "samples"} or "area" not in item or not item.get("samples"):
+        raise SkillError(f"{name} の項目に書けるのは area (必須)、samples (必須)、name、from、to です: {item!r}")
+    x, y, w, h = _shares(f"{name} の area", item["area"], 4)
+    if not (w > 0 and h > 0 and x + w <= 1.001 and y + h <= 1.001):
+        raise SkillError(f"{name} の area は、画面に収まる範囲にしてください: {item['area']!r}")
+    samples = []
+    if not isinstance(item["samples"], list):
+        raise SkillError(f"{name} の samples は、並びで指定してください: {item['samples']!r}")
+    for s in item["samples"]:
+        if not isinstance(s, dict) or set(s) - {"source", "at", "point"} or not {"at", "point"} <= set(s):
+            raise SkillError(f"{name} の samples に書けるのは at (必須)、point (必須)、source です: {s!r}")
+        px, py = _shares(f"{name} の point", s["point"], 2)
+        if not (x <= px <= x + w and y <= py <= y + h):
+            raise SkillError(f"{name} の point は、area の中に置いてください: {s!r}")
+        samples.append({"source": s.get("source"), "at": parse_time(s["at"]), "point": [px, py]})
+    out = {"name": str(item.get("name") or "物"), "area": [x, y, w, h], "samples": samples}
+    out |= {k: parse_time(item[k]) for k in ("from", "to") if item.get(k) is not None}
+    if "from" in out and "to" in out and out["from"] >= out["to"]:
+        raise SkillError(f"{name} の from は to より前にしてください: {item!r}")
+    return out
 
 
 def _area(name: str, item) -> dict:

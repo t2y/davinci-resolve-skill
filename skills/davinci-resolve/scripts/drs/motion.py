@@ -227,14 +227,29 @@ def hide(plane, areas, scale, cells):
         part[inside] = flat[inside]
 
 
-def warp_frame(raw, fix, zoom, width, height, areas=(), cells=6):
+def lay(luma, chroma, patch):
+    raw, box, strength = patch
+    if strength <= 0:
+        return
+    x, y, w, h = box
+    new = np.frombuffer(raw, np.uint16, w * h).reshape(h, w), np.frombuffer(raw, np.uint16, w * h // 2, w * h * 2).reshape(h // 2, w // 2, 2)
+    old = luma[y:y + h, x:x + w], chroma[y // 2:(y + h) // 2, x // 2:(x + w) // 2]
+    for a, b in zip(old, new):
+        inside = b > 0
+        a[inside] = b[inside] if strength >= 1 else np.rint(a[inside] * (1 - strength) + b[inside] * strength).astype(np.uint16)
+
+
+def warp_frame(raw, fix, zoom, width, height, areas=(), cells=6, patch=None):
     """8bit に落とすと、色が段になる。"""
     import cv2
 
     luma = np.frombuffer(raw, np.uint16, width * height).reshape(height, width)
     chroma = np.frombuffer(raw, np.uint16, width * height // 2, width * height * 2).reshape(height // 2, width // 2, 2)
-    if areas:
+    if areas or patch:
         luma, chroma = luma.copy(), chroma.copy()
+    if patch:
+        lay(luma, chroma, patch)
+    if areas:
         hide(luma, areas, width, cells)
         hide(chroma, areas, width // 2, cells)
     if fix is None:
@@ -261,6 +276,10 @@ def render(job):
     reader = subprocess.Popen(job["read"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     writer = subprocess.Popen(job["write"], stdin=subprocess.PIPE)
     waiting, done, last, raw, at = deque(), 0, None, b"", -1
+    cover, patch, box, weights = None, None, None, {}
+    if job.get("patch"):
+        box, weights = job["patch"]["box"], job["patch"]["weights"]
+        cover = subprocess.Popen(job["patch"]["read"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
 
     def flush():
         nonlocal last
@@ -271,18 +290,24 @@ def render(job):
         for index in indexes:
             if index != at:
                 raw, at = reader.stdout.read(size), index
+                if cover:
+                    bits = cover.stdout.read(box[2] * box[3] * 3)
+                    if len(bits) < box[2] * box[3] * 3:
+                        raise RuntimeError("取り除いた所の映像が、途中で終わっています")
+                    patch = (bits, box, weights.get(str(index), 1)) if np.frombuffer(bits, np.uint64).any() else None
             if len(raw) < size:
                 break
             move = None if fix is None else fix[min(index + offset, len(fix) - 1)]
-            waiting.append(pool.submit(warp_frame, raw, move, zoom, width, height, areas[index] if areas else (), job.get("cells", 6)))
+            waiting.append(pool.submit(warp_frame, raw, move, zoom, width, height, areas[index] if areas else (), job.get("cells", 6), patch))
             done += 1
             while len(waiting) > job["threads"] + 2:
                 flush()
         while waiting:
             flush()
-    reader.stdout.close()
-    reader.terminate()
-    reader.wait()
+    for p in (reader, cover) if cover else (reader,):
+        p.stdout.close()
+        p.terminate()
+        p.wait()
     # 素材の終わりで、1、2 コマ足りないことがある
     missing = len(indexes) - done
     if last is None or missing > 2:

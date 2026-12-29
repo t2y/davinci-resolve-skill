@@ -3,7 +3,7 @@
 import math
 from fractions import Fraction
 
-from . import blur
+from . import blur, erase
 from .analyze import gpu
 from .media import source_time
 from .sound import RATE, isolate_seconds, isolates
@@ -28,9 +28,11 @@ def estimate(scenes: list) -> dict:
         # 滑らかにするには、場面の前後の動きも要る
         around = 2 * MARGIN * strength(s)["smooth_seconds"] * s["speed"] if method != "off" or blurred else 0
         warp = method == "auto" or blurred
-        rendered = warp or s["kind"] == "fast" or bool(s.get("map"))
+        rendered = warp or s["kind"] == "fast" or bool(s.get("map")) or erase.wanted(s)
+        seconds += erase.seconds_for(s)
         seconds += blur.look_seconds(s) / (1.5 if blur.on_gpu() else 1) + around / 8 + job_seconds(source, s["seconds"], method != "off" or blurred, warp, rendered)
-        video += s["seconds"] * INTERMEDIATE_MBPS if rendered else 0
+        # 取り除いた所は、劣化の無い形式で別に持つ
+        video += s["seconds"] * INTERMEDIATE_MBPS * (3 if erase.wanted(s) else 1) if rendered else 0
     total = sum(s["seconds"] for s in scenes)
     return {"seconds": seconds, "bytes": (video * 2 + total * 45 * 2) * 1e6 / 8 + total * RATE * 4 * 3, "output_bytes": total * 45e6 / 8}
 
@@ -50,6 +52,8 @@ def single_seconds(op: str, source: dict, target: float, params: dict) -> float:
     if op == "stabilize":
         return 10 + moves + warp
     whole = {"first": 0, "end_frame": math.ceil(length * fps), "speed": 1, "fps": source["fps"], "file": source, "params": params}
+    if op == "erase":
+        return 20 + erase.seconds_for(whole) + warp
     return 20 + blur.look_seconds(whole) + moves + warp
 
 
@@ -67,4 +71,7 @@ def _condense_seconds(source: dict, target: float, params: dict) -> float:
         # 等速の幅だけを長くした設定では、全体が 1 つの等速になる場合の方が、早送りより長いことがある
         wide = lambda name, speed: (target + 2 * MARGIN * params["stabilize"][name]) * speed
         moves = fps * MOVES * min(length, max(wide("fast_smooth_seconds", fastest), wide("smooth_seconds", 1)))
-    return 60 + _talk_seconds(out, params) + look + moves + (length / 7 if gpu() else length) + job_seconds(length, out, True, True, True)
+    gone = 0
+    if erase.wanted({"params": params}):
+        gone = erase.seconds_for({"first": 0, "end_frame": math.ceil(used * fps), "file": source, "params": params})
+    return 60 + gone + _talk_seconds(out, params) + look + moves + (length / 7 if gpu() else length) + job_seconds(length, out, True, True, True)

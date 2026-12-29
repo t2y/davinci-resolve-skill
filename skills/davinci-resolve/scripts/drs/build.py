@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 
-from . import blur, session
+from . import blur, erase, session
 from .analyze import load_signals
 from .estimate import estimate
 from .media import check_unchanged, frame_count
@@ -108,13 +108,14 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     rendered[0].unlink()
     if joined and not mark.exists():
         joined.unlink()  # 場面ごとの中間ファイルから、すぐに作り直せる
-    applied = report([(m.scene, m.effects) for m in made])
+    applied = report([(m.scene, m.whole, m.effects) for m in made])
     write_json(folder / f"{safe_name(plan['title'])}-settings.json", {"plan": plan, "output": output, "result": checked, "music": tracks["music"], **applied})
     checks, wide, hides = None, [m.whole for m in made], [m.effects.hide for m in made]
-    if any(hides):
+    gone = [m.effects.gone for m in made]
+    if any(hides) or any(gone):
         info("見落としを確かめるための一覧を作ります")
         blur.remember(project, wide, hides)
-        checks = blur.review(project, final, review or project.folder / "review", scenes, wide, hides)
+        checks = blur.review(project, final, review or project.folder / "review", scenes, wide, hides, erase.points(scenes, wide, gone))
     project.mark("draft.json", {"plan": digest(plan), "file": str(final), "size": final.stat().st_size, "mtime_ns": final.stat().st_mtime_ns})
     return {"file": str(final), **checked, **applied, "review": checks, "music": tracks["music"],
             "dissolves": done.get("dissolves"),

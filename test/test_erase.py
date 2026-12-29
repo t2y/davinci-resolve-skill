@@ -1,0 +1,234 @@
+"""隠す前の映像が分かっている合成の映像で、取り除いた結果を確かめる。"""
+
+import io
+import json
+import os
+import subprocess
+import unittest
+from contextlib import redirect_stdout
+from fractions import Fraction
+from unittest import mock
+
+import numpy as np
+from drs import analyze, cli, environment, erase, video
+from drs.editplan import check_plan
+from drs.media import probe
+from drs.ops import REGISTRY
+from drs.params import resolve_params
+from drs.project import Project
+from drs.util import SkillError
+
+from .helpers import SCRIPTS, TOOL_PYTHON, TempCase, source
+
+W, H, FPS = 640, 360, 30
+HAT = {"name": "へり", "area": [0, 0, 0.5, 0.6], "samples": [{"at": 1.5, "point": [0.03, 0.04]}]}
+
+
+def scenery(count, still=False):
+    """横へ流れる、細かい模様の景色。"""
+    rng = np.random.default_rng(3)
+    wide = np.zeros((H, W + count * 3 + 8, 3), np.float32)
+    for size, strength in ((40, 60), (12, 50), (4, 40)):
+        rough = rng.random((H // size + 2, wide.shape[1] // size + 2, 3), np.float32)
+        wide += np.kron(rough, np.ones((size, size, 1), np.float32))[:H, :wide.shape[1]] * strength
+    wide = wide + 60
+    return [wide[:, (x := 0 if still else i * 3):x + W].clip(0, 255).astype(np.uint8) for i in range(count)]
+
+
+def cover(frames, shown, at=lambda i: 1.0, colour=(14, 12, 12)):
+    yy, xx = np.mgrid[:H, :W]
+    out = []
+    for i, f in enumerate(frames):
+        f = f.copy()
+        if shown(i):
+            k = at(i) * (1 + 0.15 * np.sin(i / 4))
+            f[(xx / (190 * k)) ** 2 + (yy / (120 * k)) ** 2 < 1] = colour
+        out.append(f)
+    return out
+
+
+@unittest.skipUnless(TOOL_PYTHON, "OpenCV がありません")
+class EraseTest(TempCase):
+    def setUp(self):
+        super().setUp()
+        for target, name, value in ((environment, "venv_python", lambda: TOOL_PYTHON), (analyze, "require_python", lambda: TOOL_PYTHON),
+                                    (analyze, "gpu", lambda: False), (video, "gpu", lambda: False), (erase, "gpu_reads", lambda s: False),
+                                    (video, "gpu_reads", lambda s: False)):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def save(self, name, frames):
+        path = self.tmp / name
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-c:v", "libx264",
+                        "-preset", "ultrafast", "-crf", "6", "-pix_fmt", "yuv420p", str(path)], input=b"".join(f.tobytes() for f in frames), check=True)
+        return path
+
+    def scene(self, path, start=0.0, end=None, speed=1, fps=f"{FPS}", blur=None, **erasing):
+        work = self.tmp / f"work-{len(list(self.tmp.glob('work-*')))}"
+        project = Project(work)
+        project.create([path], "default")
+        info = project.sources()[0]
+        end = end or info["duration"]
+        params = resolve_params(REGISTRY, {"erase": {"objects": [HAT], **erasing}, "blur": blur or {}})
+        for o in params["erase"]["objects"]:
+            for s in o["samples"]:
+                s["source"] = info["id"]
+        first = round(start * FPS)
+        out = int((end - start) / speed * float(Fraction(fps)))
+        last = min(first + round(out * speed * FPS / float(Fraction(fps))), round(info["duration"] * FPS))
+        return project, {"id": 1, "kind": "normal", "speed": speed, "start": start, "stop": end, "at": 0, "first": first, "end_frame": last, "out": out,
+                         "fps": fps, "file": info, "params": params}
+
+    def picture(self, path):
+        info = probe(path)
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], capture_output=True).stdout
+        return np.frombuffer(raw, np.uint8).reshape(-1, info["height"], info["width"], 3).astype(np.int16)
+
+    def render(self, project, scene):
+        size = {"width": W, "height": H}
+        found = erase.erased(project, scene, size, scene["file"]["path"])
+        return found, self.picture(video.render_scene(project, scene, size, video.Effects(gone=found)))
+
+    def bare(self, project, scene):
+        return self.picture(video.render_scene(project, scene, {"width": W, "height": H}))
+
+    def test_隠れた所が_隠す前の映像に近くなり_ほかは変わらない(self):
+        clean = scenery(75)
+        shown = lambda i: 20 <= i < 60
+        path = self.save("hat.mkv", cover(clean, shown))
+        project, scene = self.scene(path)
+        found, done = self.render(project, scene)
+        before, truth = self.bare(project, scene), np.array(clean).astype(np.int16)
+        self.assertEqual(len(done), 75)
+        hidden = np.abs(before - truth).max(3) > 40
+        self.assertGreater(hidden[25:55].sum((1, 2)).min(), 8000)
+        self.assertLess(np.abs(done - truth)[hidden].mean(), 0.2 * np.abs(before - truth)[hidden].mean())
+        still = np.abs(done - before).max(3)
+        self.assertLess(still[:, 240:].max(), 24)
+        self.assertLess(still[:, :, 360:].max(), 24)
+        self.assertLess(still[:14].max(), 24)
+        self.assertLess(still[66:].max(), 24)
+        [row] = erase.table([scene], [scene], [found])
+        self.assertEqual(row["result"], "取り除いた")
+        self.assertAlmostEqual(row["source_times"][0], 20 / FPS, delta=0.15)
+        self.assertAlmostEqual(row["source_times"][1], 60 / FPS, delta=0.15)
+
+    def test_範囲の中に入った_手本と違う物は残す(self):
+        frames = cover(scenery(60), lambda i: 10 <= i)
+        for f in frames:
+            f[150:200, 60:260] = (40, 60, 230)  # 指さす手の代わり
+        project, scene = self.scene(self.save("hand.mkv", frames))
+        _, done = self.render(project, scene)
+        self.assertGreater(done[:, 165:190, 80:240, 2].min(), 190)
+        self.assertLess(done[:, 165:190, 80:240, 0].max(), 80)
+        self.assertGreater(done[20:, 5:60, 5:120].mean(), 80)
+
+    def test_借りる景色が無ければ_物を残して知らせる(self):
+        project, scene = self.scene(self.save("stuck.mkv", cover(scenery(45, still=True), lambda i: True)), fill="real")
+        found, done = self.render(project, scene)
+        self.assertTrue(all(r["left"] for r in found["rows"]))
+        self.assertLess(np.abs(done - self.bare(project, scene)).max(), 24)
+        self.assertEqual({r["result"] for r in erase.table([scene], [scene], [found])}, {"残した"})
+
+    def test_時間を指定すると_外の時刻では消さず_景色としても借りない(self):
+        path = self.save("timed.mkv", cover(scenery(75), lambda i: 10 <= i < 65))
+        project, scene = self.scene(path, objects=[{**HAT, "from": 1, "to": 1.5}])
+        found, done = self.render(project, scene)
+        dark = done[:, 5:50, 5:90].mean((1, 2, 3))
+        self.assertLess(dark[14:28].max(), 30)
+        self.assertGreater(dark[32:44].min(), 80)
+        self.assertLess(dark[48:60].max(), 30)
+
+    def gone_at(self, speed, fps):
+        project, scene = self.scene(self.save("fast.mkv", cover(scenery(75), lambda i: 15 <= i < 60)), speed=speed, fps=fps)
+        _, done = self.render(project, scene)
+        self.assertEqual(len(done), scene["out"])
+        self.assertGreater(done[:, 5:50, 5:90].mean((1, 2, 3)).min(), 80)
+
+    def test_早送りでも_どのコマからも消える(self):
+        self.gone_at(3, "30")
+
+    def test_fpsの低い完成品でも_どのコマからも消える(self):
+        self.gone_at(1, "25")
+
+    def test_fpsの高い完成品でも_どのコマからも消える(self):
+        self.gone_at(1, "60")
+
+    def test_ぼかす人を_埋める所へ写さない(self):
+        """人が帽子の裏へ入っていくとき、前のコマの、まだぼかしていない顔が、いちばん良い借りる元に見える。"""
+        frames, spots = scenery(70), []
+        for i, f in enumerate(frames):
+            x = 260 - i * 3
+            f[40:90, x:x + 50] = (255, 0, 255)
+            spots.append([i / FPS, x / W - 0.02, 0.08, 50 / W + 0.04, 0.2])
+        path = self.save("face.mkv", cover(frames, lambda i: i >= 5))
+
+        def behind(found):
+            """帽子で隠れていた所に現れた数。縁の外に見えている分は、あとでぼかすので数えない。"""
+            v, (yy, xx) = self.picture(found["file"]), np.mgrid[:H, :W]
+            pink = (v[..., 0] > 200) & (v[..., 2] > 200) & (v[..., 1] < 60)
+            inside = (xx / 145) ** 2 + (yy / 90) ** 2 < 1
+            return (pink & inside[:pink.shape[1], :pink.shape[2]]).sum((1, 2))
+
+        project, scene = self.scene(path)
+        found = erase.erased(project, scene, {"width": W, "height": H}, path)
+        self.assertGreater(behind(found).max(), 300)
+        project, scene = self.scene(path, blur={"add": [{"points": spots}]})
+        found = erase.erased(project, scene, {"width": W, "height": H}, path)
+        self.assertEqual(behind(found).max(), 0)
+
+    def test_見つからなければ_今までと同じ中間ファイルを使う(self):
+        project, scene = self.scene(self.save("none.mkv", cover(scenery(50), lambda i: i == 45)), objects=[{**HAT, "to": 1}])
+        size = {"width": W, "height": H}
+        found = erase.erased(project, scene, size, scene["file"]["path"])
+        self.assertFalse(found["any"])
+        self.assertFalse(video.Effects(gone=found))
+        self.assertEqual(video.render_scene(project, scene, size, video.Effects(gone=found)), video.render_scene(project, scene, size))
+
+    def test_単独のコマンドで取り除き_一覧と報告を作る(self):
+        path = self.save("single.mp4", cover(scenery(60), lambda i: 10 <= i < 50))
+        out = self.tmp / "out.mp4"
+        with redirect_stdout(io.StringIO()) as text:
+            self.assertEqual(cli.main(["erase", str(path), "-o", str(out), "--set", "objects=" + json.dumps([{**HAT, "samples": [{"at": 1, "point": [0.03, 0.04]}]}])]), 0)
+        shown = json.loads(text.getvalue())
+        self.assertEqual([r["result"] for r in shown["erased"]], ["取り除いた"])
+        self.assertTrue((self.tmp / "out-review" / "sheet-001.jpg").is_file())
+        self.assertGreater(self.picture(out)[:, 5:50, 5:90].mean((1, 2, 3)).min(), 80)
+        missing = [{**HAT, "from": 0, "to": 0.2}]
+        self.assertEqual(cli.main(["erase", str(path), "-o", str(self.tmp / "no.mp4"), "--set", "objects=" + json.dumps(missing)]), 1)
+        self.assertFalse((self.tmp / "no.mp4").exists())
+
+    def test_残す範囲は_物が小さい所で切り替える(self):
+        code = ("import sys, json; sys.path.insert(0, sys.argv[1]); from fill import leave\n"
+                "sizes = [100] * 40 + [10] * 5 + [100] * 40 + [10] * 5 + [100] * 40; real = [1] * 60 + [0] * 10 + [1] * 60\n"
+                "print(json.dumps(leave(sizes, real, 0.5, 10).tolist()))")
+        kept = json.loads(subprocess.run([str(TOOL_PYTHON), "-c", code, str(SCRIPTS / "drs")], capture_output=True, check=True, env=dict(os.environ)).stdout)
+        self.assertEqual([i for i in range(130) if kept[i] != kept[i - 1]], [45, 85])
+
+
+class ObjectTest(unittest.TestCase):
+    def test_読み取れない指定は断る(self):
+        check = REGISTRY["erase"].params["objects"].check
+        self.assertEqual(check("x", [{**HAT, "from": "0:10", "to": "0:20"}])[0]["to"], 20)
+        for wrong in ("hat", [{}], [{**HAT, "area": [0, 0, 0, 1]}], [{**HAT, "area": [0.6, 0, 0.5, 1]}], [{**HAT, "samples": []}],
+                      [{**HAT, "samples": [{"at": 1, "point": [0.9, 0.9]}]}], [{**HAT, "from": 3, "to": 2}], [{**HAT, "colour": "black"}],
+                      [{**HAT, "area": [0, 0, True, 1]}], [{**HAT, "samples": [{"point": [0, 0]}]}]):
+            with self.subTest(wrong=wrong), self.assertRaises(SkillError):
+                check("x", wrong)
+
+    def plan(self, objects=(), whole=(), sources=None):
+        sources = sources or [source()]
+        return check_plan({"params": {"erase": {"objects": list(whole)}}, "scenes": [
+            {"id": 1, "source": "s01", "start": 100, "end": 160, "params": {"erase": {"objects": list(objects)}} if objects else {}}]}, sources)
+
+    def test_手本の素材を番号にそろえ_場面の外の時刻は断る(self):
+        two = [source(), source("s02", name="b.mp4")]
+        sample = {"at": 5, "point": [0.1, 0.1]}
+        got = self.plan([{**HAT, "samples": [{**sample, "source": "b.mp4"}, sample]}], sources=two)["scenes"][0]["params"]["erase"]["objects"][0]
+        self.assertEqual([s["source"] for s in got["samples"]], ["s02", "s01"])
+        self.assertEqual(self.plan(whole=[HAT])["scenes"][0]["params"]["erase"]["objects"][0]["samples"][0]["source"], "s01")
+        for bad in ({"objects": [{**HAT, "from": 10, "to": 20}]}, {"objects": [{**HAT, "samples": [{"at": 999, "point": [0.1, 0.1]}]}]},
+                    {"whole": [{**HAT, "from": 110}]}, {"whole": [HAT], "sources": two}):
+            with self.subTest(bad=bad), self.assertRaises(SkillError):
+                self.plan(**bad)

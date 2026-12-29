@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import blur
+from . import blur, erase
 from .analyze import font, gpu, load_signals
 from .media import fingerprint, probe, source_time
 from .project import Project, need_space
@@ -70,7 +70,9 @@ def preview(project: Project) -> dict:
     ready.unlink()
     project.mark("preview.json", {"plan": digest(plan), "file": str(out)})
     write_json(project.folder / "other_voices.json", others)
-    return {"file": str(out), **checked, "scenes": len(scenes), **report([(m.scene, m.effects) for m in made]), "blurred": False, "music": tracks["music"],
+    shown = erase.seen(project, scenes)
+    return {"file": str(out), **checked, "scenes": len(scenes), **report([(m.scene, m.whole, m.effects) for m in made]), "blurred": False,
+            **({"to_erase": shown} if shown else {}), "music": tracks["music"],
             "other_voices": others}
 
 
@@ -92,4 +94,5 @@ def look(project: Project, out: Path, at=None, time=None, count: int = 4, every:
         scene, t = next((s for s in scenes if s["id"] == at[0]), None), at[1]
         if not scene or not scene["start"] <= t <= scene["stop"]:
             raise SkillError(f"場面 {at[0]} に、素材の時刻 {hms(t)} はありません")
-    return blur.look(project, scene, widened(plan, scene)[0], t, count, every, out)
+    wide = widened(plan, scene)[0]
+    return blur.look(project, scene, wide, t, count, every, out, erase.outline(project, wide) if erase.wanted(wide) else None)

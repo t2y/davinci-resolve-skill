@@ -129,6 +129,25 @@ class E2ETest(unittest.TestCase):
         self.assertEqual((found["width"], found["fps"], found["pix_fmt"]), (3840, "30000/1001", "yuv420p10le"))
         self.assertAlmostEqual(found["duration"], 24, delta=0.1)
 
+    def test_写り込んだ物を_4Kの動画から取り除く(self):
+        """動く背景の隅を黒い板で隠し、同じ所の明るさで確かめる。"""
+        hat, out = self.tmp / "hat.mp4", self.tmp / "clean.mp4"
+        rough = np.random.default_rng(2).integers(110, 220, (68, 157, 3), np.uint8)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "157x68", "-i", "-", "-vf", "scale=5024:2176:flags=bicubic",
+                        "-frames:v", "1", str(self.tmp / "wide.png")], input=rough.tobytes(), check=True)
+        ffmpeg("-loop", "1", "-r", "30000/1001", "-t", "3", "-i", self.tmp / "wide.png", "-vf",
+               "crop=3840:2160:n*8:0,drawbox=0:0:900:500:0x100c0c:fill:enable='between(n,30,60)'", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+               "log-level=none", "-pix_fmt", "yuv420p10le", hat)
+        objects = [{"name": "板", "area": [0, 0, 0.35, 0.35], "samples": [{"at": 1.5, "point": [0.05, 0.05]}]}]
+        made = self.command("erase", hat, "-o", out, "--set", f"objects={json.dumps(objects)}")
+        self.assertEqual([r["result"] for r in made["erased"]], ["取り除いた"])
+        found = probe(out)
+        self.assertEqual((found["width"], found["fps"], found["pix_fmt"]), (3840, "30000/1001", "yuv420p10le"))
+        light = lambda file: np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", str(file), "-vf", "crop=700:380:50:50,scale=1:1:flags=area", "-f", "rawvideo",
+                                                           "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout, np.uint8)
+        self.assertLess(light(hat).min(), 40)
+        self.assertGreater(light(out).min(), 120)
+
     def test_性質の違う動画を_単独の機能で短くする(self):
         out = self.tmp / "short.mp4"
         self.command("condense", self.tmp / "still.mp4", "-o", out, "--set", "target_seconds=10", "--set", "min_scene=3")

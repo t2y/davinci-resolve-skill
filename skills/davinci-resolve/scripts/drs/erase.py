@@ -1,0 +1,181 @@
+import math
+from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
+from pathlib import Path
+
+from . import blur
+from .analyze import gpu_reads, worker
+from .media import fingerprint, last_frame
+from .media import frames as frame_at
+from .project import Project
+from .util import hms, info, read_json, write_json
+from .video import color_filters, fitted, frame_indexes, frame_reader, motion_file, step_of, threads
+
+FIND_WIDTH = 480
+BEFORE, AFTER = 90, 45  # コマ。fill.py が、離れたコマから景色を借りられる範囲に合わせる
+MARGIN = 0.12  # 物の周りの動きを測るための余白
+WINDOW, FADE = 1.0, 0.3  # 秒
+
+
+def wanted(scene: dict) -> bool:
+    return bool(scene["params"]["erase"]["objects"])
+
+
+def seconds_for(scene: dict) -> float:
+    """物が写っている長さは調べるまで分からないので、ずっと写っているものとみなす。"""
+    if not wanted(scene):
+        return 0.0
+    fps, count = float(Fraction(scene["file"]["fps"])), scene["end_frame"] - scene["first"]
+    spans = [(max(0, o.get("from", 0) * fps - scene["first"]), min(count, o.get("to", math.inf) * fps - scene["first"])) for o in scene["params"]["erase"]["objects"]]
+    used = min(count, sum(max(0, b - a) for a, b in spans))
+    return count * 0.02 + used * (0.15 + 0.35 * min(1, scene["file"]["width"] * scene["file"]["height"] / 8.3e6))
+
+
+def _span(scene: dict) -> tuple:
+    """場面の外でも、前後のコマには隠れた所の景色が写っている。"""
+    first = max(0, scene["first"] - BEFORE)
+    return first, max(scene["end_frame"], min(last_frame(scene["file"]), scene["end_frame"] + AFTER))
+
+
+def marks(project: Project, scene: dict) -> tuple:
+    source, (first, end) = scene["file"], _span(scene)
+    rate = Fraction(source["fps"])
+    width, height = FIND_WIDTH, max(2, round(source["height"] * FIND_WIDTH / source["width"] / 2) * 2)
+    known = {s["id"]: s for s in project.sources()}
+    read = lambda s, at, count: [*frame_reader(s["path"], at, s["fps"], count, Fraction(1), width, height, "", count > 1 and gpu_reads(s), ",format=bgr24"),
+                                 "-f", "rawvideo", "-"]
+    index = lambda t: frame_at(t, source["fps"]) - first
+    objects = [{"area": o["area"], "from": max(scene["first"] - first, index(o["from"]) if "from" in o else 0),
+                "to": min(scene["end_frame"] - first - 1, index(o["to"]) if "to" in o else math.inf),
+                "samples": [{"at": min(last_frame(known[s["source"]]) - 1, frame_at(s["at"], known[s["source"]]["fps"])), "source": s["source"], "point": s["point"]}
+                            for s in o["samples"]]} for o in scene["params"]["erase"]["objects"]]
+    key = [fingerprint(source), first, end, [{**o, "samples": [[fingerprint(known[s["source"]]), s["at"], s["point"]] for s in o["samples"]]} for o in objects]]
+
+    def make(out):
+        jobs = [{**o, "samples": [{"point": s["point"], "read": read(known[s["source"]], s["at"], 1)} for s in o["samples"]]} for o in objects]
+        found = worker("fill.py", "marks", {"width": width, "height": height, "count": end - first, "objects": jobs, "read": read(source, first, end - first),
+                                            "threads": max(1, threads() // 2), "out": str(out)}, timeout=max(600, (end - first) / 2))
+        write_json(out.with_name(out.name.removeprefix("part-")).with_suffix(".json"), found)
+
+    path = project.cached("marks", key, ".npz", make)
+    lead = scene["first"] - first
+    return path, [i - lead for i in read_json(path.with_suffix(".json"))["found"]], rate
+
+
+def outline(project: Project, scene: dict) -> dict:
+    path, _, _ = marks(project, scene)
+    return {"file": str(path), "lead": scene["first"] - _span(scene)[0]}
+
+
+def _parts(found: list, low: int, high: int) -> list:
+    out = []
+    for i in found:
+        a, b = max(low, i - BEFORE), min(high, i + 1 + AFTER)
+        if out and a <= out[-1][1]:
+            out[-1][1] = b
+        else:
+            out.append([a, b])
+    return out
+
+
+def _people(project: Project, scene: dict, first: int, end: int, video) -> str | None:
+    """景色を借りるコマにも、まだぼかしていない人が写っている。場面の外は、ぼかす範囲をまだ調べていない。"""
+    if not blur.wanted(scene):
+        return None
+    part = {**scene, "first": first, "end_frame": end, "out": end - first, "speed": 1, "fps": scene["file"]["fps"], "kind": "normal"}
+    return blur.hidden(project, part, motion_file(project, part, video), {**part, "start": scene["start"], "stop": scene["stop"]})["file"]
+
+
+def erased(project: Project, scene: dict, output: dict, video) -> dict | None:
+    if not wanted(scene):
+        return None
+    path, found, rate = marks(project, scene)
+    if not found:
+        return {"any": False, "rows": []}
+    source, p = scene["file"], scene["params"]["erase"]
+    width, height = fitted(source, output["width"], output["height"])
+    left, top = (min(o["area"][k] for o in p["objects"]) for k in (0, 1))
+    right, bottom = (max(o["area"][k] + o["area"][k + 2] for o in p["objects"]) for k in (0, 1))
+    # 余白の外の動きは使わない。色の面は半分の大きさなので、偶数にそろえる
+    x, y = int(max(0, left - MARGIN) * width) // 8 * 8, int(max(0, top - MARGIN) * height) // 8 * 8
+    box = {"x": x, "y": y, "width": max(64, (min(width, math.ceil((right + MARGIN) * width)) - x) // 8 * 8),
+           "height": max(64, (min(height, math.ceil((bottom + MARGIN) * height)) - y) // 8 * 8)}
+    first, end = _span(scene)
+    low, high, step = first - scene["first"], end - scene["first"], step_of(scene)
+    level, _ = color_filters(source)
+    parts = []
+    for a, b in _parts(found, low, high):
+        read = frame_reader(source["path"], scene["first"] + a, source["fps"], b - a, Fraction(1), width, height, level, gpu_reads(source),
+                            f",crop={box['width']}:{box['height']}:{box['x']}:{box['y']}:exact=1")
+        parts.append({"first": a - low, "count": b - a, "read": [*read, "-f", "rawvideo", "-"], "areas": _people(project, scene, scene["first"] + a, scene["first"] + b, video)})
+    indexes = sorted(set(frame_indexes(scene["out"], scene["speed"], source["fps"], scene["fps"])))
+    fps = float(rate)
+    job = {"width": width, "height": height, "crop": box, "lead": -low, "indexes": indexes, "similar": p["fill"] == "similar", "least": p["least"],
+           "window": max(1, round(WINDOW * fps)), "fade": max(1, round(FADE * fps))}
+    key = [path.name, scene["first"], [step.numerator, step.denominator], job, [[q["first"], q["count"], q["areas"] and Path(q["areas"]).name] for q in parts]]
+    size = f"{box['width']}x{box['height']}"
+
+    def make(out):
+        # 元の画素と混ざらないように、劣化の無い形式で渡す
+        write = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "p010le", "-s", size, "-r", source["fps"], "-i", "-",
+                 "-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "4", "-threads", "4", "-pix_fmt", "yuv420p10le", str(out)]
+        made = worker("fill.py", "paint", {**job, "marks": str(path), "parts": parts, "write": write, "threads": max(1, threads() // 2)},
+                      timeout=max(1800, sum(q["count"] for q in parts) * 5))
+        write_json(out.with_name(out.name.removeprefix("part-")).with_suffix(".json"), made)
+
+    patch = project.cached("erased", key, ".mkv", make)
+    made = read_json(patch.with_suffix(".json"))
+    return {"any": True, "file": str(patch), "box": [box[k] for k in ("x", "y", "width", "height")], **made}
+
+
+def erase_all(project: Project, scenes: list, output: dict, videos: list) -> list:
+    """1 つの場面で数 GB のメモリーを使うので、並べて動かさない。"""
+    todo = sum(seconds_for(s) for s in scenes)
+    if todo > 60:
+        info(f"写り込んだ物を取り除きます。見込みは、長くて {hms(todo)} です")
+    return [erased(project, s, output, v) for s, v in zip(scenes, videos)]
+
+
+def times(scene: dict, whole: dict, row: dict) -> dict:
+    """動画を見て確かめる人は完成品の時刻、構成案を直す人は素材の時刻を使う。"""
+    fps, step = float(Fraction(scene["fps"])), step_of(scene)
+    shift, rate = whole["first"] - scene["first"], float(Fraction(scene["file"]["fps"]))
+    at = lambda i: (scene["at"] + min(scene["out"] - 1, max(0, round((i + shift) / step)))) / fps
+    return {"seconds": (at(row["from"]), at(row["to"])), "source": [round((whole["first"] + row[k]) / rate, 2) for k in ("from", "to")]}
+
+
+def table(scenes: list, wholes: list, found: list) -> list:
+    out = []
+    for s, w, f in zip(scenes, wholes, found):
+        for row in f["rows"] if f else []:
+            t = times(s, w, row)
+            out.append({"scene": s["id"], "from": blur.clock(t["seconds"][0]), "to": blur.clock(t["seconds"][1]), "source_times": t["source"],
+                        "real": row["real"], "result": "残した" if row["left"] else "取り除いた"})
+    return out
+
+
+def points(scenes: list, wholes: list, found: list) -> list:
+    """出入りの所で、物の縁が残りやすい。"""
+    out = []
+    for s, w, f in zip(scenes, wholes, found):
+        for row in f["rows"] if f else []:
+            a, b = times(s, w, row)["seconds"]
+            out += [(t, " x" if not row["left"] else " !") for t in sorted({a, (a + b) / 2, b})]
+    return out
+
+
+def seen(project: Project, scenes: list) -> list:
+    with ThreadPoolExecutor(2) as pool:
+        found = list(pool.map(lambda s: marks(project, s) if wanted(s) else None, scenes))
+    out = []
+    for s, f in zip(scenes, found):
+        if not f:
+            continue
+        rate, runs = float(f[2]), []
+        for i in f[1]:
+            if runs and i - runs[-1][1] <= rate:
+                runs[-1][1] = i
+            else:
+                runs.append([i, i])
+        out.append({"scene": s["id"], "shown": [[round((s["first"] + a) / rate, 2), round((s["first"] + b) / rate, 2)] for a, b in runs]})
+    return out

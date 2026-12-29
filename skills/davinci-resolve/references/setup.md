@@ -82,7 +82,7 @@ Python のパッケージは `scripts/requirements.txt` と `scripts/requirement
    zip で配られるものは、zip の SHA-256 を `archive_sha256` に、中のファイルの場所を `member` に書く。
 3. `DRS_DATA` を空のフォルダーに向けて `setup --yes` を実行し、テストを通す。
 
-入れているパッケージは、NumPy と ONNX Runtime（声の判定、人の検出、音声の計算）、OpenCV（揺れの測定と補正、ぼかし）と、それらが使うものである。
+入れているパッケージは、NumPy と ONNX Runtime（声の判定、人の検出、音声の計算）、OpenCV（揺れの測定と補正、ぼかし、物の取り除き）と、それらが使うものである。
 skill を更新して `doctor` の `追加の道具` か `モデル` が `ng` になったら、`setup --yes` をやり直す。
 
 Resolve を更新したら、[pitfalls.md](pitfalls.md) の「版が変わったとき」に従う。
