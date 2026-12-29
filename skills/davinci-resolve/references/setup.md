@@ -80,6 +80,7 @@ Python のパッケージは `scripts/requirements.txt`、`scripts/requirements-
 
 1. PyPI の JSON（`https://pypi.org/pypi/<名前>/<版>/json`）から、wheel の SHA-256 を取り、`requirements.txt` を書き換える。
    `requirements-gpu.txt` にも同じパッケージがあるので、版をそろえる。`onnxruntime` だけは `onnxruntime-gpu` に替わる。
+   `requirements-youtube.txt` と共通のパッケージ（`protobuf`）も、版をそろえる。
 2. モデルは、配布元のタグを URL に入れ、取得したファイルの SHA-256 と大きさを `models.json` に書く。
    zip で配られるものは、zip の SHA-256 を `archive_sha256` に、中のファイルの場所を `member` に書く。
 3. `DRS_DATA` を空のフォルダーに向けて `setup --yes` を実行し、テストを通す。

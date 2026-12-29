@@ -126,6 +126,13 @@ class EntryTest(TempCase):
         self.assertEqual([(c.args[0].name, c.args[1]) for c in install.call_args_list],
                          [("venv", "requirements.txt"), ("venv-youtube", "requirements-youtube.txt")])
 
+    def test_動画の道具と共通のパッケージは_同じ版を使う(self):
+        # CI は両方を 1 つの環境に入れるので、ずれると、動画のテストが利用者と違う版で動く
+        read = lambda n: dict(line.split()[0].split("==") for line in (SCRIPTS / n).read_text().splitlines() if "==" in line)
+        video, upload = read("requirements.txt"), read("requirements-youtube.txt")
+        shared = video.keys() & upload.keys()
+        self.assertEqual({k: upload[k] for k in shared}, {k: video[k] for k in shared})
+
 
 @unittest.skipUnless(GOOGLE_PYTHON, "Google のライブラリーが無い")
 class ApiCase(TempCase):
