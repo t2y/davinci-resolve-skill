@@ -7,7 +7,8 @@ from .analyze import STILL_EVERY, gpu, gpu_reads, worker
 from .environment import gpu_python, require_model
 from .media import fingerprint
 from .project import Project
-from .util import SkillError, digest, hms, info, private_dir, read_json, run, write_json
+from .stills import grab, sheets
+from .util import SkillError, digest, hms, info, private_dir, read_json, write_json
 from .video import frame_indexes, frame_reader, step_of, stepped, threads
 
 LOOK_WIDTH = 1920  # 4K の遠くの人を落とさず、読み取りの量を減らせる大きさ
@@ -19,6 +20,10 @@ GRID = 48  # 画面の幅の升目の数
 CHANGED = 0.02  # 画面に対する割合
 LARGE = 0.15  # 画面の幅に対する、人の高さ
 SHEET = 12
+REVIEW_ADDED = 5.0  # 秒
+JOIN = 0.5  # 秒
+SEEN = 0.01  # 画面に対する割合。これより小さい間違いは、ぼかしが残っても目立たない
+GALLERY = 20
 
 
 def on_gpu() -> bool:
@@ -62,17 +67,25 @@ def detector_python() -> Path | None:
     return gpu_python() if on_gpu() else None
 
 
+def _look_width(source: dict) -> int:
+    return min(LOOK_WIDTH, source["width"]) // 2 * 2
+
+
+def _detect_key(scene: dict) -> list:
+    source, stride = scene["file"], _stride(scene)
+    return [fingerprint(source), scene["first"], scene["end_frame"], [stride.numerator, stride.denominator], _look_width(source),
+            scene["params"]["blur"]["score"], on_gpu()]
+
+
 def _detect(project: Project, scene: dict) -> Path:
     source, stride = scene["file"], _stride(scene)
     span = scene["end_frame"] - scene["first"]
     count = math.ceil(span / stride)
     # 映像の書き出しと 1 コマでもずれると、速く動く人からぼかしが外れる
     indexes = [i for i in stepped(count, stride) if i < span]
-    width = min(LOOK_WIDTH, source["width"]) // 2 * 2
+    width = _look_width(source)
     height = round(source["height"] * width / source["width"] / 2) * 2
     read = frame_reader(source["path"], scene["first"], source["fps"], len(indexes), stride, width, height, "", gpu_reads(source), ",format=bgr24")
-    key = [fingerprint(source), scene["first"], scene["end_frame"], [stride.numerator, stride.denominator], width, scene["params"]["blur"]["score"], on_gpu()]
-
     def make(out):
         found = worker("people.py", "detect", {**detector(), "read": [*read, "-f", "rawvideo", "-"], "indexes": indexes, "width": width, "height": height,
                                                 "score": scene["params"]["blur"]["score"]},
@@ -81,7 +94,7 @@ def _detect(project: Project, scene: dict) -> Path:
             info("注意: GPU で人を探せず、CPU で処理しました。`resolve-skill doctor` で確かめてください")
         write_json(out, found)
 
-    return project.cached("people", key, ".json", make)
+    return project.cached("people", _detect_key(scene), ".json", make)
 
 
 def hidden(project: Project, scene: dict, motion: Path, whole: dict | None = None) -> dict | None:
@@ -89,22 +102,40 @@ def hidden(project: Project, scene: dict, motion: Path, whole: dict | None = Non
     if not wanted(scene):
         return None
     p, source, fps = scene["params"]["blur"], scene["file"], Fraction(scene["file"]["fps"])
-    span, stride = scene["end_frame"] - scene["first"], float(_stride(scene))
-    frames = _detect(project, scene) if p["target"] != "off" else None
+    drops = p["drop"] if p["target"] != "off" else []
+    # 番号は場面の全体を調べたときに決まるので、見本のように一部だけを調べると、合わなくなる
+    base = whole if drops else scene
+    shift = scene["first"] - base["first"]
+    span, stride = base["end_frame"] - base["first"], float(_stride(scene))
+    frames = _detect(project, base) if p["target"] != "off" else None
     ratio = source["height"] / source["width"]
-    job = {"count": span, "indexes": sorted(set(frame_indexes(scene["out"], scene["speed"], source["fps"], scene["fps"]))), "ratio": ratio,
-           "offset": scene["first"] - whole["first"],
+    job = {"count": span, "indexes": sorted({i + shift for i in frame_indexes(scene["out"], scene["speed"], source["fps"], scene["fps"])}), "ratio": ratio,
+           "offset": base["first"] - whole["first"],
            "every": stride, "hold": max(stride, KEEP * float(fps)), "patience": max(PATIENCE * float(fps), 3 * stride),
            "target": p["target"], "margin": p["margin"], "add": [_fixed(a, whole, ratio) for a in p["add"]]}
+    if drops:
+        job |= {"shift": shift, "drop": [_number(d, base) for d in drops]}
 
     def make(out):
         found = read_json(frames) if frames else {"frames": [], "ignored": []}
         full = {**job, "frames": found["frames"], "ignored": found["ignored"], "motion": str(motion)}
-        write_json(out, worker("people.py", "regions", full, timeout=max(600, scene["out"], span)))
+        made = worker("people.py", "regions", full, timeout=max(600, scene["out"], span))
+        write_json(out, {**made, "areas": [[i - shift, a] for i, a in made["areas"]]})
 
     path = project.cached("areas", [frames.name if frames else None, motion.name, job], ".json", make)
     found = read_json(path)
-    return {"file": str(path), "cells": p["cells"], "any": any(a for _, a in found["areas"]), "people": found["people"]}
+    return {"file": str(path), "cells": p["cells"], "any": any(a for _, a in found["areas"]), "people": _named(found["people"], base["first"])}
+
+
+def _number(drop: dict, scene: dict) -> dict:
+    first, rank = drop["id"][1:].split("-")
+    at = lambda k: round(Fraction(drop[k]).limit_denominator(100000) * Fraction(scene["file"]["fps"])) - scene["first"] if k in drop else None
+    return {"id": drop["id"], "first": int(first) - scene["first"], "rank": int(rank), "from": at("from"), "to": at("to")}
+
+
+def _named(people: list, first: int) -> list:
+    """元の動画のコマで名付け、場面の順番や完成品の時刻を変えても、同じ人を指せるようにする。"""
+    return [p if p.get("ignored") else {**p, "id": f"p{first + p['from']}-{p['rank']}"} for p in people]
 
 
 def _fixed(area: dict, scene: dict, ratio: float) -> dict:
@@ -119,7 +150,8 @@ def _fixed(area: dict, scene: dict, ratio: float) -> dict:
 
 def hide_all(project: Project, scenes: list, motions: list) -> list:
     """検出は GPU のメモリーを使うので、同時に動かす数を絞る。"""
-    todo = sum(look_seconds(s) for s in scenes)
+    # 使い回せる分まで数えると、数分で終わる作業を、1 時間以上かかると伝えてしまう
+    todo = sum(look_seconds(s) for s in scenes if looks(s) and not project.cache_path("people", _detect_key(s), ".json").is_file())
     if todo > 60:
         info(f"ぼかす人を探します。見込みは {hms(todo)} です" + ("" if on_gpu() else " (GPU があれば `resolve-skill setup --gpu` で 10 倍ほど速くなります)"))
     with ThreadPoolExecutor(2 if on_gpu() else 1) as pool:
@@ -155,7 +187,8 @@ def crowded(project: Project, scenes: list, length: int) -> list:
 
 def table(scenes: list, found: list) -> list:
     return [{"scene": s["id"], "people": sum(not p.get("ignored") for p in f["people"]), "doubtful": sum(bool(p["reasons"]) for p in f["people"]),
-             "added": len(s["params"]["blur"]["add"])}
+             "added": len(s["params"]["blur"]["add"]), "dropped": sum(p.get("dropped", 0) > 0 for p in f["people"]),
+             "dropped_heads": sum(p.get("heads", 0) > 0 for p in f["people"])}
             for s, f in zip(scenes, found) if f]
 
 
@@ -165,12 +198,28 @@ def clock(seconds: float) -> str:
     return f"{hms(tenths // 10)}.{tenths % 10}"
 
 
+def _spans(add: list) -> list:
+    """細かく分けて指定した所も、見る人には一続きの 1 か所である。"""
+    out = []
+    for a, b in sorted((a["from"], a["to"]) for a in add):
+        if out and a - out[-1][1] <= JOIN:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def _within(a: float, b: float) -> list:
+    count = max(2, math.ceil((b - a) / REVIEW_ADDED))
+    return [a + (b - a) * i / count for i in range(count + 1)]
+
+
 def review(project: Project, draft, folder: Path, scenes: list, wide: list, found: list, more: list = (), chosen: set | None = None) -> dict:
     find = draft if callable(draft) else lambda t: (draft, t)
     private_dir(folder)
     for old in folder.glob("sheet-*.jpg"):
         old.unlink()
-    fps, doubts = float(Fraction(scenes[0]["fps"])), []
+    fps, doubts, removed = float(Fraction(scenes[0]["fps"])), [], []
     picked = [s for s in scenes if chosen is None or s["id"] in chosen]
     inside = lambda t: any(s["at"] <= int(t * fps + 1e-3) < s["at"] + s["out"] for s in picked)
     for s, w, f in zip(scenes, wide, found):
@@ -178,16 +227,19 @@ def review(project: Project, draft, folder: Path, scenes: list, wide: list, foun
             continue
         step, lead = step_of(s), (s["first"] - w["first"]) / step_of(s)
         for p in f["people"] if f else []:
-            if p["reasons"]:
-                at = min(s["out"] - 1, max(0, round(p["at"] / step - lead)))
-                doubts.append({"seconds": (s["at"] + at) / fps, "scene": s["id"], "size": p["box"][3], "reasons": p["reasons"],
+            where = lambda i: (s["at"] + min(s["out"] - 1, max(0, round(i / step - lead)))) / fps
+            # 人を外す間違いは、公開の事故になる。頭が見つかっていた所は、すべて見せる
+            if p.get("heads"):
+                removed.append((where(p["head_at"]), f" - {p['id']}"))
+            if p["reasons"] and not p.get("dropped"):
+                doubts.append({"seconds": where(p["at"]), "scene": s["id"], "id": p.get("id"), "size": p["box"][3], "reasons": p["reasons"],
                                "ignored": p.get("ignored", False)})
     # 場所を指定した所は、始まりと終わりではみ出しやすい
     added = list(more)
     for s in picked:
         rate, step = Fraction(s["file"]["fps"]), step_of(s)
-        for a in s["params"]["blur"]["add"]:
-            for t in (a["from"], (a["from"] + a["to"]) / 2, a["to"]):
+        for a, b in _spans(s["params"]["blur"]["add"]):
+            for t in _within(a, b):
                 at = round((Fraction(t).limit_denominator(100000) * rate - s["first"]) / step)
                 added.append(((s["at"] + min(s["out"] - 1, max(0, at))) / fps, " +"))
     # 大きく写る人ほど、見落としたときに誰か分かりやすい
@@ -196,31 +248,64 @@ def review(project: Project, draft, folder: Path, scenes: list, wide: list, foun
         if len(kept) < REVIEW_DOUBTS and all(abs(d["seconds"] - k["seconds"]) >= 1 for k in kept):
             kept.append(d)
     total = sum(s["out"] for s in scenes) / fps
-    marks = [(t, "") for t in range(0, math.ceil(total), REVIEW_EVERY)] + [(d["seconds"], " ?") for d in kept] + added
+    marks = [(t, "") for t in range(0, math.ceil(total), REVIEW_EVERY)] + [(d["seconds"], f" ? {d['id'] or ''}".rstrip()) for d in kept] + added + removed
     marks = sorted((min(t, total - 1 / fps), m) for t, m in marks)
     # 重ね合わせの分だけ、隣の場面の時刻になることがある
-    marks = [(t, m) for t, m in marks if inside(t)] or [(picked[0]["at"] / fps, "")]
+    named = {}
+    for t, m in [(t, m) for t, m in marks if inside(t)] or [(picked[0]["at"] / fps, "")]:
+        named.setdefault(round(t * fps), (t, []))[1].append(m)
+    # 同じコマは 1 枚にし、理由だけを並べる
+    marks = [(t, "".join(dict.fromkeys(m))) for t, m in named.values()]
+    info(f"確かめる画像を作ります: {len(marks)} 枚 (一覧は {math.ceil(len(marks) / SHEET)} 枚)")
+    places = [find(t) for t, _ in marks]
     shots = private_dir(folder / "shots")
-
-    def shot(item):
-        i, (t, mark) = item
-        text = f"{clock(t)}{mark}".replace(":", r"\:")
-        file, at = find(t)
-        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0, at - 0.5 / fps):.6f}", "-i", file, "-frames:v", "1", "-vf",
-             f"scale=640:-2,drawtext=text='{text}':x=8:y=8:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6", "-q:v", "3", shots / f"{i:05d}.jpg"], timeout=120)
-
-    with ThreadPoolExecutor(4) as pool:
-        list(pool.map(shot, enumerate(marks)))
-    run(["ffmpeg", "-v", "error", "-y", "-start_number", "0", "-i", shots / "%05d.jpg", "-vf", f"tile=3x{SHEET // 3}:padding=4", "-q:v", "3",
-         folder / "sheet-%03d.jpg"], timeout=600)
+    files = grab([(file, max(0, at - 0.5 / fps)) for file, at in places], shots)
+    sheets(files, [f"{clock(t)}{m}" for t, m in marks], folder, "sheet", 3, SHEET // 3, (640, 360))
     for f in shots.glob("*.jpg"):
         f.unlink()
     shots.rmdir()
-    rows = [{"at": clock(d["seconds"]), "scene": d["scene"], "reasons": d["reasons"]} for d in sorted(kept, key=lambda d: d["seconds"])]
+    rows = [{"at": clock(d["seconds"]), "scene": d["scene"], "id": d["id"], "reasons": d["reasons"]} for d in sorted(kept, key=lambda d: d["seconds"])]
     # 広くぼかしたのに人か怪しい所は、間違いなら目立ち、本物なら外せない
     large = [r for r, d in zip(rows, sorted(kept, key=lambda d: d["seconds"])) if d["size"] >= LARGE and not d["ignored"]]
     write_json(folder / "review.json", {"file": None if callable(draft) else str(draft), "every_seconds": REVIEW_EVERY, "doubtful": rows})
-    return {"folder": str(folder), "sheets": math.ceil(len(marks) / SHEET), "doubtful_shown": len(kept), "doubtful_found": len(doubts), "large_doubtful": large}
+    return {"folder": str(folder), "sheets": math.ceil(len(marks) / SHEET), "images": len(marks), "doubtful_shown": len(kept), "doubtful_found": len(doubts),
+            # 近い時刻の画像に写っている所を除く。0 でなければ、まだ誰も見ていない所がある
+            "doubtful_unseen": sum(all(abs(d["seconds"] - k["seconds"]) >= 1 for k in kept) for d in doubts), "dropped_heads": len(removed),
+            "large_doubtful": large}
+
+
+def gallery(project: Project, scenes: list, wide: list, found: list, whole: bool = False) -> dict:
+    """映像を作ったあとで間違いに気付くと、直した場面の映像をすべて作り直すことになる。"""
+    folder, rows = private_dir(project.folder / "people"), []
+    for old in folder.glob("people-*.jpg"):
+        old.unlink()
+    for s, w, f in zip(scenes, wide, found):
+        rate, ratio = float(Fraction(s["file"]["fps"])), s["file"]["height"] / s["file"]["width"]
+        for p in f["people"] if f else []:
+            if p.get("ignored"):
+                continue
+            # 外した所は、人だと分かりやすいコマで確かめる
+            x, y, across, tall = p.get("head_box") or p["box"]
+            # 頭だけをぼかすときも、頭の場所が分からなければ、枠の上の部分を広くぼかす
+            share = across * (tall if s["params"]["blur"]["target"] == "body" else min(tall, max(0.24 * tall, 0.5 * across))) / ratio
+            at = lambda i: round((w["first"] + i) / rate, 3)
+            rows.append({"scene": s["id"], "id": p["id"], "from": at(p["from"]), "to": at(p["to"]), "at": at(p.get("head_at", p["at"])), "score": p["score"], "seen": p["seen"],
+                         "reasons": p["reasons"], "share": round(share, 4), "box": [x, round(y / ratio, 4), across, round(tall / ratio, 4)],
+                         "dropped": p.get("dropped", 0), "dropped_heads": p.get("heads", 0), "file": s["file"]["path"], "half": 0.5 / rate})
+    shown = [r for r in rows if r["dropped_heads"] or (whole or r["reasons"]) and r["share"] >= SEEN and r["dropped"] < r["seen"]]
+    if shown:
+        info(f"見つけた人を並べます: {len(shown)} 件")
+        shots = private_dir(folder / "shots")
+        files = grab([(r["file"], max(0, r["at"] - r["half"])) for r in shown], shots, 960)
+        boxes = ["drawbox=x=iw*{:.4f}:y=ih*{:.4f}:w=iw*{:.4f}:h=ih*{:.4f}:color=yellow:t=3".format(*r["box"]) for r in shown]
+        texts = [f"{r['scene']}  {r['id']}{' -' if r['dropped'] else ''}" for r in shown]
+        sheets(files, texts, folder, "people", 4, GALLERY // 4, (480, 270), boxes)
+        for f in files:
+            f.unlink()
+        shots.rmdir()
+    write_json(folder / "people.json", [{k: v for k, v in r.items() if k not in ("file", "half")} for r in rows])
+    return {"folder": str(folder), "sheets": math.ceil(len(shown) / GALLERY), "shown": len(shown), "found": len(rows),
+            "dropped": sum(r["dropped"] > 0 for r in rows), "dropped_heads": sum(r["dropped_heads"] > 0 for r in rows)}
 
 
 def _hidden(areas: list, ratio: float) -> set:

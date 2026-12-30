@@ -134,6 +134,44 @@ class RegionTest(TempCase):
         self.assertEqual(self.regions(frames, 28)[1][0]["reasons"], ["頭の場所が分からない"])
         self.assertEqual(self.regions(frames, 28, target="body")[1][0]["reasons"], [])
 
+    def drop(self, first, rank, start=None, end=None):
+        return {"id": f"p{first}-{rank}", "first": first, "rank": rank, "from": start, "to": end}
+
+    def test_番号で外した人だけが消え_ほかの人は変わらない(self):
+        frames = [[i, [person(0.8), person(0.2)]] for i in range(0, 30, 3)]
+        before, notes = self.regions(frames, 28)
+        self.assertEqual({(p["from"], p["rank"]) for p in notes}, {(0, 0), (0, 1)})
+        after, notes = self.regions(frames, 28, drop=[self.drop(0, 0)])
+        for i in range(28):
+            self.assertFalse(self.covers(after[i], 0.2, 0.224), i)
+            self.assertTrue(self.covers(after[i], 0.8, 0.224), i)
+        self.assertEqual([(p["dropped"], p["heads"]) for p in notes if "dropped" in p], [(10, 10)])
+        self.assertTrue(all(self.covers(before[i], 0.2, 0.224) for i in range(28)))
+
+    def test_検出の並び順が変わっても_同じ番号は同じ人を指す(self):
+        frames = lambda flip: [[i, [person(0.2), person(0.8)][::-1 if flip else 1]] for i in range(0, 30, 3)]
+        for flip in (False, True):
+            areas, _ = self.regions(frames(flip), 28, drop=[self.drop(0, 1)])
+            self.assertTrue(self.covers(areas[12], 0.2, 0.224))
+            self.assertFalse(self.covers(areas[12], 0.8, 0.224))
+
+    def test_時間を限って外すと_その前後は隠したままになる(self):
+        frames = [[i, [person(0.5)]] for i in range(0, 90, 3)]
+        areas, _ = self.regions(frames, 88, drop=[self.drop(0, 0, 30, 60)])
+        self.assertEqual([self.covers(areas[i], 0.5, 0.224) for i in (27, 45, 63)], [True, False, True])
+
+    def test_無い番号を外そうとしたら止まる(self):
+        with self.assertRaisesRegex(RuntimeError, "p7-0"):
+            self.regions([[0, [person(0.5)]]], 1, drop=[self.drop(7, 0)])
+
+    def test_外した相手を取り違えたら_映像を作る前に止まる(self):
+        frames = [[i, [person(0.2), person(0.8)]] for i in range(0, 30, 3)]
+        real = people._split
+        # 残すはずの人の範囲を、外したことを記録せずに落とす
+        with mock.patch.object(people, "_split", lambda track, cuts: ([], []) if track[0][1][0] > 0.5 else real(track, cuts)):
+            with self.assertRaisesRegex(RuntimeError, "10 か所.*隠れていません"):
+                self.regions(frames, 28)
+
     def test_場所の指定は_カメラの動きに合わせ_時間の外には出ない(self):
         steps = np.tile([0.002, 0.0, 0.0], (60, 1))
         areas, _ = self.regions([], 50, steps, add=[{"points": [[10, 0.3, 0.2, 0.05, 0.03]], "from": 10, "to": 30}])
@@ -299,7 +337,67 @@ class RenderTest(TempCase):
         self.assertEqual([f.name for f in (self.tmp / "review").glob("*.jpg")], ["sheet-001.jpg"])
         # 場所を指定した所も、始まり、中ほど、終わりを載せる
         scene["params"]["blur"]["add"] = [{"points": [[3, 0, 0, 1, 1]], "from": 2, "to": 5}] * 5
-        self.assertEqual(blur.review(project, path, self.tmp / "review", [scene], [scene], [None])["sheets"], 2)
+        made = blur.review(project, path, self.tmp / "review", [scene], [scene], [None])
+        self.assertEqual((made["sheets"], made["images"]), (1, 5))
+
+    def test_細かく分けた指定は_一続きの所としてまとめて見せる(self):
+        path = self.moving(seconds=12)
+        project, scene = self.scene(path, start=0, end=12)
+        scene["params"]["blur"]["add"] = [{"points": [[1 + i / 10, 0, 0, 1, 1]], "from": 1 + i / 10, "to": 1.1 + i / 10} for i in range(100)]
+        made = blur.review(project, path, self.tmp / "review", [scene], [scene], [None])
+        self.assertLessEqual(made["images"], 5)
+
+    def test_外した所に頭があれば_すべて一覧に載せる(self):
+        path = self.moving(seconds=12)
+        project, scene = self.scene(path, start=0, end=12)
+        note = {"from": 90, "to": 99, "score": 0.9, "seen": 4, "reasons": ["短い間だけ"], "at": 90, "box": [0.1, 0.1, 0.1, 0.2], "id": "p90-0", "dropped": 4}
+        rows = [{**note, "heads": 2, "head_at": 93}, {**note, "id": "p90-1", "heads": 0}]
+        with mock.patch.object(blur, "sheets", wraps=blur.sheets) as drawn:
+            made = blur.review(project, path, self.tmp / "review", [scene], [scene], [{"people": rows}])
+        self.assertEqual((made["dropped_heads"], made["doubtful_found"]), (1, 0))
+        self.assertEqual([t for t in drawn.call_args.args[1] if "-" in t], ["0:00:03.1 - p90-0"])
+
+    def test_番号で外すと_見本でも本番でも同じ所が消える(self):
+        path = self.moving()
+        project, scene = self.scene(path)
+        moves = video.motion_file(project, scene, path)
+        [row] = blur.hidden(project, scene, moves)["people"]
+        self.assertEqual(row["id"], f"p{scene['first'] + row['from']}-0")
+        scene["params"]["blur"]["drop"] = [{"id": row["id"], "why": "試し", "from": 2, "to": 3}]
+        read = lambda found: dict(json.loads(Path(found["file"]).read_text())["areas"])
+        whole = read(blur.hidden(project, scene, moves))
+        self.assertEqual([bool(whole[i]) for i in (15, 45, 75)], [True, False, True])
+        clip = {**scene, "first": scene["first"] + 20, "out": 40, "end_frame": scene["first"] + 60}
+        part = read(blur.hidden(project, clip, moves, scene))
+        self.assertEqual(part, {i: whole[i + 20] for i in part})
+        self.assertEqual(len(part), 40)
+
+    def test_探し終えた場面は_見込みの時間に入れない(self):
+        path = self.moving()
+        project, scene = self.scene(path)
+        moves, said = video.motion_file(project, scene, path), []
+        with mock.patch.object(blur, "info", said.append), mock.patch.object(blur, "look_seconds", lambda s: 100):
+            first = blur.hide_all(project, [scene], [moves])
+            self.assertEqual(len(said), 1)
+            self.assertEqual(blur.hide_all(project, [scene], [moves]), first)
+            self.assertEqual(len(said), 1)
+
+    def test_映像を作る前に_見つけた人を番号付きで並べる(self):
+        path = self.moving()
+        project, scene = self.scene(path)
+        found = blur.hidden(project, scene, video.motion_file(project, scene, path))
+        made = blur.gallery(project, [scene], [scene], [found], True)
+        self.assertEqual((made["sheets"], made["shown"]), (1, 1))
+        [row] = json.loads((Path(made["folder"]) / "people.json").read_text())
+        self.assertEqual((row["scene"], row["id"]), (1, found["people"][0]["id"]))
+        self.assertTrue((Path(made["folder"]) / "people-001.jpg").is_file())
+        self.assertFalse((project.cache / "scene").exists())
+        # 中ほどのコマでは、頭が写っていないことがある
+        lost = {**found["people"][0], "dropped": 3, "heads": 1, "head_at": 60, "head_box": [0.4, 0.1, 0.1, 0.2]}
+        blur.gallery(project, [scene], [scene], [{"people": [lost]}])
+        [row] = json.loads((Path(made["folder"]) / "people.json").read_text())
+        self.assertAlmostEqual(row["at"], (scene["first"] + 60) / float(Fraction(scene["file"]["fps"])), places=3)
+        self.assertEqual(row["box"][0], 0.4)
 
 
 class ParamTest(TempCase):
@@ -323,6 +421,19 @@ class ParamTest(TempCase):
             self.plan(scene=area(50))
         with self.assertRaisesRegex(SkillError, "その場面の params"):
             self.plan(params=area(105))
+
+
+    def test_外す指定は_番号と理由が無ければ断る(self):
+        check = lambda d: resolve_params(REGISTRY, {"blur": {"drop": [d]}})["blur"]["drop"]
+        good = {"id": "p120-0", "why": "撮影者の手"}
+        self.assertEqual(check({**good, "from": "0:01:00"}), [{**good, "from": 60}])
+        for bad in ({"id": "p120-0"}, {"why": "手"}, {**good, "id": 120}, {**good, "id": "120"}, {**good, "why": " "}, {**good, "from": 3, "to": 2}, {**good, "x": 1}):
+            with self.subTest(bad=bad), self.assertRaises(SkillError):
+                check(bad)
+        with self.assertRaisesRegex(SkillError, "その場面の params"):
+            self.plan(params={"blur": {"drop": [good]}})
+        with self.assertRaisesRegex(SkillError, "人を探さない"):
+            self.plan(scene={"blur": {"target": "off", "drop": [good]}})
 
 
 class ModelTest(TempCase):

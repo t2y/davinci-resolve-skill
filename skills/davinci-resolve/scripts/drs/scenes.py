@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from . import blur, erase, overlay, track
+from .analyze import load_signals
 from .media import frame_step, last_frame, scene_frames
 from .project import Project
 from .sound import check_music
@@ -60,6 +61,16 @@ def shots(project: Project, plan: dict, scenes: list, signals: dict, size: dict,
     gone = erase.erase_all(project, wholes, size, [signals[w["source"]]["proxy"] for w in wholes]) if hide else [None] * len(scenes)
     return [Shot(s, *w, Effects(fix, found, scene_card(project, s, size, signals), away, overlay.captions(project, s, size)))
             for s, w, fix, found, away in zip(scenes, wide, fixes, hides, gone)]
+
+
+def people(project: Project, whole: bool = False) -> dict:
+    project.require("brief")
+    plan, signals = project.plan(), load_signals(project)
+    scenes = prepare(project, plan)
+    if not any(s["params"]["blur"]["target"] != "off" for s in scenes):
+        raise SkillError("人を探す場面がありません (blur.target がすべて off)")
+    wide = [widened(plan, s)[0] for s in scenes]
+    return blur.gallery(project, scenes, wide, _hidden(project, wide, signals), whole)
 
 
 def report(rows: list) -> dict:

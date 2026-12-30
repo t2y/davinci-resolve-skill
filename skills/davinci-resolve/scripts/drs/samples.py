@@ -151,7 +151,7 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
         clip["take"] = take(scene)
     clip["end_frame"] = first + max(1, round(frames * step_of(clip)))
     now = scene["params"]
-    before = {**now, "stabilize": {**now["stabilize"], "method": "off"}, "blur": {**now["blur"], "target": "off", "add": []},
+    before = {**now, "stabilize": {**now["stabilize"], "method": "off"}, "blur": {**now["blur"], "target": "off", "add": [], "drop": []},
               "erase": {**now["erase"], "objects": []}, "map": {**now["map"], "show": "off"},
               "caption": {**now["caption"], "lines": []}}
     if not fast:
@@ -166,12 +166,15 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
         whole = {**(widened(plan, scene)[0] if inside else clip), "params": params}
         fix = measure_fix(project, whole, signals[scene["source"]]["proxy"])
         proxy, shift = signals[scene["source"]]["proxy"], first - whole["first"]
+        if speed != scene["speed"] and params["blur"]["drop"]:
+            # 速さを変えると探すコマも変わり、番号が合わない。外さずに、広めに隠しておく
+            params = {**params, "blur": {**params["blur"], "drop": []}}
         shown = {**clip, "params": params}
         hide = None
         if blur.wanted(shown):
             # 早送りの見本は場面の外まで使うことがあり、場所の指定は場面の全体で決まる
             span = {**whole, "end_frame": max(whole["end_frame"], clip["end_frame"])}
-            if not inside and params["blur"]["add"]:
+            if not inside and (params["blur"]["add"] or params["blur"]["drop"]):
                 wide = widened(plan, scene)[0]
                 span = {**wide, "speed": speed, "params": params, "end_frame": max(wide["end_frame"], clip["end_frame"])}
             hide = blur.hidden(project, shown, motion_file(project, span, proxy), span)

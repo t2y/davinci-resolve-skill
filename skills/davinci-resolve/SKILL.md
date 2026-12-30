@@ -4,7 +4,7 @@ description: 画面なしの DaVinci Resolve Studio と ffmpeg を使って、�
 license: MIT
 compatibility: Linux、DaVinci Resolve Studio 21.2.2、ffmpeg、Python 3.12 以上が必要。
 metadata:
-  version: "0.2.1"
+  version: "0.3.0"
   author: t2y
 ---
 
@@ -63,6 +63,7 @@ metadata:
 4. **構成案**：`resolve-skill suggest -w <作業フォルダー>` で `edit.json` の下書きを作る。
    下書きは声と動きだけで選んだものなので、画像を見て必ず手直しする。形式は [references/edit-plan.md](references/edit-plan.md) にある。
    `resolve-skill plan -w <作業フォルダー>` で検査し、一覧を示して、同意を `plan` に記録する。
+   ぼかしを使うなら、場面が決まったら、同意を記録する前に `resolve-skill people -w <作業フォルダー>` を実行し、[references/privacy.md](references/privacy.md) に従って、人でない物を `blur.drop` で外す。映像を作ったあとで直すより、ずっと早い。
 5. **下見**：`resolve-skill preview -w <作業フォルダー>`
    `preview.mp4` を利用者に見てもらう。揺れの補正と地図も入っているが、場面のつなぎの重ね合わせと、ぼかしは入っていない。取り除く物を指示されていれば、`to_erase` の時刻と、`look` で範囲を重ねた画像を見せる。他人の声の候補があれば、残すかどうかを尋ねる。同意を `preview` に記録する。
 6. **見本**：`resolve-skill sample -w <作業フォルダー>`
@@ -87,6 +88,8 @@ metadata:
 - エラーの文に、理由と次に行うことが書いてある。同じコマンドを、変えずに繰り返さない。
 - Resolve が応答しないときは、`resolve-skill stop` で終了する。この skill が起動したものだけが対象になる。
 - Resolve の API で分かっている落とし穴は [references/pitfalls.md](references/pitfalls.md) にある。
+- 段階が終わるたびに、次の工程の時間を見積もって `times.md` に書き、終わったら実績と比べる（[references/workflow.md](references/workflow.md)）。
+- やり直し、見積もりからの大きな外れ、間違った報告があれば、[references/retrospective.md](references/retrospective.md) に従って、仕組みの面から原因を調べ、利用者の同意を得て issue にまとめる。
 - 中間ファイルは大きく、ぼかしていない顔や会話を含む。使い終わったら、利用者に確かめて `resolve-skill clean -w <作業フォルダー>` で消す。`--drp` で渡したプロジェクトは中間ファイルを使うので、その場合は消さない。
 
 ## 機能を足す

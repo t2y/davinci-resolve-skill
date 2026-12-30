@@ -90,6 +90,8 @@ def _people(project: Project, scene: dict, first: int, end: int, video) -> str |
     """景色を借りるコマにも、まだぼかしていない人が写っている。場面の外は、ぼかす範囲をまだ調べていない。"""
     if not blur.wanted(scene):
         return None
+    # 外した所を借りる景色から除いても困らず、番号は調べる範囲で変わる
+    scene = {**scene, "params": {**scene["params"], "blur": {**scene["params"]["blur"], "drop": []}}}
     part = {**scene, "first": first, "end_frame": end, "out": end - first, "speed": 1, "fps": scene["file"]["fps"], "kind": "normal"}
     return blur.hidden(project, part, motion_file(project, part, video), {**part, "start": scene["start"], "stop": scene["stop"]})["file"]
 
