@@ -199,7 +199,7 @@ def cmd_look(a):
 
 
 def cmd_people(a):
-    show(scenes.people(Project(a.work), a.all))
+    show(scenes.people(Project(a.work), a.all, a.scene))
 
 
 def cmd_check(a):
@@ -465,7 +465,8 @@ def parser():
     q.add_argument("-o", "--output", required=True)
     q.add_argument("--overwrite", action="store_true")
     q = add("people", cmd_people, "映像を作る前に、ぼかす人として見つけた所を、番号を付けて並べる", True)
-    q.add_argument("--all", action="store_true", help="怪しくない人も並べる")
+    q.add_argument("--all", action="store_true", help="怪しくない人、小さく写る人、人か分からないのでぼかしていない所も、すべて並べる")
+    q.add_argument("--scene", action="append", type=int, metavar="番号", help="この場面だけを並べる")
     q = add("check", cmd_check, "書き出す前に、ぼかしと取り除いた所の一覧を作る", True)
     q.add_argument("--all", action="store_true", help="前に確かめてから変わっていない場面も、一覧に入れる")
     q = add("build", cmd_build, "本番の draft を作る", True)

@@ -63,10 +63,13 @@ def shots(project: Project, plan: dict, scenes: list, signals: dict, size: dict,
             for s, w, fix, found, away in zip(scenes, wide, fixes, hides, gone)]
 
 
-def people(project: Project, whole: bool = False) -> dict:
+def people(project: Project, whole: bool = False, only: list | None = None) -> dict:
     project.require("brief")
     plan, signals = project.plan(), load_signals(project)
     scenes = prepare(project, plan)
+    if missing := set(only or ()) - {s["id"] for s in scenes}:
+        raise SkillError(f"構成案に無い場面です: {'、'.join(map(str, sorted(missing)))}")
+    scenes = [s for s in scenes if not only or s["id"] in only]
     if not any(s["params"]["blur"]["target"] != "off" for s in scenes):
         raise SkillError("人を探す場面がありません (blur.target がすべて off)")
     wide = [widened(plan, s)[0] for s in scenes]

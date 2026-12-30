@@ -40,6 +40,19 @@ def looks(scene: dict) -> int:
     return 0 if p["target"] == "off" else math.ceil((scene["end_frame"] - scene["first"]) / _stride(scene))
 
 
+def searched(project: Project, scene: dict) -> bool:
+    return not looks(scene) or project.cache_path("people", _detect_key(scene), ".json").is_file()
+
+
+def images(scenes: list) -> int:
+    """確かめる画像の、おおよその枚数。怪しい所の数は、探し終えるまで分からないので、上限を使う。"""
+    wanting = [s for s in scenes if wanted(s)]
+    if not wanting:
+        return 0
+    added = sum(len(_within(a, b)) for s in wanting for a, b in _spans(s["params"]["blur"]["add"]))
+    return math.ceil(sum(s["seconds"] for s in scenes) / REVIEW_EVERY) + REVIEW_DOUBTS + added
+
+
 def look_seconds(scene: dict) -> float:
     return looks(scene) / look_rate()
 
@@ -151,7 +164,7 @@ def _fixed(area: dict, scene: dict, ratio: float) -> dict:
 def hide_all(project: Project, scenes: list, motions: list) -> list:
     """検出は GPU のメモリーを使うので、同時に動かす数を絞る。"""
     # 使い回せる分まで数えると、数分で終わる作業を、1 時間以上かかると伝えてしまう
-    todo = sum(look_seconds(s) for s in scenes if looks(s) and not project.cache_path("people", _detect_key(s), ".json").is_file())
+    todo = sum(look_seconds(s) for s in scenes if not searched(project, s))
     if todo > 60:
         info(f"ぼかす人を探します。見込みは {hms(todo)} です" + ("" if on_gpu() else " (GPU があれば `resolve-skill setup --gpu` で 10 倍ほど速くなります)"))
     with ThreadPoolExecutor(2 if on_gpu() else 1) as pool:
@@ -231,7 +244,7 @@ def review(project: Project, draft, folder: Path, scenes: list, wide: list, foun
             # 人を外す間違いは、公開の事故になる。頭が見つかっていた所は、すべて見せる
             if p.get("heads"):
                 removed.append((where(p["head_at"]), f" - {p['id']}"))
-            if p["reasons"] and not p.get("dropped"):
+            if p["reasons"] and p.get("dropped", 0) < p["seen"]:
                 doubts.append({"seconds": where(p["at"]), "scene": s["id"], "id": p.get("id"), "size": p["box"][3], "reasons": p["reasons"],
                                "ignored": p.get("ignored", False)})
     # 場所を指定した所は、始まりと終わりではみ出しやすい
@@ -260,7 +273,7 @@ def review(project: Project, draft, folder: Path, scenes: list, wide: list, foun
     places = [find(t) for t, _ in marks]
     shots = private_dir(folder / "shots")
     files = grab([(file, max(0, at - 0.5 / fps)) for file, at in places], shots)
-    sheets(files, [f"{clock(t)}{m}" for t, m in marks], folder, "sheet", 3, SHEET // 3, (640, 360))
+    sheets(files, [f"{clock(t)}{m}" for t, m in marks], folder, "sheet", 3, SHEET // 3, 640)
     for f in shots.glob("*.jpg"):
         f.unlink()
     shots.rmdir()
@@ -282,29 +295,31 @@ def gallery(project: Project, scenes: list, wide: list, found: list, whole: bool
     for s, w, f in zip(scenes, wide, found):
         rate, ratio = float(Fraction(s["file"]["fps"])), s["file"]["height"] / s["file"]["width"]
         for p in f["people"] if f else []:
-            if p.get("ignored"):
-                continue
             # 外した所は、人だと分かりやすいコマで確かめる
             x, y, across, tall = p.get("head_box") or p["box"]
             # 頭だけをぼかすときも、頭の場所が分からなければ、枠の上の部分を広くぼかす
             share = across * (tall if s["params"]["blur"]["target"] == "body" else min(tall, max(0.24 * tall, 0.5 * across))) / ratio
             at = lambda i: round((w["first"] + i) / rate, 3)
-            rows.append({"scene": s["id"], "id": p["id"], "from": at(p["from"]), "to": at(p["to"]), "at": at(p.get("head_at", p["at"])), "score": p["score"], "seen": p["seen"],
+            rows.append({"scene": s["id"], "id": p.get("id"), "from": at(p["from"]), "to": at(p["to"]), "at": at(p.get("head_at", p["at"])), "score": p["score"], "seen": p["seen"],
                          "reasons": p["reasons"], "share": round(share, 4), "box": [x, round(y / ratio, 4), across, round(tall / ratio, 4)],
                          "dropped": p.get("dropped", 0), "dropped_heads": p.get("heads", 0), "file": s["file"]["path"], "half": 0.5 / rate})
-    shown = [r for r in rows if r["dropped_heads"] or (whole or r["reasons"]) and r["share"] >= SEEN and r["dropped"] < r["seen"]]
+    left = [r for r in rows if r["reasons"] and r["dropped"] < r["seen"]]
+    # 番号の無い所はぼかしていないので、間違いを外すための一覧には要らない
+    usual = lambda r: r["dropped_heads"] or r["reasons"] and r["id"] and r["share"] >= SEEN and r["dropped"] < r["seen"]
+    shown = [r for r in rows if whole or usual(r)]
     if shown:
         info(f"見つけた人を並べます: {len(shown)} 件")
         shots = private_dir(folder / "shots")
         files = grab([(r["file"], max(0, r["at"] - r["half"])) for r in shown], shots, 960)
         boxes = ["drawbox=x=iw*{:.4f}:y=ih*{:.4f}:w=iw*{:.4f}:h=ih*{:.4f}:color=yellow:t=3".format(*r["box"]) for r in shown]
-        texts = [f"{r['scene']}  {r['id']}{' -' if r['dropped'] else ''}" for r in shown]
-        sheets(files, texts, folder, "people", 4, GALLERY // 4, (480, 270), boxes)
+        texts = [f"{r['scene']}  {r['id'] or '?'}{' -' if r['dropped'] else ''}" for r in shown]
+        sheets(files, texts, folder, "people", 4, GALLERY // 4, 480, boxes)
         for f in files:
             f.unlink()
         shots.rmdir()
     write_json(folder / "people.json", [{k: v for k, v in r.items() if k not in ("file", "half")} for r in rows])
     return {"folder": str(folder), "sheets": math.ceil(len(shown) / GALLERY), "shown": len(shown), "found": len(rows),
+            "doubtful_not_shown": 0 if whole else sum(not usual(r) for r in left),
             "dropped": sum(r["dropped"] > 0 for r in rows), "dropped_heads": sum(r["dropped_heads"] > 0 for r in rows)}
 
 

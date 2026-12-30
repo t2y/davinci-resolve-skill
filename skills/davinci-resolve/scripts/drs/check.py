@@ -10,7 +10,7 @@ from .analyze import load_signals
 from .estimate import estimate
 from .media import fingerprint
 from .project import Project, need_space
-from .scenes import Shot, prepare, report, shots
+from .scenes import Shot, prepare, report, shots, widened
 from .util import SkillError, digest, hms, info, private_dir, read_json, run
 from .video import render_scene, step_of
 
@@ -115,7 +115,8 @@ def check(project: Project, whole: bool = False) -> dict:
     project.require("brief", "plan", "preview", "sample")
     plan, signals = project.plan(), load_signals(project)
     scenes, output = prepare(project, plan), project.data["output"]
-    cost = estimate(scenes)
+    known = frozenset(s["id"] for s in scenes if blur.searched(project, widened(plan, s)[0]))
+    cost = estimate(scenes, searched=known, images=blur.images(scenes))
     info(f"書き出す前の映像を作ります: {len(scenes)} 場面。かかる時間の見込みは、長くて {hms(cost['seconds'])}。結果は本番で使い回します")
     need_space(project.cache, cost["bytes"])
     made: list[Shot] = shots(project, plan, scenes, signals, output)

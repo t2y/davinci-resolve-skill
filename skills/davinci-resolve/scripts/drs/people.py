@@ -310,7 +310,7 @@ def regions(job):
     wanted, areas = set(indexes), {i: [] for i in indexes}
     tracks, notes = link(frames, views, job["patience"], job["every"]), []
     named = numbers([(t[0][0], *t[0][1][:4]) for t in tracks])
-    cuts, gone = _cuts(named, job.get("drop", [])), set()
+    cuts, gone = _cuts(tracks, named, job.get("drop", [])), set()
     for k, track in enumerate(tracks):
         best = max(b[4] for _, b in track)
         # 端がのぞくのも、外れた値が広がるのも防ぐ
@@ -332,7 +332,9 @@ def regions(job):
         lost_head = job["target"] != "body" and max(b[3] for _, b in track) > 0.15 * job["ratio"] and sum(b[5] is None for _, b in track) > len(track) / 2
         reasons = [name for name, bad in (("点数が低い", best < SURE), ("頭の場所が分からない", lost_head), ("短い間だけ", len(track) < 3),
                                        ("途中で見失った", longest > job["every"] * 3)) if bad]
-        middle = track[len(track) // 2]
+        # 一部だけを外したときは、まだぼかしている所を見せる
+        kept = [q for a, b in runs for q in track[a:b]] or track
+        middle = kept[len(kept) // 2]
         notes.append({"from": first, "to": last, "rank": named[k][1], "score": round(best, 2), "seen": len(track), "reasons": reasons, "at": middle[0],
                       "box": [round(v, 4) for v in middle[1][:4]]})
         if lost:
@@ -372,13 +374,16 @@ def numbers(starts):
     return out
 
 
-def _cuts(named, drops):
+def _cuts(tracks, named, drops):
     by_number = {n: k for k, n in named.items()}
     if missing := [d["id"] for d in drops if (d["first"], d["rank"]) not in by_number]:
         raise RuntimeError(f"blur.drop の番号が見つかりません: {'、'.join(missing[:5])}。場面の範囲や探し方を変えると、番号も変わります。`people` で確かめ直してください")
     out = {}
     for d in drops:
-        out.setdefault(by_number[d["first"], d["rank"]], []).append((d["from"], d["to"]))
+        k = by_number[d["first"], d["rank"]]
+        if len(_split(tracks[k], [(d["from"], d["to"])])[1]) == 0:
+            raise RuntimeError(f"blur.drop の {d['id']} は、from から to の間に見つかっていないので、何も外れません。`people` で時刻を確かめてください")
+        out.setdefault(k, []).append((d["from"], d["to"]))
     return out
 
 

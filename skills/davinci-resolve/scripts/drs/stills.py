@@ -1,5 +1,6 @@
 """4K の動画は、1 コマのためにも手前のキーフレームから読むので、1 コマずつ取り出すと、同じ所を何度も読み直すことになる。"""
 
+import math
 import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -81,10 +82,19 @@ def grab(items: list, folder: Path, width: int = 640) -> list:
     return [folder / f"{i:05d}.jpg" for i in range(len(items))]
 
 
-def sheets(files: list, texts: list, folder: Path, name: str, columns: int, rows: int, size: tuple, marks: list | None = None) -> int:
+def _shape(file: Path) -> tuple:
+    """1 枚ごとに ffprobe を起動しないで、大きさを知る。"""
+    data, at = file.read_bytes(), 2
+    while data[at + 1] not in (0xC0, 0xC1, 0xC2):
+        at += 2 + int.from_bytes(data[at + 2:at + 4], "big")
+    return int.from_bytes(data[at + 7:at + 9], "big"), int.from_bytes(data[at + 5:at + 7], "big")
+
+
+def sheets(files: list, texts: list, folder: Path, name: str, columns: int, rows: int, width: int, marks: list | None = None) -> int:
     """文字と枠は、並べるときに一緒に描く。1 枚ごとに描くと、その数だけ ffmpeg を起動することになる。"""
-    width, height = size
     each = columns * rows
+    # 縦長の動画を横長の枠に収めると、顔が隠れているかを確かめられない大きさになる
+    height = max((math.ceil(width * h / w / 2) * 2 for w, h in map(_shape, files)), default=2)
 
     def one(k):
         part = files[k:k + each]
@@ -93,7 +103,7 @@ def sheets(files: list, texts: list, folder: Path, name: str, columns: int, rows
             text = texts[k + j].replace(":", r"\:")
             box = f"{marks[k + j]}," if marks and marks[k + j] else ""
             inputs += ["-i", f]
-            chains.append(f"[{j}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:-1:-1,setsar=1,format=yuv420p,{box}"
+            chains.append(f"[{j}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,{box}pad={width}:{height}:-1:-1,setsar=1,format=yuv420p,"
                           f"drawtext=text='{text}':x=8:y=8:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6[v{j}]")
         joined = "".join(f"[v{j}]" for j in range(len(part)))
         run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", f"{';'.join(chains)};{joined}concat=n={len(part)},tile={columns}x{rows}:padding=4",
