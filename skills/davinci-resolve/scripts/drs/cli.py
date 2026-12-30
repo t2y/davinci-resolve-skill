@@ -198,6 +198,10 @@ def cmd_look(a):
     show(preview.look(Project(a.work), out, places[0], None if a.time is None else parse_time(a.time), a.count, a.every))
 
 
+def cmd_people(a):
+    show(scenes.people(Project(a.work), a.all, a.scene))
+
+
 def cmd_check(a):
     show(check.check(Project(a.work), a.all))
 
@@ -345,7 +349,7 @@ def cmd_erase(a):
         check_objects("この動画", params, project.sources(), scene["file"]["id"], 0, scene["file"]["duration"])
         size = {k: scene["file"][k] // 2 * 2 for k in ("width", "height")}
         # 元の動画をそのまま写すだけなので、人のぼかしは行わない
-        found = erase.erased(project, {**scene, "params": {**params, "blur": {**params["blur"], "target": "off", "add": []}}}, size, scene["file"]["path"])
+        found = erase.erased(project, {**scene, "params": {**params, "blur": {**params["blur"], "target": "off", "add": [], "drop": []}}}, size, scene["file"]["path"])
         if not found["any"]:
             raise SkillError("指定した物が見つからないので、動画は作りませんでした。手本の点が物の上にあるかを `resolve-skill look` で確かめてください")
         checked = _picture(project, scene, out, Effects(gone=found))
@@ -460,6 +464,9 @@ def parser():
     q.add_argument("--every", type=float, default=0.5, metavar="秒")
     q.add_argument("-o", "--output", required=True)
     q.add_argument("--overwrite", action="store_true")
+    q = add("people", cmd_people, "映像を作る前に、ぼかす人として見つけた所を、番号を付けて並べる", True)
+    q.add_argument("--all", action="store_true", help="怪しくない人、小さく写る人、人か分からないのでぼかしていない所も、すべて並べる")
+    q.add_argument("--scene", action="append", type=int, metavar="番号", help="この場面だけを並べる")
     q = add("check", cmd_check, "書き出す前に、ぼかしと取り除いた所の一覧を作る", True)
     q.add_argument("--all", action="store_true", help="前に確かめてから変わっていない場面も、一覧に入れる")
     q = add("build", cmd_build, "本番の draft を作る", True)

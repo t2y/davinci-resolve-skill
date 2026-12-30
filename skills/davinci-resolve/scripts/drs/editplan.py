@@ -77,6 +77,8 @@ def check_brief(brief: dict) -> dict:
 
 def check_areas(where: str, params: dict, start: float, end: float) -> None:
     """外れた指定を黙って無視すると、隠したつもりの物が写る。"""
+    if params["blur"]["drop"] and params["blur"]["target"] == "off":
+        raise SkillError(f"{where}では人を探さないので (blur.target が off)、blur.drop で外す所がありません")
     for area in params["blur"]["add"]:
         if area["points"][0][0] < start or area["points"][-1][0] > end:
             raise SkillError(f"{where}の blur.add の時刻が、場面の外です。素材の中の時刻で指定してください: {area['points']}")
@@ -114,6 +116,8 @@ def check_plan(plan: dict, sources: list, wanted: list = ()) -> dict:
     base = resolve_params(REGISTRY, *layers)
     if base["blur"]["add"]:
         raise SkillError("blur.add は、その場面の params に書いてください。全体に書くと、どの素材の時刻か決まりません")
+    if base["blur"]["drop"]:
+        raise SkillError("blur.drop は、その場面の params に書いてください。番号は場面ごとに決まります")
     if base["caption"]["lines"]:
         raise SkillError("caption.lines は、その場面の params に書いてください。全体に書くと、どの素材の時刻か決まりません")
     if base["erase"]["keep"]:

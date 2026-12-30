@@ -309,26 +309,41 @@ def regions(job):
     views = camera(centre, steps[offset:offset + count - 1], count)
     wanted, areas = set(indexes), {i: [] for i in indexes}
     tracks, notes = link(frames, views, job["patience"], job["every"]), []
-    for track in tracks:
+    named = numbers(tracks, job["ratio"])
+    cuts, gone = _cuts(tracks, named, job.get("drop", [])), set()
+    for k, track in enumerate(tracks):
         best = max(b[4] for _, b in track)
         # 端がのぞくのも、外れた値が広がるのも防ぐ
         shapes = [(i, area_of(b, job["target"], job["margin"], job["ratio"])) for i, b in track]
         around = [np.median([s[1][2:] for s in shapes[max(0, k - 2):k + 3]], axis=0) for k in range(len(shapes))]
         shapes = [(i, [a[0], a[1], min(max(a[2], m[0]), 1.5 * m[0]), min(max(a[3], m[1]), 1.5 * m[1])]) for (i, a), m in zip(shapes, around)]
         first, last = shapes[0][0], shapes[-1][0]
+        runs, lost = _split(track, cuts.get(k, []))
+        gone |= {id(b) for _, b in lost}
         # 去った人の所を、ぼかし続けないようにする
         edge = lambda b: min(b[0], 1 - b[0] - b[2]) < 0.01 or b[1] + b[3] > job["ratio"] - 0.01
-        lead, tail = (int(np.ceil(job["every"] if edge(track[k][1]) else job["hold"])) for k in (0, -1))
-        for i in range(max(0, first - lead), min(count, last + tail + 1)):
-            if i not in wanted:
-                continue
-            areas[i].append(_at(shapes, i, views, job["patience"]))
+        for a, b in runs:
+            part = shapes[a:b]
+            lead, tail = (int(np.ceil(job["every"] if edge(track[j][1]) else job["hold"])) for j in (a, b - 1))
+            for i in range(max(0, part[0][0] - lead), min(count, part[-1][0] + tail + 1)):
+                if i in wanted:
+                    areas[i].append(_at(part, i, views, job["patience"]))
         longest = max((b[0] - a[0] for a, b in zip(track, track[1:])), default=0)
         lost_head = job["target"] != "body" and max(b[3] for _, b in track) > 0.15 * job["ratio"] and sum(b[5] is None for _, b in track) > len(track) / 2
         reasons = [name for name, bad in (("点数が低い", best < SURE), ("頭の場所が分からない", lost_head), ("短い間だけ", len(track) < 3),
                                        ("途中で見失った", longest > job["every"] * 3)) if bad]
-        middle = track[len(track) // 2]
-        notes.append({"from": first, "to": last, "score": round(best, 2), "seen": len(track), "reasons": reasons, "at": middle[0], "box": [round(v, 4) for v in middle[1][:4]]})
+        # 一部だけを外したときは、まだぼかしている所を見せる
+        kept = [q for a, b in runs for q in track[a:b]] or track
+        middle = kept[len(kept) // 2]
+        notes.append({"from": first, "to": last, "cell": named[k][1], "score": round(best, 2), "seen": len(track), "reasons": reasons, "at": middle[0],
+                      "box": [round(v, 4) for v in middle[1][:4]]})
+        if lost:
+            heads = [(i, b) for i, b in lost if b[5]]
+            notes[-1] |= {"dropped": len(lost), "heads": len(heads)}
+            if heads:
+                i, box = max(heads, key=lambda q: q[1][2] * q[1][3])
+                notes[-1] |= {"head_at": i, "head_box": [round(v, 4) for v in box[:4]]}
+    _covered(job, frames, areas, gone)
     spans = []
     for i, box in job["ignored"]:
         # 同じ所が続けて除かれることが多い
@@ -347,6 +362,58 @@ def regions(job):
             if a["from"] <= i + offset <= a["to"]:
                 areas[i].append([*_at(shapes, i + offset, whole, job["patience"], sure=True), 1])
     return {"areas": [[i, areas[i]] for i in indexes], "people": notes}
+
+
+def numbers(tracks, ratio):
+    """同じコマの中の順番で名付けると、点数の基準を下げて 1 人増えただけで、同じ番号が隣の人を指す。
+    長さも入れるのは、探し方を変えて、外した物の続きに本物の人がつながったときに、気付かずに外さないためである。
+    """
+    cell = lambda v: f"{min(999, max(0, round(v * 1000))):03d}"
+    out = []
+    for track in tracks:
+        first, (x, y, w, h, *_) = track[0]
+        out.append((first, f"{cell(x + w / 2)}{cell((y + h / 2) / ratio)}-{track[-1][0] - first}"))
+    return out
+
+
+def _cuts(tracks, named, drops):
+    by_number = {n: k for k, n in enumerate(named) if named.count(n) == 1} if drops else {}
+    if missing := [d["id"] for d in drops if (d["first"], d["cell"]) not in by_number]:
+        raise RuntimeError(f"blur.drop の番号が見つかりません: {'、'.join(missing[:5])}。"
+                           "場面の範囲や探し方を変えると、番号も変わります。drop を消してから、`people` で確かめ直してください")
+    out = {}
+    for d in drops:
+        k = by_number[d["first"], d["cell"]]
+        if len(_split(tracks[k], [(d["from"], d["to"])])[1]) == 0:
+            raise RuntimeError(f"blur.drop の {d['id']} は、from から to の間に見つかっていないので、何も外れません。`people` で時刻を確かめてください")
+        out.setdefault(k, []).append((d["from"], d["to"]))
+    return out
+
+
+def _split(track, cuts):
+    """外した所の両側をつなぐと、間を補うぼかしが、外したはずの所に戻る。"""
+    keep = [not any((a is None or i >= a) and (b is None or i <= b) for a, b in cuts) for i, _ in track]
+    runs = []
+    for j, good in enumerate(keep):
+        if good and runs and runs[-1][1] == j:
+            runs[-1][1] = j + 1
+        elif good:
+            runs.append([j, j + 1])
+    return runs, [q for q, good in zip(track, keep) if not good]
+
+
+def _covered(job, frames, areas, gone):
+    """ぼかす範囲を作った道筋とは別に、元の検出から確かめる。同じ道筋で確かめると、取り違えた人は、確かめる相手からも消える。"""
+    missed = []
+    for i, boxes in frames:
+        for b in boxes if i in areas else []:
+            x, y, _, _ = area_of(b, job["target"], job["margin"], job["ratio"])
+            if id(b) in gone or not (0 <= x <= 1 and 0 <= y <= job["ratio"]):
+                continue
+            if not any(((x - a[0]) / a[2]) ** 2 + ((y - a[1]) / a[3]) ** 2 <= 1 for a in areas[i]):
+                missed.append(i)
+    if missed:
+        raise RuntimeError(f"見つけた人のうち {len(missed)} か所が、外す指定も無いのに隠れていません (始まりから {missed[0]} コマ目など)")
 
 
 def _at(shapes, i, views, patience, sure=False):
