@@ -21,6 +21,7 @@ class Effects:
     hide: dict | None = None
     card: dict | None = None
     gone: dict | None = None
+    words: list | None = None
 
     @property
     def warp(self) -> dict | None:
@@ -35,7 +36,7 @@ class Effects:
         return self.gone if self.gone and self.gone["any"] else None
 
     def __bool__(self) -> bool:
-        return bool(self.warp or self.blur or self.card or self.patch)
+        return bool(self.warp or self.blur or self.card or self.patch or self.words)
 
 
 UNTOUCHED = Effects()
@@ -99,6 +100,17 @@ def color_filters(source: dict) -> tuple:
 def layer(shown: dict, lead: float = 0.0) -> tuple:
     return (["-itsoffset", f"{shown['at'] + lead:.6f}", "-i", shown["file"]],
             f"scale=out_color_matrix=bt709:out_range=tv,format=yuva420p10le[c];[v][c]overlay=x={shown['x']}:y={shown['y']}:eof_action=pass:format=yuv420p10[o]")
+
+
+def written(words: list | None, lead: float = 0.0) -> str:
+    """地図と重なったときに、文字の方が上に来るように、最後にかける。"""
+    out = ""
+    for w in words or []:
+        a, b = w["at"] + lead, w["until"] + lead
+        fade = min(w["fade"], (b - a) / 2)
+        out += (f",drawtext={w['look']}:enable='between(t,{a:.4f},{b:.4f})'"
+                f":alpha='clip(min((t-{a:.4f})/{fade:.4f},({b:.4f}-t)/{fade:.4f}),0,1)'")
+    return out
 
 
 def handles(scene: dict, wanted: int) -> tuple:
@@ -183,6 +195,9 @@ def render_scene(project: Project, scene: dict, output: dict, effects: Effects =
     extra, over = layer(card, lead) if card else ([], "")
     if card:
         key.append([Path(card["file"]).name, over, extra[1]])
+    text = written(effects.words, lead)
+    if text:
+        key.append(["caption", text])
     if patch := effects.patch:
         key.append(["erased", [[Path(q["file"]).name, q["indexes"][0]] for q in patch["parts"]], digest(patch["weights"])])
     indexes = frame_indexes(count, scene["speed"], source["fps"], scene["fps"])
@@ -192,7 +207,7 @@ def render_scene(project: Project, scene: dict, output: dict, effects: Effects =
 
     def make(out):
         if effects:
-            draw = ["-filter_complex", f"[0:v]{pad}[v];[1:v]{over};[o]{marks}[p]", "-map", "[p]"] if card else ["-vf", pad]
+            draw = ["-filter_complex", f"[0:v]{pad}[v];[1:v]{over};[o]{marks}{text}[p]", "-map", "[p]"] if card else ["-vf", pad + text]
             write = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "p010le", "-s", f"{width}x{height}", "-r", scene["fps"],
                      "-i", "-", *extra, *draw, *encoder(mbps, share, **size), "-map_metadata", "-1", str(out)]
             job = {"fix": warp["file"] if warp else None, "offset": offset, "areas": blur["file"] if blur else None, "cells": blur["cells"] if blur else 6,

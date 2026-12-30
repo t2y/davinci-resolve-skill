@@ -58,7 +58,8 @@ def shots(project: Project, plan: dict, scenes: list, signals: dict, size: dict,
         fixes = list(pool.map(lambda w: measure_fix(project, w, signals[w["source"]]["proxy"]), wholes))
     hides = _hidden(project, wholes, signals) if hide else [None] * len(scenes)
     gone = erase.erase_all(project, wholes, size, [signals[w["source"]]["proxy"] for w in wholes]) if hide else [None] * len(scenes)
-    return [Shot(s, *w, Effects(fix, found, scene_card(project, s, size, signals), away)) for s, w, fix, found, away in zip(scenes, wide, fixes, hides, gone)]
+    return [Shot(s, *w, Effects(fix, found, scene_card(project, s, size, signals), away, overlay.captions(project, s, size)))
+            for s, w, fix, found, away in zip(scenes, wide, fixes, hides, gone)]
 
 
 def report(rows: list) -> dict:

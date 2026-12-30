@@ -82,6 +82,12 @@ def check_areas(where: str, params: dict, start: float, end: float) -> None:
             raise SkillError(f"{where}の blur.add の時刻が、場面の外です。素材の中の時刻で指定してください: {area['points']}")
 
 
+def check_captions(where: str, params: dict, start: float, end: float) -> None:
+    for line in params["caption"]["lines"]:
+        if line["from"] < start or line["to"] > end:
+            raise SkillError(f"{where}の caption.lines の時刻が、場面の外です。素材の中の時刻で指定してください: {line['text']}")
+
+
 def check_objects(where: str, params: dict, sources: list, source=None, start: float = 0, end: float = math.inf) -> None:
     """手本の素材を番号にそろえ、使えない指定を、時間のかかる処理の前に断る。"""
     for o in params["erase"]["objects"]:
@@ -108,6 +114,8 @@ def check_plan(plan: dict, sources: list, wanted: list = ()) -> dict:
     base = resolve_params(REGISTRY, *layers)
     if base["blur"]["add"]:
         raise SkillError("blur.add は、その場面の params に書いてください。全体に書くと、どの素材の時刻か決まりません")
+    if base["caption"]["lines"]:
+        raise SkillError("caption.lines は、その場面の params に書いてください。全体に書くと、どの素材の時刻か決まりません")
     if base["erase"]["keep"]:
         raise SkillError("erase.keep は、その場面の params に書いてください。全体に書くと、どの素材の時刻か決まりません")
     if any("from" in o or "to" in o for o in base["erase"]["objects"]):
@@ -151,6 +159,7 @@ def check_plan(plan: dict, sources: list, wanted: list = ()) -> dict:
                 if parse_time(b) <= start or parse_time(a) >= end:
                     raise SkillError(f"{where}の {op}.{name} の {a} から {b} は、場面の外です。素材の中の時刻で指定してください")
         check_areas(where, params, start, end)
+        check_captions(where, params, start, end)
         check_objects(where, params, sources, raw["source"], start, end)
         scenes.append({"id": sid, "source": raw["source"], "start": start, "end": min(end, limit), "kind": kind,
                        "speed": speed, "params": params, "reason": raw.get("reason", "")})

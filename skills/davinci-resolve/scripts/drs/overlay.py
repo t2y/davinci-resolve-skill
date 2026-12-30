@@ -1,4 +1,5 @@
 import tempfile
+import unicodedata
 from fractions import Fraction
 from pathlib import Path
 
@@ -7,11 +8,12 @@ from .blur import detector, detector_python
 from .media import fingerprint, source_time
 from .project import Project
 from .track import MAPS, SOURCE, Track, View, clock_at, frame, pixel, tiles
-from .util import read_json, run, write_json
+from .util import SkillError, digest, private_dir, read_json, run, write_json
 
 START = 0.3  # 秒
 EDGE = 0.02  # 画面の幅に対する割合
 LOOKS = 5
+FADE = 0.3  # 秒
 
 
 def shape(area: dict, wide: float, size: dict, tall: bool) -> dict:
@@ -86,3 +88,35 @@ def card(project: Project, scene: dict, track: Track, seconds: float, size: dict
     file = project.cached("card", [SOURCE, area["zoom"], words, bool(face), job], ".mkv", make)
     x, y = positions(made, size)[corner]
     return {"file": str(file), "x": x, "y": y, "at": at, "seconds": seconds, "place": corner}
+
+
+def captions(project: Project, scene: dict, size: dict) -> list:
+    p, fps = scene["params"]["caption"], float(Fraction(scene["fps"]))
+    if not p["lines"]:
+        return []
+    folder, out = private_dir(project.cache / "labels"), []
+    face = f"fontfile='{font()}':" if font() else ""
+    tall = round(p["size"] * size["height"])
+    begin = source_time(scene, scene["first"])
+    for line in p["lines"]:
+        # 見本は、場面の一部だけを切り出す
+        at, until = (max(0.0, min(scene["out"] / fps, (line[k] - begin) / scene["speed"])) for k in ("from", "to"))
+        if until <= at:
+            continue
+        rows = [r.strip() for r in line["text"].splitlines() if r.strip()]
+        wide = max(sum(1 if unicodedata.east_asian_width(c) in "WFA" else 0.7 for c in row) for row in rows) * tall
+        if wide > size["width"] * 0.92:
+            raise SkillError(f"caption の文字が画面の幅に収まりません。改行を入れるか、caption.size を小さくしてください: {line['text']}")
+        if not font() and not line["text"].isascii():
+            raise SkillError(f"日本語のフォントが無いので、caption の文字を出せません。Noto Sans CJK などを入れてください: {line['text']}")
+        band, step = round((wide + tall) / 2) * 2, round(tall * 1.45)
+        top = round(size["height"] * 0.94) - step * len(rows) if p["place"] == "bottom" else round(size["height"] * 0.06)
+        # drawtext は改行の所に余計な記号を出すことがあるので、1 行ずつ描き、帯の幅をそろえてつなげる
+        for i, row in enumerate(rows):
+            # 文字が、フィルターの記号や時刻の書式と混ざらないようにする
+            path = folder / f"{digest(row)[:16]}-caption.txt"
+            path.write_text(row, encoding="utf-8")
+            out.append({"at": at, "until": until, "fade": FADE, "x": (size["width"] - band) // 2, "y": top + step * i, "wide": band,
+                        "look": f"{face}textfile='{path}':expansion=none:text_align=C+M:fontsize={tall}:fontcolor=white"
+                                f":box=1:boxcolor=black@0.65:boxw={band}:boxh={step}:x={(size['width'] - band) // 2}:y={top + step * i}"})
+    return out

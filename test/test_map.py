@@ -218,6 +218,23 @@ class CardTest(Scenes, TempCase):
                              capture_output=True, check=True).stdout
         return list(raw)
 
+    def test_文字の指定の誤りは_処理の前に断る(self):
+        check = lambda v: resolve_params(REGISTRY, {"caption": {"lines": v}})
+        for bad in ({"text": "", "from": 1, "to": 2}, {"text": "a", "from": 2, "to": 1}, {"text": "a", "from": 1}):
+            with self.assertRaises(SkillError):
+                check([bad])
+        project, scene, _ = self.scene()
+        long = {**scene, "params": check([{"text": "長" * 80, "from": 2, "to": 4}])}
+        with self.assertRaisesRegex(SkillError, "幅"):
+            overlay.captions(project, long, {"width": 1280, "height": 720})
+        plain = lambda t: overlay.captions(project, {**scene, "params": check([{"text": t, "from": 2, "to": 4}])}, {"width": 1280, "height": 720})
+        with mock.patch.object(overlay, "font", return_value=""):
+            self.assertEqual(len(plain("OK")), 1)
+            with self.assertRaisesRegex(SkillError, "フォント"):
+                plain("訂正")
+        with self.assertRaisesRegex(SkillError, "場面の外"):
+            editplan.check_captions("場面", check([{"text": "a", "from": 1, "to": 9}]), 2, 10)
+
     def test_決めた時間だけ_決めた隅に出る(self):
         project, scene, path = self.scene()
         size = {"width": 1280, "height": 720}
@@ -234,6 +251,21 @@ class CardTest(Scenes, TempCase):
             begin = int((made["at"] + lead + 1) * 2)
             self.assertGreater(min(card[begin:begin + 4]), 180)
             self.assertLess(max(card[int((made["at"] + lead + 4.6) * 2):]), 60)
+        words = overlay.captions(project, {**scene, "params": resolve_params(REGISTRY, scene["params"], {"caption": {"lines": [
+            {"text": "Correct: 100%'", "from": 7, "to": 9}]}})}, size)
+        for card in (made, None):
+            bare = [self.light(video.render_scene(project, scene, size, video.Effects(card=card, words=w), lead=1.0), words[0]["x"] + 2, words[0]["y"] + 4, 12, 30)
+                    for w in (None, words)]
+            apart = [abs(a - b) > 3 for a, b in zip(*bare)]
+            # 素材の 7 秒から 9 秒は、場面の 6 秒から 8 秒で、前に足した 1 秒の分だけ遅れる
+            self.assertTrue(all(apart[15:18]), apart)
+            self.assertFalse(any(apart[:14] + apart[19:]), apart)
+        rows = [overlay.captions(project, {**scene, "params": resolve_params(REGISTRY, scene["params"], {"caption": {"lines": [
+            {"text": t, "from": 2, "to": 10}]}})}, size) for t in ("Correct", "Correct\nsecond line")]
+        ends = [self.light(video.render_scene(project, scene, size, video.Effects(words=w[:1])), w[0]["x"] + w[0]["wide"] // 2 + 80, w[0]["y"] + 4, 40, 40) for w in rows]
+        self.assertEqual(len(rows[1]), 2)
+        self.assertLess(max(ends[1][6:14]) - min(ends[1][6:14]), 3)
+        self.assertLess(max(ends[1][6:14]), 32, "行の終わりに、改行の記号が出ない")
         count = len(self.fetched)
         self.assertGreater(count, 0)
         overlay.card(project, scene, route, shown[1], {"width": 640, "height": 360}, path)

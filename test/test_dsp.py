@@ -184,6 +184,22 @@ class DspTest(TempCase):
         np.testing.assert_allclose(got[:dsp.RATE // 3], audio[:dsp.RATE // 3], atol=1e-6)
         self.assertLess(np.abs(np.diff(got[:, 0])).max(), np.abs(np.diff(audio[:, 0])).max())
 
+    def test_ふだんの声より大きい声が_割れずに残る(self):
+        t = np.arange(self.seconds * dsp.RATE) / dsp.RATE
+        path, stereo = self.make(left_db=-34, right_db=-34)
+        stereo[:, 0] += (t >= 5) * (t < 6) * np.sin(2 * np.pi * 200 * t) * 2 ** 0.5 * (10 ** (-12 / 20) - 10 ** (-34 / 20))
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(2), w.setsampwidth(2), w.setframerate(dsp.RATE)
+            w.writeframes((np.clip(stereo, -1, 1) * 32767).astype("<i2").tobytes())
+        _, _, out = self.render(path)
+        dsp.write_wav(self.tmp / "out.wav", out)
+        got = dsp.read_wav(self.tmp / "out.wav")[int(5.3 * dsp.RATE):int(5.7 * dsp.RATE), 0]
+        power = np.abs(np.fft.rfft(got * np.hanning(len(got)))) ** 2
+        tone = np.abs(np.fft.rfftfreq(len(got), 1 / dsp.RATE) - 200) < 15
+        self.assertLess(10 * np.log10(power[~tone].sum() / power[tone].sum()), -35)
+        # 大きい声だと分かる差は残す
+        self.assertGreater(level(got), level(dsp.read_wav(self.tmp / "out.wav")[3 * dsp.RATE:4 * dsp.RATE, 0]) + 2)
+
     def test_早送りの区間は指定した大きさの環境音になる(self):
         at, _, out = self.render(self.make()[0], kind="fast", fast_ambience_db=-34)
         self.assertAlmostEqual(at(5, 25), -34, delta=2)

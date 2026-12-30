@@ -13,6 +13,7 @@ VOICE_DB = -22.0  # 最後に全体の音量を合わせるので、余裕を残
 SPEECH, SPEECH_EDGE = 0.5, 0.35
 BANK_SECONDS = 2.0
 OVERLAP = 0.15  # 秒
+LOUD_FROM, LOUD_RATIO = 3.0, 4.0  # dB、比
 
 
 def read_audio(path, rate, channels, start=None, seconds=None, filters=None):
@@ -141,6 +142,18 @@ def segment_gain(speaking, level):
     x = [(a + b) / 2 for a, b in marks]
     y = [float(np.clip(VOICE_DB - np.median(level[a:b]), -12, 18)) for a, b in marks]
     return np.interp(np.arange(len(level)), x, y)
+
+
+def ease_loud(audio):
+    """大声や笑い声は、ふだんの声に合わせて大きくすると、上限を 10 dB 以上超えることがある。
+    瞬間の山だけで抑えると割れて聞こえるので、その前後ごと音量を下げる。"""
+    if not len(audio):
+        return audio
+    level = loudness_of(audio, -(-len(audio) // round(BLOCK * RATE))).max(0)
+    around = np.lib.stride_tricks.sliding_window_view(np.pad(level, 3, mode="edge"), 7).max(1)
+    cut = -np.maximum(0, around - (VOICE_DB + LOUD_FROM)) * (1 - 1 / LOUD_RATIO)
+    k = np.hanning(11)[1:-1]
+    return audio * to_samples(np.convolve(np.pad(cut, 4, mode="edge"), k / k.sum(), "valid"), len(audio))[:, None].astype(np.float32)
 
 
 def to_samples(gain_db, count):
@@ -272,6 +285,7 @@ def render(job):
                 out[:len(raw), 1] += voice * np.sin(angle) * 2 ** 0.5
             else:
                 out[:len(raw), c] += voice
+        out = ease_loud(out)
         out += ambience(data["bank"], count, p["ambience_db"])[:, None]
     return out, events
 
@@ -407,14 +421,11 @@ def score(job):
 
 
 def write_wav(path, audio):
-    # 大きな声で割れないようにする
-    over = np.abs(audio) > 0.8
-    limited = np.where(over, np.sign(audio) * (0.8 + 0.2 * np.tanh((np.abs(audio) - 0.8) / 0.2)), audio)
     with wave.open(str(path), "wb") as w:
         w.setnchannels(2)
         w.setsampwidth(2)
         w.setframerate(RATE)
-        w.writeframes((np.clip(limited, -1, 1) * 32767).astype("<i2").tobytes())
+        w.writeframes((hold_peaks(audio) * 32767).astype("<i2").tobytes())
 
 
 def main():

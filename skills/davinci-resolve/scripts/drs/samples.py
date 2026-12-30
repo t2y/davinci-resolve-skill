@@ -2,9 +2,9 @@ import math
 from fractions import Fraction
 from pathlib import Path
 
-from . import blur, erase, music, track
+from . import blur, erase, music, overlay, track
 from .analyze import load_signals
-from .editplan import check_areas, check_objects
+from .editplan import check_areas, check_captions, check_objects
 from .media import frames as frame_at
 from .media import source_time
 from .ops import REGISTRY
@@ -116,6 +116,7 @@ def sample(project: Project, at=None, variants=None, length: int = 15, speeds=No
 def _changed(project: Project, scene: dict, change: dict) -> dict:
     params = resolve_params(REGISTRY, scene["params"], change)
     check_objects("見本の案", params, project.sources(), scene["source"])
+    check_captions("見本の案", params, scene["start"], scene["stop"])
     return params
 
 
@@ -151,7 +152,8 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
     clip["end_frame"] = first + max(1, round(frames * step_of(clip)))
     now = scene["params"]
     before = {**now, "stabilize": {**now["stabilize"], "method": "off"}, "blur": {**now["blur"], "target": "off", "add": []},
-              "erase": {**now["erase"], "objects": []}, "map": {**now["map"], "show": "off"}}
+              "erase": {**now["erase"], "objects": []}, "map": {**now["map"], "show": "off"},
+              "caption": {**now["caption"], "lines": []}}
     if not fast:
         before["audio"] = {**now["audio"], "normal": "original", "mute": [], "music": None, "music_under_db": music.OFF}
     if now["stabilize"]["method"] == "resolve":
@@ -173,12 +175,14 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
                 wide = widened(plan, scene)[0]
                 span = {**wide, "speed": speed, "params": params, "end_frame": max(wide["end_frame"], clip["end_frame"])}
             hide = blur.hidden(project, shown, motion_file(project, span, proxy), span)
-        effects = Effects(fix, hide, _sample_card(project, shown, seconds, signals), erase.erased(project, shown, project.data["output"], proxy))
+        effects = Effects(fix, hide, _sample_card(project, shown, seconds, signals), erase.erased(project, shown, project.data["output"], proxy),
+                          overlay.captions(project, shown, project.data["output"]))
         picture = render_scene(project, clip, project.data["output"], effects, offset=shift, mbps=40, share=True)
         [wav] = scene_tracks(project, [{**clip, "params": params}], signals, balance)["wavs"]
         label = f"x{speed:g}-{name}" if fast else name
         out, raw = folder / f"scene{scene['id']:03d}-{int(t):05d}s-{label}.mp4", project.cache / "sample-joined.mkv"
-        made.append({"scene": scene["id"], "at": hms(t), "case": label, "file": str(out), "settings": {k: params[k] for k in ("audio", "stabilize", "erase", "blur", "map")},
+        made.append({"scene": scene["id"], "at": hms(t), "case": label, "file": str(out),
+                     "settings": {k: params[k] for k in ("audio", "stabilize", "erase", "blur", "map", "caption")},
                      **report([({**shown, "at": 0}, shown, effects)])})
         run(["ffmpeg", "-v", "error", "-y", "-i", picture, "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-t", f"{seconds:.6f}", raw], timeout=300)
         if fast or name != "before":
