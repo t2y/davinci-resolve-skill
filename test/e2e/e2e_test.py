@@ -94,6 +94,7 @@ class E2ETest(unittest.TestCase):
         self.assertEqual((found["width"], found["fps"], found["codec"], found["pix_fmt"]), (3840, "30000/1001", "hevc", "yuv420p10le"))
         self.assertAlmostEqual(found["duration"], 18, delta=0.1)
         self.assertEqual(set(found["streams"]), {"video", "audio"})
+        self.assertLess(made["true_peak"], -1)
         self.assertGreater(Path(made["drp"]).stat().st_size, 1000)
         self.assertEqual([s["scene"] for s in made["stabilized"]][:2], [1, 2])
         for s in made["stabilized"][:2]:

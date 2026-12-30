@@ -15,6 +15,9 @@ RATE = 48000
 AUDIBLE_DB = -55  # dB
 ADJUST = 15  # 山の鋭い音では少しずつしか近づかず、10 回を超えることがある
 TAIL = 0.2  # 秒。場面の境目で重ねる長さより、長くする
+HEADROOM = 1.0  # dB。AAC にすると、山が高くなる
+ENCODES = 4  # AAC で山がどれだけ高くなるかは、前もって分からない
+LOWEST = -24  # dB。alimiter の下限
 ISOLATE_FPS = 30  # 1 コマの音声のサンプル数が整数になり、場面の境目がずれない
 ISOLATE_START = 20  # 秒。Resolve の起動と終了
 ISOLATE_SPEED = 40  # 倍
@@ -196,27 +199,56 @@ def check_music(uses: list) -> None:
         info("注意: 曲が指定されていますが、流す区間がありません。audio.fast を music にするか、audio.music_under_db を上げてください")
 
 
-def _limited(gain: float) -> str:
-    return f"volume={gain:.2f}dB,alimiter=limit=0.8:level=false,"
+def _limited(gain: float, ceiling: float) -> str:
+    # サンプルの間にできる山は、細かく刻まないと見えない
+    return f"volume={gain:.2f}dB,aresample={RATE * 4},alimiter=limit={10 ** (ceiling / 20):.4f}:level=false:latency=true,aresample={RATE},"
 
 
-def finishing(source: Path, lufs: float) -> tuple:
+def finishing(source: Path, lufs: float, ceiling: float) -> tuple:
     gain, measured = 0.0, music.loudness(source)
     # 音割れを防ぐ処理は、音量も下げる
     for _ in range(ADJUST):
         if not math.isfinite(measured) or abs(lufs - measured) <= 0.3 or gain >= 40:
             break
         gain = max(-40.0, min(40.0, gain + lufs - measured))
-        measured = music.loudness(source, _limited(gain))
+        measured = music.loudness(source, _limited(gain, ceiling))
     return gain, measured
 
 
-def master(source: Path, out: Path, lufs: float | None, video: list) -> None:
+def _encode(source: Path, out: Path, lufs: float | None, peak: float) -> tuple:
+    seconds, trial, best = probe(source)["duration"], out.with_name(f"trial-{out.name}"), None
+    ceiling = peak - HEADROOM
+    gain = 0.0 if lufs is None else finishing(source, lufs, ceiling)[0]
+    try:
+        for _ in range(ENCODES):
+            # 既定の twoloop では、長い音声の中の 1 か所だけ、山が 1 dB 以上高くなることがある。320k では、音も fast の方が元に近い
+            run(["ffmpeg", "-v", "error", "-y", "-i", source, "-map", "0:a:0", "-map_metadata", "-1", "-af", f"{_limited(gain, ceiling)}apad", "-t", f"{seconds:.6f}",
+                 "-c:a", "aac", "-aac_coder", "fast", "-b:a", "320k", "-ar", RATE, trial], timeout=7200)
+            measured = music.levels(trial)
+            if best is None or measured[1] < best[1]:
+                best = measured
+                trial.replace(out)
+            # 測った値は 0.1 dB に丸められているので、同じ値では上限を超えていることがある
+            if measured[1] < peak:
+                break
+            ceiling = max(LOWEST, ceiling - (measured[1] - peak) - 0.3)
+    finally:
+        trial.unlink(missing_ok=True)
+    return best
+
+
+def master(source: Path, out: Path, lufs: float | None, video: list, peak: float) -> dict:
     """仕上げ済みの音をもう一度大きくすると、抑えられない曲だけが大きくなる。"""
-    gain = 0.0 if lufs is None else finishing(source, lufs)[0]
-    chain = _limited(gain) if gain else ""
-    if probe(source)["codec"] == "hevc":
-        video = [*video, "-tag:v", "hvc1"]  # 既定の hev1 では、再生できないソフトがある
-    run(["ffmpeg", "-v", "error", "-y", "-i", source, "-map", "0:v:0", "-map", "0:a:0", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
-         "-write_tmcd", "0", *video, "-af", f"{chain}apad", "-c:a", "aac", "-b:a", "320k", "-ar", RATE,
-         "-shortest", "-movflags", "+faststart", out], timeout=7200)
+    sound = out.with_name(f"{out.name}.m4a")
+    try:
+        loud, highest = _encode(source, sound, lufs, peak)
+        if probe(source)["codec"] == "hevc":
+            video = [*video, "-tag:v", "hvc1"]  # 既定の hev1 では、再生できないソフトがある
+        run(["ffmpeg", "-v", "error", "-y", "-i", source, "-i", sound, "-map", "0:v:0", "-map", "1:a:0", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1",
+             "-write_tmcd", "0", *video, "-c:a", "copy", "-movflags", "+faststart", out], timeout=7200)
+    finally:
+        sound.unlink(missing_ok=True)
+    if highest >= peak:
+        # 長い書き出しを、無駄にしない
+        info(f"注意: 音のピークが {highest:.1f} dBTP で、上限の {peak:g} dBTP に収まりませんでした。{ENCODES} 回試した中で、最も低いものを使います")
+    return {"lufs": loud, "true_peak": highest if math.isfinite(highest) else None}

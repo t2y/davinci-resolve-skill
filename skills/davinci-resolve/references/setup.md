@@ -89,6 +89,12 @@ Python のパッケージは `scripts/requirements.txt`、`scripts/requirements-
 入れているパッケージは、NumPy と ONNX Runtime（声の判定、人の検出、音声の計算）、OpenCV（揺れの測定と補正、ぼかし、物の取り除き）と、それらが使うものである。
 YouTube へのアップロードには、Google の公式のライブラリー（`google-api-python-client`、`google-auth`、`google-auth-oauthlib`）を使う。動画の処理とは別の `venv-youtube/` に入れ、約 160 MB のディスクを使う。
 このライブラリーの版を変えたら、`python3 -m test youtube` で、途中からの送信と失敗のあとの動きを確かめる。版によっては、途中から送る長さの計算と、やり直しのときに送る中身に誤りがある。
+
+## skill と Resolve の更新
+
+作業の途中で skill を更新すると、それまでの同意は無効になり、中間ファイルも作り直しになる。
+途中の動画があれば、完成させてから更新する。
+
 skill を更新して `doctor` の `追加の道具` か `モデル` が `ng` になったら、`setup --yes` をやり直す。
 
 Resolve を更新したら、[pitfalls.md](pitfalls.md) の「版が変わったとき」に従う。

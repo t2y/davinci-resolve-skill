@@ -25,6 +25,7 @@ OPERATION = Operation(
         "restore": Param("ranges", [], "下げずに元の音を残す時間 (素材の中の時刻)"),
         "mute": Param("ranges", [], "環境音に置き換える時間 (素材の中の時刻)"),
         "target_lufs": Param("number", -14, "等速の場面の音量 (LUFS)。早送りの音と曲は、これを基準に決まる", -40, -5, whole=True),
+        "true_peak": Param("number", -1, "できた動画の音のピークの上限 (dBTP)", -9, 0, whole=True),
     },
     removed={"denoise": "ほとんど効果が無かったためです。代わりに voice_isolation (0 から 100) を使ってください"},
     preview="下見の動画に、本番と同じ処理をした音を付ける",

@@ -1,8 +1,10 @@
 import wave
+from contextlib import nullcontext
 from unittest import mock
 
 import numpy as np
 from drs import dsp, music
+from drs.media import probe
 from drs.project import Project
 from drs.util import SkillError
 
@@ -171,10 +173,54 @@ class MusicTest(TempCase):
         whole, raw, out = self.tmp / "whole.wav", self.tmp / "raw.mkv", self.tmp / "out.mp4"
         video.concat(parts, whole)
         ffmpeg("-f", "lavfi", "-i", "color=s=64x36:r=30:d=30", "-i", whole, "-c:v", "libx264", "-c:a", "pcm_s16le", raw)
-        sound.master(raw, out, None, ["-c:v", "copy"])
+        sound.master(raw, out, None, ["-c:v", "copy"], -1)
         at = lambda begin: music.loudness(out, f"atrim={begin}:{begin + 7},asetpts=PTS-STARTPTS,")
         self.assertGreater(made["balance"]["lift"], 3)
         self.assertAlmostEqual(at(11.5) - at(1.5), -10, delta=1.5)
+
+    def finished(self, audio, seconds=6, **levels):
+        from drs import sound
+
+        raw, out = self.tmp / "raw.mkv", self.tmp / "out.mp4"
+        ffmpeg("-f", "lavfi", "-i", f"color=s=64x36:r=30:d={seconds}", "-f", "lavfi", "-i", f"aevalsrc='{audio}|{audio}':s=48000:d={seconds}",
+               "-c:v", "libx264", "-c:a", "pcm_s16le", raw)
+        with mock.patch.object(music, "levels", **levels) if levels else nullcontext():
+            made = sound.master(raw, out, None, ["-c:v", "copy"], -1)
+        self.assertEqual(sorted(f.name for f in self.tmp.glob("*out*")), ["out.mp4"], "途中の音声を残さない")
+        return raw, out, made
+
+    def test_サンプルの間の山も_AACにしたあとで上限に収まり_音量は変わらない(self):
+        # 位相をずらした 12 kHz の音は、サンプルの値が 0.8 以下でも、間の山が 1 を超える
+        raw, out, made = self.finished("0.2*sin(2*PI*300*t)+if(lt(mod(t,1),0.005),0.85*sin(2*PI*12000*t+PI/4),0)")
+        self.assertLessEqual(np.abs(dsp.read_audio(raw, RATE, 2)).max(), 0.81)
+        self.assertGreater(music.levels(raw)[1], 0)
+        lufs, peak = music.levels(out)
+        self.assertLess(peak, -1)
+        self.assertEqual(made, {"lufs": lufs, "true_peak": peak})
+        self.assertAlmostEqual(lufs, music.levels(raw)[0], delta=0.5)
+
+    def test_仕上げで_音の位置と長さが変わらない(self):
+        raw, out, _ = self.finished("if(between(t,3,3.01),0.5*sin(2*PI*1000*t),0)")
+        # 0.01 秒の音の始まり
+        begins = [np.flatnonzero(np.abs(dsp.read_audio(f, RATE, 1)[:, 0]) > 0.2)[0] / RATE for f in (raw, out)]
+        self.assertAlmostEqual(*begins, delta=0.001)
+        self.assertAlmostEqual(probe(out)["audio"]["duration"], probe(out)["duration"], delta=0.05)
+
+    def test_無音でも仕上げられる(self):
+        self.assertIsNone(self.finished("0", 1)[2]["true_peak"])
+
+    def test_AACにしたあとで上限を超えたら_強く抑えてやり直す(self):
+        from drs import sound
+
+        cases = {"2 回目で収まる": ([0.5, -1.4], -1.4, [-2, -3.8]),
+                 "丸めた値が上限と同じ": ([-1.0, -1.3], -1.3, [-2, -2.3]),
+                 "最後まで収まらない": ([0.5, 0.2, 0.9, 0.4], 0.2, [-2, -3.8, -5.3, -7.5])}
+        for name, (peaks, best, ceilings) in cases.items():
+            with self.subTest(name), mock.patch.object(sound, "_limited", side_effect=sound._limited) as limited, mock.patch.object(sound, "info") as said:
+                made = self.finished("0.1*sin(2*PI*300*t)", 1, side_effect=[(-14.0, p) for p in peaks])[2]
+                self.assertEqual(made["true_peak"], best)
+                np.testing.assert_allclose([c.args[1] for c in limited.call_args_list], ceilings)
+                self.assertEqual(said.called, best >= -1)
 
     def direct(self, command, job, timeout):
         if command == "render":
