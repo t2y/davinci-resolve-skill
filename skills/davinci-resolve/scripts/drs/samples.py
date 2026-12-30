@@ -187,14 +187,15 @@ def _sample_place(project: Project, plan: dict, scene: dict, t: float, speed: fl
         run(["ffmpeg", "-v", "error", "-y", "-i", picture, "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-t", f"{seconds:.6f}", raw], timeout=300)
         if fast or name != "before":
             # もう一度大きくすると、曲や環境音だけが大きくなり、本番とのつり合いが変わる
-            run(["ffmpeg", "-v", "error", "-y", "-i", raw, "-map", "0", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", out], timeout=300)
+            level = None
         else:
             # 音量が違うと、大きい方が良く聞こえて判断を誤る
             [after] = scene_tracks(project, [{**clip, "params": now}], signals, balance)["wavs"]
             level = music.loudness(after)
-            master(raw, out, level if math.isfinite(level) else params["audio"]["target_lufs"], ["-c:v", "copy"])
+            level = level if math.isfinite(level) else params["audio"]["target_lufs"]
+        levels = master(raw, out, level, ["-c:v", "copy"], params["audio"]["true_peak"])
         raw.unlink()
-        made[-1] |= verify(out, seconds, sound=False)
+        made[-1] |= verify(out, seconds, sound=False) | levels
 
 
 def _sample_card(project: Project, scene: dict, seconds: float, signals: dict) -> dict | None:

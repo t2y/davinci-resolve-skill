@@ -132,7 +132,7 @@ def doctor() -> list:
         add("ok" if same else "warn", "Resolve", f"{version or '版が分かりません'}" + ("" if same else f"。確かめた版は {VERIFIED_RESOLVE} です"))
     if shutil.which("ffmpeg") and shutil.which("ffprobe"):
         filters = run(["ffmpeg", "-hide_banner", "-filters"], capture=True, timeout=30).stdout
-        lacking = [f for f in ("drawtext", "loudnorm", "alimiter") if f" {f} " not in filters]
+        lacking = [f for f in ("drawtext", "loudnorm", "alimiter", "ebur128") if f" {f} " not in filters]
         add("ng" if lacking else "ok", "ffmpeg", "足りないフィルター: " + ", ".join(lacking) if lacking else "必要なフィルターがあります")
         encoders = run(["ffmpeg", "-hide_banner", "-encoders"], capture=True, timeout=30).stdout
         add("ok" if "hevc_nvenc" in encoders else "warn", "NVENC", "使えます" if "hevc_nvenc" in encoders else "無いので、変換は CPU で行い遅くなります")

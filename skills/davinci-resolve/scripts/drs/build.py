@@ -91,8 +91,8 @@ def build(project: Project, out_dir=None, overwrite: bool = False, drp: bool = F
     size = (output["width"], output["height"])
     verify(rendered[0], seconds, size, sound, track=True)
     ready = work / "draft.mp4"
-    master(rendered[0], ready, None, ["-c:v", "copy"])
-    checked = verify(ready, seconds, size, sound, clean=True, track=True)
+    levels = master(rendered[0], ready, None, ["-c:v", "copy"], plan["params"]["audio"]["true_peak"])
+    checked = verify(ready, seconds, size, sound, clean=True, track=True) | levels
     check_unchanged([s["file"] for s in scenes])
     folder.mkdir(parents=True, exist_ok=True)
     if final.exists() and not overwrite:

@@ -66,10 +66,10 @@ def preview(project: Project) -> dict:
     concat(parts, joined)
     out = project.folder / "preview.mp4"
     ready = project.cache / "preview-ready.mp4"
-    master(joined, ready, None, ["-c:v", "copy"])
+    levels = master(joined, ready, None, ["-c:v", "copy"], plan["params"]["audio"]["true_peak"])
     joined.unlink()
     total = sum(s["seconds"] for s in scenes)
-    checked = verify(ready, seconds=total, sound=tracks["audible"], track=True)
+    checked = verify(ready, seconds=total, sound=tracks["audible"], track=True) | levels
     place(ready, out)
     ready.unlink()
     project.mark("preview.json", {"plan": digest(plan), "file": str(out)})

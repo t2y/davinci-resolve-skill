@@ -215,6 +215,7 @@ class WorkflowTest(TempCase):
         self.assertTrue(draft.name.endswith("-draft.mp4"))
         self.assertAlmostEqual(made["seconds"], 8, delta=0.05)
         self.assertEqual(set(probe(draft)["streams"]), {"video", "audio"})
+        self.assertEqual((made["lufs"], made["true_peak"]), music.levels(draft))
         with self.assertRaisesRegex(SkillError, "同意が無い"):
             build.finish(self.project)
         self.assertTrue(draft.exists())
@@ -284,6 +285,31 @@ class WorkflowTest(TempCase):
     def fake_voice(self, project, source):
         data = json.loads((self.project.cache / "signals.json").read_text())["signals"][0]
         return {"mode": "shared", "voice": data["voice"], "file": data["voice_file"]}
+
+    def test_音のピークの上限を_どの段階でも守る(self):
+        # 上限を下げなければ、山が -6 dB を超える音
+        sharp = self.tmp / "sharp.mp4"
+        ffmpeg("-i", self.video, "-f", "lavfi", "-i", "sine=f=300:d=12,volume='if(lt(mod(t,0.4),0.08),3,0.3)':eval=frame", "-map", "0:v", "-map", "1:a",
+               "-c:v", "copy", "-c:a", "aac", "-ac", "2", sharp)
+        self.video = sharp
+        self.project = Project(self.tmp / "work5")
+        self.project.create([sharp], "default")
+        self.fake_analysis()
+        self.set_brief(8)
+        self.set_plan(8, audio={"normal": "original", "true_peak": -6})
+        self.approve("brief", "plan")
+        shown = preview.preview(self.project)
+        self.approve("preview")
+        made = samples.sample(self.project, [(1, 0)], length=5)["samples"]
+        self.approve("sample")
+        with mock.patch.object(analyze, "_voice", self.fake_voice):
+            self.assertEqual(self.single("audio", "--set", "normal=original", "--set", "true_peak=-6"), 0)
+        single = json.loads((self.tmp / "audio-settings.json").read_text())["result"]
+        for case in (shown, *made, build.build(self.project), single):
+            with self.subTest(case.get("file", "単独")):
+                self.assertLess(case["true_peak"], -6)
+                self.assertGreater(case["true_peak"], -9)
+                self.assertGreater(case["lufs"], -30)
 
     def test_音声だけを単独で整える(self):
         with mock.patch.object(analyze, "_voice", self.fake_voice):
@@ -934,9 +960,9 @@ class WorkflowTest(TempCase):
                 sharp = self.tmp / f"sharp{peak}.wav"
                 ffmpeg("-f", "lavfi", "-i", f"sine=f=300:r=48000:d=5,volume='if(lt(mod(t,0.4),0.03),{peak},1)*0.08':eval=frame:precision=double",
                        "-ac", "2", "-c:a", "pcm_s16le", sharp)
-                gain, measured = sound.finishing(sharp, -11.3)
+                gain, measured = sound.finishing(sharp, -11.3, -2)
                 self.assertAlmostEqual(measured, -11.3, delta=0.35)
-                self.assertAlmostEqual(music.loudness(sharp, sound._limited(gain)), measured, delta=0.01)
+                self.assertAlmostEqual(music.loudness(sharp, sound._limited(gain, -2)), measured, delta=0.01)
                 lift = sound._lift(self.project, -11.3, [sharp])
                 joined = self.tmp / "lifted.wav"
                 analyze.dsp("lifted", {"wavs": [str(sharp)], "lift": lift, "out": str(joined)}, timeout=60)

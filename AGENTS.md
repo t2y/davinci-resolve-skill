@@ -67,3 +67,4 @@ Resolve の中の処理（`inside_resolve.py`、`session.py`）か、書き出�
 ## リリース
 
 版を上げるときは、`SKILL.md` の `metadata.version`、`scripts/drs/__init__.py` の `__version__`、`CHANGELOG.md` を一緒に変える。
+どの版にも当てはまる更新のときの注意は、`references/setup.md` に書き、`CHANGELOG.md` には書かない。

@@ -299,8 +299,8 @@ def cmd_audio(a):
         joined, ready = project.cache / "single.mkv", project.cache / "single.mp4"
         run(["ffmpeg", "-v", "error", "-y", "-i", source["path"], "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
                    "-t", f"{source['duration']:.6f}", joined], timeout=1800)
-        sound.master(joined, ready, None, ["-c:v", "copy"])
-        checked = verify(ready, source["duration"], clean=True, sound=audible, track=True)
+        levels = sound.master(joined, ready, None, ["-c:v", "copy"], params["audio"]["true_peak"])
+        checked = verify(ready, source["duration"], clean=True, sound=audible, track=True) | levels
         place(ready, out)
         _deliver(job, "audio", checked, shown={"music": tracks["music"], "other_voices": events})
 
