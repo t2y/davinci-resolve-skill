@@ -227,6 +227,11 @@ class CardTest(Scenes, TempCase):
         long = {**scene, "params": check([{"text": "長" * 80, "from": 2, "to": 4}])}
         with self.assertRaisesRegex(SkillError, "幅"):
             overlay.captions(project, long, {"width": 1280, "height": 720})
+        plain = lambda t: overlay.captions(project, {**scene, "params": check([{"text": t, "from": 2, "to": 4}])}, {"width": 1280, "height": 720})
+        with mock.patch.object(overlay, "font", return_value=""):
+            self.assertEqual(len(plain("OK")), 1)
+            with self.assertRaisesRegex(SkillError, "フォント"):
+                plain("訂正")
         with self.assertRaisesRegex(SkillError, "場面の外"):
             editplan.check_captions("場面", check([{"text": "a", "from": 1, "to": 9}]), 2, 10)
 
@@ -247,15 +252,16 @@ class CardTest(Scenes, TempCase):
             self.assertGreater(min(card[begin:begin + 4]), 180)
             self.assertLess(max(card[int((made["at"] + lead + 4.6) * 2):]), 60)
         words = overlay.captions(project, {**scene, "params": resolve_params(REGISTRY, scene["params"], {"caption": {"lines": [
-            {"text": "正しくは: 100%'です", "from": 7, "to": 9}]}})}, size)
+            {"text": "Correct: 100%'", "from": 7, "to": 9}]}})}, size)
         for card in (made, None):
-            bare = [self.light(video.render_scene(project, scene, size, video.Effects(card=card, words=w), lead=1.0), 440, 610, 400, 50) for w in (None, words)]
+            bare = [self.light(video.render_scene(project, scene, size, video.Effects(card=card, words=w), lead=1.0), words[0]["x"] + 2, words[0]["y"] + 4, 12, 30)
+                    for w in (None, words)]
             apart = [abs(a - b) > 3 for a, b in zip(*bare)]
             # 素材の 7 秒から 9 秒は、場面の 6 秒から 8 秒で、前に足した 1 秒の分だけ遅れる
             self.assertTrue(all(apart[15:18]), apart)
             self.assertFalse(any(apart[:14] + apart[19:]), apart)
         rows = [overlay.captions(project, {**scene, "params": resolve_params(REGISTRY, scene["params"], {"caption": {"lines": [
-            {"text": t, "from": 2, "to": 10}]}})}, size) for t in ("訂正です", "訂正です\n二行目の文字")]
+            {"text": t, "from": 2, "to": 10}]}})}, size) for t in ("Correct", "Correct\nsecond line")]
         ends = [self.light(video.render_scene(project, scene, size, video.Effects(words=w[:1])), w[0]["x"] + w[0]["wide"] // 2 + 80, w[0]["y"] + 4, 40, 40) for w in rows]
         self.assertEqual(len(rows[1]), 2)
         self.assertLess(max(ends[1][6:14]) - min(ends[1][6:14]), 3)
