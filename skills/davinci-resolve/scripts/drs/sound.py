@@ -170,7 +170,8 @@ def scene_audio(project: Project, scene: dict, signals: dict) -> tuple:
         "start": scene["start"], "seconds": source_time(scene, scene["end_frame"]) - scene["start"] + TAIL,
         "samples": used_samples(scene) + math.ceil(TAIL * RATE), "params": sound,
     }
-    key = [fingerprint(source), {k: v for k, v in job.items() if k not in ("source", "voice")}]
+    # 前の版の、割れた音を使い回さない
+    key = ["ease", fingerprint(source), {k: v for k, v in job.items() if k not in ("source", "voice")}]
     if isolates(scene):
         clean = project.cache_path("isolated", _isolated_key(scene), ".wav")
         job |= {"isolated": str(clean), "offset": round((scene["start"] - take(scene)["start"]) * RATE)}
