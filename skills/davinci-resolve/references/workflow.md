@@ -37,6 +37,7 @@
 | 笑い声や相づちが消えた | その場面の `audio.restore` に時刻を足す |
 | 地図をここにも出したい、ここは要らない | その場面の `map.show` を `on` か `off` にする |
 | 地図が見たい物に重なる | その場面の `map.place` で隅を指定する |
+| 言い間違いを訂正したい、地名を出したい | その場面の `caption.lines` に、文字と素材の中の時刻を書く |
 | 早送りの揺れが気になる | `stabilize.fast_max_zoom` を大きくするか、`stabilize.fast_smooth_seconds` を長くする |
 | 等速の場面の揺れがまだ気になる | その場面の `stabilize.max_zoom` を大きくする。漂うような揺れなら `smooth_seconds` を長くする |
 | 画面の端が切れすぎる | 等速の場面では `stabilize.max_zoom`、早送りの場面では `stabilize.fast_max_zoom` を小さくするか、`method` を `off` にする |

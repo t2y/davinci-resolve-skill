@@ -64,6 +64,10 @@ class Param:
             if not isinstance(value, list):
                 raise SkillError(f'{name} は [{{"area": [左, 上, 幅, 高さ], "samples": [{{"at": 時刻, "point": [横, 縦]}}]}}, …] で指定してください: {value!r}')
             return [_object(name, item) for item in value]
+        if self.type == "captions":
+            if not isinstance(value, list):
+                raise SkillError(f'{name} は [{{"text": 文字, "from": 時刻, "to": 時刻}}, …] で指定してください: {value!r}')
+            return [_caption(name, item) for item in value]
         raise AssertionError(self.type)
 
 
@@ -96,6 +100,17 @@ def _object(name: str, item) -> dict:
     if "from" in out and "to" in out and out["from"] >= out["to"]:
         raise SkillError(f"{name} の from は to より前にしてください: {item!r}")
     return out
+
+
+def _caption(name: str, item) -> dict:
+    if not isinstance(item, dict) or set(item) != {"text", "from", "to"}:
+        raise SkillError(f"{name} の項目には text、from、to の 3 つを書いてください: {item!r}")
+    if not isinstance(item["text"], str) or not item["text"].strip():
+        raise SkillError(f"{name} の text に、出す文字を書いてください: {item!r}")
+    start, end = parse_time(item["from"]), parse_time(item["to"])
+    if start >= end:
+        raise SkillError(f"{name} の from は to より前にしてください: {item!r}")
+    return {"text": item["text"].strip(), "from": start, "to": end}
 
 
 def _area(name: str, item) -> dict:

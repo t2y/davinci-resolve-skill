@@ -1,6 +1,6 @@
 ---
 name: davinci-resolve
-description: 画面なしの DaVinci Resolve Studio と ffmpeg を使って、動画を編集するときに使う。長い動画を目標の長さに短縮する（ダイジェスト、見せ場の切り出し、早送り）、カメラの揺れを抑える、写っている人の顔や頭をぼかす、たまたま写り込んだ物を取り除く、GPX の記録からルートと現在地の地図を出す、2 人の声の音量をそろえる、息切れや風などの雑音を下げる、動画をつないで書き出す、完成した動画を YouTube に非公開でアップロードする。解析、ヒアリング、下見、見本、本番の順に、利用者の同意を得ながら進める。Edit long videos with DaVinci Resolve Studio in headless mode, such as condensing, highlight reels, speed-up, stabilization, blurring faces and people, removing unwanted objects, GPX route map overlay, voice leveling, noise reduction and private upload to YouTube. 利用者の Resolve のプロジェクトや設定には触れない。
+description: 画面なしの DaVinci Resolve Studio と ffmpeg を使って、動画を編集するときに使う。長い動画を目標の長さに短縮する（ダイジェスト、見せ場の切り出し、早送り）、カメラの揺れを抑える、写っている人の顔や頭をぼかす、たまたま写り込んだ物を取り除く、GPX の記録からルートと現在地の地図を出す、訂正や地名の文字を出す、2 人の声の音量をそろえる、息切れや風などの雑音を下げる、動画をつないで書き出す、完成した動画を YouTube に非公開でアップロードする。解析、ヒアリング、下見、見本、本番の順に、利用者の同意を得ながら進める。Edit long videos with DaVinci Resolve Studio in headless mode, such as condensing, highlight reels, speed-up, stabilization, blurring faces and people, removing unwanted objects, GPX route map overlay, captions, voice leveling, noise reduction and private upload to YouTube. 利用者の Resolve のプロジェクトや設定には触れない。
 license: MIT
 compatibility: Linux、DaVinci Resolve Studio 21.2.2、ffmpeg、Python 3.12 以上が必要。
 metadata:

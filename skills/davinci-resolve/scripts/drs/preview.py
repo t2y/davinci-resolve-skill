@@ -9,7 +9,7 @@ from .scenes import Shot, prepare, report, shots, widened
 from .sound import RATE, master, scene_tracks
 from .util import SkillError, digest, hms, info, place, private_dir, run, write_json
 from .verify import verify
-from .video import concat, layer, threads, warp_proxy
+from .video import concat, layer, threads, warp_proxy, written
 
 
 def _labels(project: Project, scene: dict, start: float) -> str:
@@ -53,8 +53,12 @@ def preview(project: Project) -> dict:
         span = source_time(s, s["end_frame"] - s["first"])
         encode = ["-c:v", "h264_nvenc", "-preset", "p2", "-b:v", "2M"] if gpu() else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26"]
         extra, over = layer(shown) if shown else ([], "")
-        draw = ["-filter_complex", f"[0:v]{graph}[v];[2:v]{over}", "-map", "[o]"] if shown else ["-map", "0:v:0", "-vf", graph]
-        key = [fingerprint(s["file"]), graph, s["out"], wav.name, Path(fix["file"]).name if fix else None, [Path(shown["file"]).name, over] if shown else None]
+        text = written(shot.effects.words)
+        both = f"{over};[o]null{text}[p]" if text else over
+        draw = (["-filter_complex", f"[0:v]{graph}[v];[2:v]{both}", "-map", "[p]" if text else "[o]"] if shown
+                else ["-map", "0:v:0", "-vf", graph + text])
+        key = [fingerprint(s["file"]), graph, s["out"], wav.name, Path(fix["file"]).name if fix else None, [Path(shown["file"]).name, over] if shown else None,
+               *([text] if text else [])]
         parts.append(project.cached("preview", key, ".mkv", lambda out: run(
             ["ffmpeg", "-v", "error", "-y", "-ss", f"{seek:.6f}", "-t", f"{span:.6f}", "-i", proxy, "-i", wav, *extra, *draw, "-map", "1:a:0",
              *encode, "-pix_fmt", "yuv420p", "-g", "30", "-frames:v", s["out"], "-c:a", "pcm_s16le", "-t", f"{s['seconds']:.6f}", out], timeout=1800, nice=True)))
