@@ -197,8 +197,10 @@ class DspTest(TempCase):
         power = np.abs(np.fft.rfft(got * np.hanning(len(got)))) ** 2
         tone = np.abs(np.fft.rfftfreq(len(got), 1 / dsp.RATE) - 200) < 15
         self.assertLess(10 * np.log10(power[~tone].sum() / power[tone].sum()), -35)
-        # 大きい声だと分かる差は残す
-        self.assertGreater(level(got), level(dsp.read_wav(self.tmp / "out.wav")[3 * dsp.RATE:4 * dsp.RATE, 0]) + 2)
+        # 大きい声だと分かる差は残す。元の差は 22 dB あり、山だけを抑えたのでは 12 dB より大きく残る
+        usual = level(dsp.read_wav(self.tmp / "out.wav")[3 * dsp.RATE:4 * dsp.RATE, 0])
+        self.assertGreater(level(got), usual + 2)
+        self.assertLess(level(got), usual + 12)
 
     def test_早送りの区間は指定した大きさの環境音になる(self):
         at, _, out = self.render(self.make()[0], kind="fast", fast_ambience_db=-34)

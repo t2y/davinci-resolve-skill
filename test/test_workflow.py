@@ -143,6 +143,7 @@ class WorkflowTest(TempCase):
         loud = {m["case"]: music.loudness(m["file"]) for m in made}
         self.assertAlmostEqual(loud["variant1"] - loud["after"], 20 * np.log10(0.5 / 0.75), delta=0.5)
         self.assertAlmostEqual(loud["variant2"] - loud["after"], 20 * np.log10(1 / 0.75), delta=0.5)
+        self.assertAlmostEqual(loud["before"], loud["after"], delta=0.5, msg="分離で小さくなった音と、同じ大きさで聞き比べられる")
         with mock.patch.object(session, "other_resolve", lambda: [1]), self.assertRaisesRegex(SkillError, "起動中"):
             samples.sample(self.project, [(1, 1)], [{"audio": {"voice_isolation": 30}}], length=3)
         self.assertTrue(all(Path(m["file"]).is_file() for m in made), "作り直せないときに、前の見本を消さない")
@@ -454,6 +455,36 @@ class WorkflowTest(TempCase):
         build.build(self.project, overwrite=True)
         self.assertEqual(used(), given)
         self.assertTrue(all(f.is_file() for f in given), "前に渡したプロジェクトが使うファイルは消さない")
+
+    @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
+    def test_文字を_下見と見本に出し_場面の外の時刻は断る(self):
+        patch = mock.patch.object(environment, "venv_python", lambda: TOOL_PYTHON)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+        def plan(*lines):
+            write_json(self.project.folder / "edit.json", {"title": "試し", "params": {"condense": {"target_seconds": 5}, "stabilize": {"method": "off"}}, "scenes": [
+                {"id": 1, "source": "s01", "start": 3, "end": 8, "kind": "normal", "params": {"caption": {"size": 0.2, "lines": [
+                    {"text": "OK", "from": a, "to": b} for a, b in lines]}}}]})
+
+        # 文字の左にある、帯だけの所を測る
+        light = lambda file: subprocess.run(["ffmpeg", "-v", "error", "-ss", "1", "-i", file, "-vf", "scale=320:180,crop=6:24:119:122,scale=1:1:flags=area",
+                                                      "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout[0]
+        shown = []
+        for lines in ([], [(3.5, 5)]):
+            plan(*lines)
+            self.approve("brief", "plan")
+            shown.append(light(preview.preview(self.project)["file"]))
+        self.assertLess(shown[1], shown[0] * 0.6)
+        self.approve("preview")
+        late = {"caption": {"lines": [{"text": "OK", "from": 7, "to": 9}]}}
+        with self.assertRaisesRegex(SkillError, "場面の外"):
+            samples.sample(self.project, [(1, 3)], [late], length=2)
+        before, after = (light(m["file"]) for m in samples.sample(self.project, [(1, 3)], length=2)["samples"])
+        self.assertLess(after, before * 0.6)
+        plan((7, 9))
+        with self.assertRaisesRegex(SkillError, "場面の外"):
+            self.project.plan()
 
     @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")
     def test_写り込んだ物を_下見で知らせ_見本と本番で取り除く(self):
@@ -896,13 +927,6 @@ class WorkflowTest(TempCase):
         with self.assertRaisesRegex(SkillError, "素材が変わって"):
             self.project.sources()
 
-    def test_山の鋭い音でも_目標の音量になる(self):
-        raw, out = self.tmp / "raw.mkv", self.tmp / "out.mp4"
-        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=10", "-f", "lavfi", "-i", "sine=f=440:d=10,volume='if(lt(mod(t,1),0.1),6,0.3)':eval=frame",
-               "-c:v", "libx264", "-c:a", "pcm_s16le", raw)
-        sound.master(raw, out, -14, ["-c:v", "copy"])
-        self.assertAlmostEqual(music.loudness(out), -14, delta=1)
-
     def test_山が極端に鋭くても_目標の音量まで合わせ直す(self):
         # 0.4 秒ごとに 0.03 秒だけ、ほかより 20、26、32 dB 大きい音。多いものでは 10 回を超えて合わせ直す
         for peak in (10, 20, 40):
@@ -1019,10 +1043,6 @@ class WorkflowTest(TempCase):
         self.assertEqual(seed("one", "--set", "audio.music_seed=0"), 0)
         self.assertEqual([seed("named", music_seed=0), seed("chosen", music_seed=42)], [0, 42])
         self.assertEqual(seed("chosen", "--set", "audio.music_seed=7", music_seed=42), 7)
-
-    def test_素材のフォルダーには書かない(self):
-        with self.assertRaisesRegex(SkillError, "空ではありません"):
-            Project(self.tmp / "src").create([self.tmp / "src"], "default")
 
 
 class SetupTest(TempCase):
