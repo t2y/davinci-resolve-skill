@@ -51,7 +51,6 @@ class MediaTest(TempCase):
         found = media.scan([make_video(self.tmp / "a.mp4", 2, "25")])["sources"][0]
         self.assertEqual((found["fps"], found["width"], found["audio"]["codec"]), ("25/1", 320, "aac"))
 
-
     def test_入れ物によらず_映像と音声の長さを測る(self):
         for kind in ("mp4", "mov", "mkv"):
             for sound in (1.0, 13.5, 16.0):

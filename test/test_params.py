@@ -1,6 +1,5 @@
 import json
 import re
-import unittest
 
 from drs.ops import REGISTRY
 from drs.params import load_profile, parse_set, profiles_dir, refused, resolve_params
@@ -73,7 +72,3 @@ class ParamsTest(TempCase):
         self.assertEqual(refused(REGISTRY, change), ["condense.max_speed", "audio.music", "map.track", "map.width"])
         # 地図の幅は、場面ごとには変えられないが、見本では見比べられる
         self.assertEqual(refused(REGISTRY, change, sample=True), ["condense.max_speed", "audio.music", "map.track"])
-
-
-if __name__ == "__main__":
-    unittest.main()
