@@ -309,7 +309,7 @@ def regions(job):
     views = camera(centre, steps[offset:offset + count - 1], count)
     wanted, areas = set(indexes), {i: [] for i in indexes}
     tracks, notes = link(frames, views, job["patience"], job["every"]), []
-    named = numbers([(t[0][0], *t[0][1][:4]) for t in tracks])
+    named = numbers(tracks, job["ratio"])
     cuts, gone = _cuts(tracks, named, job.get("drop", [])), set()
     for k, track in enumerate(tracks):
         best = max(b[4] for _, b in track)
@@ -335,7 +335,7 @@ def regions(job):
         # 一部だけを外したときは、まだぼかしている所を見せる
         kept = [q for a, b in runs for q in track[a:b]] or track
         middle = kept[len(kept) // 2]
-        notes.append({"from": first, "to": last, "rank": named[k][1], "score": round(best, 2), "seen": len(track), "reasons": reasons, "at": middle[0],
+        notes.append({"from": first, "to": last, "cell": named[k][1], "score": round(best, 2), "seen": len(track), "reasons": reasons, "at": middle[0],
                       "box": [round(v, 4) for v in middle[1][:4]]})
         if lost:
             heads = [(i, b) for i, b in lost if b[5]]
@@ -364,23 +364,26 @@ def regions(job):
     return {"areas": [[i, areas[i]] for i in indexes], "people": notes}
 
 
-def numbers(starts):
-    """並び順で決めると、検出の範囲を少し延ばしただけで、別の人の番号と入れ替わることがある。"""
-    out, used = {}, {}
-    for k in sorted(range(len(starts)), key=lambda k: starts[k]):
-        first = starts[k][0]
-        used[first] = used.get(first, -1) + 1
-        out[k] = (first, used[first])
+def numbers(tracks, ratio):
+    """同じコマの中の順番で名付けると、点数の基準を下げて 1 人増えただけで、同じ番号が隣の人を指す。
+    長さも入れるのは、探し方を変えて、外した物の続きに本物の人がつながったときに、気付かずに外さないためである。
+    """
+    cell = lambda v: f"{min(999, max(0, round(v * 1000))):03d}"
+    out = []
+    for track in tracks:
+        first, (x, y, w, h, *_) = track[0]
+        out.append((first, f"{cell(x + w / 2)}{cell((y + h / 2) / ratio)}-{track[-1][0] - first}"))
     return out
 
 
 def _cuts(tracks, named, drops):
-    by_number = {n: k for k, n in named.items()}
-    if missing := [d["id"] for d in drops if (d["first"], d["rank"]) not in by_number]:
-        raise RuntimeError(f"blur.drop の番号が見つかりません: {'、'.join(missing[:5])}。場面の範囲や探し方を変えると、番号も変わります。`people` で確かめ直してください")
+    by_number = {n: k for k, n in enumerate(named) if named.count(n) == 1} if drops else {}
+    if missing := [d["id"] for d in drops if (d["first"], d["cell"]) not in by_number]:
+        raise RuntimeError(f"blur.drop の番号が見つかりません: {'、'.join(missing[:5])}。"
+                           "場面の範囲や探し方を変えると、番号も変わります。drop を消してから、`people` で確かめ直してください")
     out = {}
     for d in drops:
-        k = by_number[d["first"], d["rank"]]
+        k = by_number[d["first"], d["cell"]]
         if len(_split(tracks[k], [(d["from"], d["to"])])[1]) == 0:
             raise RuntimeError(f"blur.drop の {d['id']} は、from から to の間に見つかっていないので、何も外れません。`people` で時刻を確かめてください")
         out.setdefault(k, []).append((d["from"], d["to"]))

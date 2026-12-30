@@ -141,14 +141,14 @@ def hidden(project: Project, scene: dict, motion: Path, whole: dict | None = Non
 
 
 def _number(drop: dict, scene: dict) -> dict:
-    first, rank = drop["id"][1:].split("-")
+    first, cell = drop["id"][1:].split("-", 1)
     at = lambda k: round(Fraction(drop[k]).limit_denominator(100000) * Fraction(scene["file"]["fps"])) - scene["first"] if k in drop else None
-    return {"id": drop["id"], "first": int(first) - scene["first"], "rank": int(rank), "from": at("from"), "to": at("to")}
+    return {"id": drop["id"], "first": int(first) - scene["first"], "cell": cell, "from": at("from"), "to": at("to")}
 
 
 def _named(people: list, first: int) -> list:
     """元の動画のコマで名付け、場面の順番や完成品の時刻を変えても、同じ人を指せるようにする。"""
-    return [p if p.get("ignored") else {**p, "id": f"p{first + p['from']}-{p['rank']}"} for p in people]
+    return [p if p.get("ignored") else {**p, "id": f"p{first + p['from']}-{p['cell']}"} for p in people]
 
 
 def _fixed(area: dict, scene: dict, ratio: float) -> dict:

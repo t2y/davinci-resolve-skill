@@ -111,8 +111,8 @@ def _drop(name: str, item) -> dict:
     """人を誤って外すと、顔が見えたまま公開される。後から見直せるように、理由を必ず残す。"""
     if not isinstance(item, dict) or set(item) - {"id", "why", "from", "to"} or not str(item.get("why") or "").strip():
         raise SkillError(f"{name} の項目に書けるのは id (必須)、why (必須)、from、to です: {item!r}")
-    if not isinstance(item.get("id"), str) or not re.fullmatch(r"p\d+-\d+", item["id"]):
-        raise SkillError(f"{name} の id は、`people` で示された p1234-0 の形の番号にしてください: {item!r}")
+    if not isinstance(item.get("id"), str) or not re.fullmatch(r"p\d+-\d{6}-\d+", item["id"]):
+        raise SkillError(f"{name} の id は、`people` で示された p1234-453312-84 の形の番号にしてください: {item!r}")
     out = {"id": item["id"], "why": str(item["why"]).strip()} | {k: parse_time(item[k]) for k in ("from", "to") if item.get(k) is not None}
     if out.get("from", 0) >= out.get("to", math.inf):
         raise SkillError(f"{name} の from は to より前にしてください: {item!r}")

@@ -134,45 +134,51 @@ class RegionTest(TempCase):
         self.assertEqual(self.regions(frames, 28)[1][0]["reasons"], ["頭の場所が分からない"])
         self.assertEqual(self.regions(frames, 28, target="body")[1][0]["reasons"], [])
 
-    def drop(self, first, rank, start=None, end=None):
-        return {"id": f"p{first}-{rank}", "first": first, "rank": rank, "from": start, "to": end}
+    def drop(self, first, cell, start=None, end=None):
+        return {"id": f"p{first}-{cell}", "first": first, "cell": cell, "from": start, "to": end}
 
     def test_番号で外した人だけが消え_ほかの人は変わらない(self):
         frames = [[i, [person(0.8), person(0.2)]] for i in range(0, 30, 3)]
         before, notes = self.regions(frames, 28)
-        self.assertEqual({(p["from"], p["rank"]) for p in notes}, {(0, 0), (0, 1)})
-        after, notes = self.regions(frames, 28, drop=[self.drop(0, 0)])
+        self.assertEqual({(p["from"], p["cell"]) for p in notes}, {(0, "200622-27"), (0, "800622-27")})
+        after, notes = self.regions(frames, 28, drop=[self.drop(0, "200622-27")])
         for i in range(28):
             self.assertFalse(self.covers(after[i], 0.2, 0.224), i)
             self.assertTrue(self.covers(after[i], 0.8, 0.224), i)
         self.assertEqual([(p["dropped"], p["heads"]) for p in notes if "dropped" in p], [(10, 10)])
         self.assertTrue(all(self.covers(before[i], 0.2, 0.224) for i in range(28)))
 
-    def test_検出の並び順が変わっても_同じ番号は同じ人を指す(self):
-        frames = lambda flip: [[i, [person(0.2), person(0.8)][::-1 if flip else 1]] for i in range(0, 30, 3)]
-        for flip in (False, True):
-            areas, _ = self.regions(frames(flip), 28, drop=[self.drop(0, 1)])
-            self.assertTrue(self.covers(areas[12], 0.2, 0.224))
+    def test_見つかる人が増えても_番号は隣の人を指さない(self):
+        tree, man, more = person(0.8, score=0.35), person(0.5), person(0.2, score=0.22)
+        for found in ([man, tree], [tree, man], [more, man, tree]):
+            areas, _ = self.regions([[i, list(found)] for i in range(0, 30, 3)], 28, drop=[self.drop(0, "800622-27")])
+            self.assertTrue(self.covers(areas[12], 0.5, 0.224))
             self.assertFalse(self.covers(areas[12], 0.8, 0.224))
+
+    def test_外した物の続きに別の検出がつながったら_止まる(self):
+        frames = [[i, [person(0.5, score=0.35 if i < 30 else 0.9)]] for i in range(0, 60, 3)]
+        self.regions(frames[:10], 28, drop=[self.drop(0, "500622-27")])
+        with self.assertRaisesRegex(RuntimeError, "番号が見つかりません"):
+            self.regions(frames, 58, drop=[self.drop(0, "500622-27")])
 
     def test_時間を限って外すと_その前後は隠したままになる(self):
         frames = [[i, [person(0.5)]] for i in range(0, 90, 3)]
-        areas, _ = self.regions(frames, 88, drop=[self.drop(0, 0, 30, 60)])
+        areas, _ = self.regions(frames, 88, drop=[self.drop(0, "500622-87", 30, 60)])
         self.assertEqual([self.covers(areas[i], 0.5, 0.224) for i in (27, 45, 63)], [True, False, True])
 
     def test_一部だけ外したら_残した所のコマで確かめる(self):
         frames = [[i, [person(0.3 + i / 200)]] for i in range(0, 90, 3)]
-        _, [note] = self.regions(frames, 88, drop=[self.drop(0, 0, 30, 60)])
+        _, [note] = self.regions(frames, 88, drop=[self.drop(0, "300622-87", 30, 60)])
         self.assertFalse(30 <= note["at"] <= 60)
         self.assertAlmostEqual(note["box"][0], 0.3 + note["at"] / 200 - 0.05, places=3)
 
     def test_時刻が合わず何も外れない指定では止まる(self):
         with self.assertRaisesRegex(RuntimeError, "何も外れません"):
-            self.regions([[i, [person(0.5)]] for i in range(0, 30, 3)], 28, drop=[self.drop(0, 0, 40, 60)])
+            self.regions([[i, [person(0.5)]] for i in range(0, 30, 3)], 28, drop=[self.drop(0, "500622-27", 40, 60)])
 
     def test_無い番号を外そうとしたら止まる(self):
-        with self.assertRaisesRegex(RuntimeError, "p7-0"):
-            self.regions([[0, [person(0.5)]]], 1, drop=[self.drop(7, 0)])
+        with self.assertRaisesRegex(RuntimeError, "p7-500622-0"):
+            self.regions([[0, [person(0.5)]]], 1, drop=[self.drop(7, "500622-0")])
 
     def test_外した相手を取り違えたら_映像を作る前に止まる(self):
         frames = [[i, [person(0.2), person(0.8)]] for i in range(0, 30, 3)]
@@ -360,12 +366,13 @@ class RenderTest(TempCase):
     def test_外した所に頭があれば_すべて一覧に載せる(self):
         path = self.moving(seconds=12)
         project, scene = self.scene(path, start=0, end=12)
-        note = {"from": 90, "to": 99, "score": 0.9, "seen": 4, "reasons": ["短い間だけ"], "at": 90, "box": [0.1, 0.1, 0.1, 0.2], "id": "p90-0", "dropped": 4}
-        rows = [{**note, "heads": 2, "head_at": 93}, {**note, "id": "p90-1", "heads": 0}]
+        note = {"from": 90, "to": 99, "score": 0.9, "seen": 4, "reasons": ["短い間だけ"], "at": 90, "box": [0.1, 0.1, 0.1, 0.2],
+                "id": "p90-100150-3", "dropped": 4}
+        rows = [{**note, "heads": 2, "head_at": 93}, {**note, "id": "p90-100151-3", "heads": 0}]
         with mock.patch.object(blur, "sheets", wraps=blur.sheets) as drawn:
             made = blur.review(project, path, self.tmp / "review", [scene], [scene], [{"people": rows}])
         self.assertEqual((made["dropped_heads"], made["doubtful_found"]), (1, 0))
-        self.assertEqual([t for t in drawn.call_args.args[1] if "-" in t], ["0:00:03.1 - p90-0"])
+        self.assertEqual([t for t in drawn.call_args.args[1] if "-" in t], ["0:00:03.1 - p90-100150-3"])
         # 一部だけを外した人は、残りをまだぼかしているので、怪しい所のままである
         part = {**note, "seen": 90, "dropped": 3, "heads": 0}
         self.assertEqual(blur.review(project, path, self.tmp / "review", [scene], [scene], [{"people": [part]}])["doubtful_found"], 1)
@@ -378,7 +385,7 @@ class RenderTest(TempCase):
                 ffmpeg("-f", "lavfi", "-i", f"color=black:s={w}x{h}:r=30:d=2", "-vf", f"drawbox=x={w * 0.6}:y={h * 0.5}:w={w * 0.2}:h={h * 0.2}:color=white:t=fill",
                        "-c:v", "libx264", "-pix_fmt", "yuv420p", path)
                 project, scene = self.scene(path, start=0, end=2)
-                note = {"from": 0, "to": 30, "score": 0.9, "seen": 9, "reasons": [], "at": 15, "id": "p0-0", "box": [0.6, 0.5 * h / w, 0.2, 0.2 * h / w]}
+                note = {"from": 0, "to": 30, "score": 0.9, "seen": 9, "reasons": [], "at": 15, "id": "p0-100150-3", "box": [0.6, 0.5 * h / w, 0.2, 0.2 * h / w]}
                 made = blur.gallery(project, [scene], [scene], [{"people": [note]}], True)
                 raw = subprocess.run(["ffmpeg", "-v", "error", "-i", f"{made['folder']}/people-001.jpg", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
                                      capture_output=True, check=True).stdout
@@ -393,14 +400,14 @@ class RenderTest(TempCase):
     def test_省いた怪しい所を数え_頼めばすべて並べる(self):
         path = self.moving(seconds=4)
         project, scene = self.scene(path, start=0, end=4)
-        small = {"from": 30, "to": 33, "score": 0.4, "seen": 1, "reasons": ["短い間だけ"], "at": 30, "box": [0.1, 0.1, 0.02, 0.04], "id": "p30-0"}
+        small = {"from": 30, "to": 33, "score": 0.4, "seen": 1, "reasons": ["短い間だけ"], "at": 30, "box": [0.1, 0.1, 0.02, 0.04], "id": "p30-100150-3"}
         unsure = {**small, "id": None, "ignored": True, "box": [0, 0, 0.5, 0.5]}
         found = [{"people": [small, {k: v for k, v in unsure.items() if k != "id"}]}]
         made = blur.gallery(project, [scene], [scene], found)
         self.assertEqual((made["shown"], made["doubtful_not_shown"], made["sheets"]), (0, 2, 0))
         made = blur.gallery(project, [scene], [scene], found, True)
         self.assertEqual((made["shown"], made["doubtful_not_shown"]), (2, 0))
-        self.assertEqual([r["id"] for r in json.loads((Path(made["folder"]) / "people.json").read_text())], ["p30-0", None])
+        self.assertEqual([r["id"] for r in json.loads((Path(made["folder"]) / "people.json").read_text())], ["p30-100150-3", None])
 
     def test_縦長の動画の一覧は_幅を保つ(self):
         path = self.tmp / "tall.mp4"
@@ -416,7 +423,7 @@ class RenderTest(TempCase):
         project, scene = self.scene(path)
         moves = video.motion_file(project, scene, path)
         [row] = blur.hidden(project, scene, moves)["people"]
-        self.assertEqual(row["id"], f"p{scene['first'] + row['from']}-0")
+        self.assertEqual(row["id"], f"p{scene['first'] + row['from']}-{row['cell']}")
         scene["params"]["blur"]["drop"] = [{"id": row["id"], "why": "試し", "from": 2, "to": 3}]
         read = lambda found: dict(json.loads(Path(found["file"]).read_text())["areas"])
         whole = read(blur.hidden(project, scene, moves))
@@ -483,9 +490,10 @@ class ParamTest(TempCase):
 
     def test_外す指定は_番号と理由が無ければ断る(self):
         check = lambda d: resolve_params(REGISTRY, {"blur": {"drop": [d]}})["blur"]["drop"]
-        good = {"id": "p120-0", "why": "撮影者の手"}
+        good = {"id": "p120-100150-3", "why": "撮影者の手"}
         self.assertEqual(check({**good, "from": "0:01:00"}), [{**good, "from": 60}])
-        for bad in ({"id": "p120-0"}, {"why": "手"}, {**good, "id": 120}, {**good, "id": "120"}, {**good, "why": " "}, {**good, "from": 3, "to": 2}, {**good, "x": 1}):
+        for bad in ({"id": "p120-100150-3"}, {"why": "手"}, {**good, "id": 120}, {**good, "id": "120"}, {**good, "id": "p120-0"},
+                    {**good, "why": " "}, {**good, "from": 3, "to": 2}, {**good, "x": 1}):
             with self.subTest(bad=bad), self.assertRaises(SkillError):
                 check(bad)
         with self.assertRaisesRegex(SkillError, "その場面の params"):
