@@ -1,18 +1,19 @@
 """本番の書き出しのあとで直すと、全体の書き出しからやり直しになるので、その前にすべての場面を確かめる。"""
 
 import math
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 
-from . import blur, erase
+from . import blur, erase, load
 from .analyze import load_signals
 from .estimate import estimate
 from .media import fingerprint
 from .project import Project, need_space
 from .scenes import Shot, prepare, report, shots, widened
-from .util import SkillError, digest, hms, info, private_dir, read_json, run
-from .video import render_scene, step_of
+from .util import OutOfMemory, SkillError, digest, hms, info, private_dir, read_json, run
+from .video import render_scene, small, step_of
 
 RECORD = "check.json"
 PAIR_EVERY = 1.2  # 秒。短く崩れた所も、1 組は入るようにする
@@ -20,15 +21,36 @@ PAIRS = 12
 
 
 def pictures(project: Project, made: list, output: dict) -> list:
-    out = []
-    for i, shot in enumerate(made, 1):
+    beside, count, lock = load.renders(), 0, threading.Lock()
+
+    def one(shot, beside=1):
+        nonlocal count
         s = shot.scene
         video, first, end = s["file"]["path"], s["first"], s["end_frame"]
         if s["kind"] == "fast" or shot.effects:
-            video, first = str(render_scene(project, shot.whole, output, shot.effects, lead=shot.before / float(Fraction(s["fps"])))), shot.before
+            lead = shot.before / float(Fraction(s["fps"]))
+            video, first = str(render_scene(project, shot.whole, output, shot.effects, lead=lead, beside=beside)), shot.before
             end = first + s["out"]
-        out.append((video, first, end))
-        info(f"  場面 {s['id']} の準備: 済み ({i}/{len(made)})")
+        with lock:
+            count += 1
+            info(f"  場面 {s['id']} の準備: 済み ({count}/{len(made)})")
+        return video, first, end
+
+    def tried(shot):
+        try:
+            return one(shot, beside)
+        except OutOfMemory as e:
+            if beside == 1:
+                raise
+            return e
+
+    with ThreadPoolExecutor(beside) as pool:
+        out = load.each(pool, tried, made)
+    # 並べている間に、ほかのアプリが GPU のメモリーを使うと足りなくなる
+    if again := [i for i, p in enumerate(out) if isinstance(p, OutOfMemory)]:
+        info(f"  メモリーが足りず、{len(again)} 場面を書き出せなかったので、1 つずつやり直します")
+        for i in again:
+            out[i] = one(made[i])
     return out
 
 
@@ -50,9 +72,9 @@ def require(project: Project, plan: dict, scenes: list) -> dict | None:
     return found
 
 
-def _finder(made: list, places: list):
+def _finder(project: Project, made: list, places: list):
     """確認のためだけに全体をつなぐと、書き出しをもう一度するのと変わらない。"""
-    fps = Fraction(made[0].scene["fps"])
+    fps, ours = Fraction(made[0].scene["fps"]), project.cache / "scene"
 
     def find(seconds: float) -> tuple:
         frame = int(seconds * float(fps) + 1e-3)
@@ -61,12 +83,12 @@ def _finder(made: list, places: list):
         n = min(s["out"] - 1, frame - s["at"])
         plain = video == s["file"]["path"]
         rate = Fraction(s["file"]["fps"]) if plain else fps
-        return video, float((first + (int(n * step_of(s) + Fraction(1, 2)) if plain else n)) / rate)
+        return str(small(video)) if Path(video).parent == ours else video, float((first + (int(n * step_of(s) + Fraction(1, 2)) if plain else n)) / rate)
 
     return find
 
 
-def _pairs(folder: Path, made: list, find, chosen: set, output: dict, suspects: list) -> int:
+def _pairs(folder: Path, made: list, find, chosen: set, output: dict, suspects: list, signals: dict) -> int:
     """崩れた所は、取り除く前と並べないと気付きにくい。"""
     by_id = {m.scene["id"]: m.scene for m in made}
     doubtful = [(by_id[r["scene"]], r["seconds"], " ?") for r in suspects]
@@ -96,7 +118,7 @@ def _pairs(folder: Path, made: list, find, chosen: set, output: dict, suspects: 
         rate, n = Fraction(s["file"]["fps"]), min(s["out"] - 1, int(t * float(Fraction(s["fps"])) + 1e-3) - s["at"])
         origin = float((s["first"] + int(n * step_of(s) + Fraction(1, 2))) / rate)
         video, at = find(t)
-        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0, origin - 0.5 / float(rate)):.6f}", "-i", s["file"]["path"],
+        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0, origin - 0.5 / float(rate)):.6f}", "-i", signals[s["source"]]["proxy"],
              "-ss", f"{max(0, at - 0.5 / float(Fraction(s['fps']))):.6f}", "-i", video, "-frames:v", "1", "-filter_complex",
              f"[0:v]{fit}[a];[1:v]{fit}[b];[a][b]vstack,drawtext=text='{text}':x=8:y=8:fontsize=22:fontcolor=white:box=1:boxcolor=black@0.6",
              "-q:v", "3", shots / f"{i:05d}.jpg"], timeout=120)
@@ -133,10 +155,10 @@ def check(project: Project, whole: bool = False) -> dict:
     moved = blur.compare(project, scenes, wide, hides)
     if changed and needed(scenes):
         info(f"確かめるための一覧を作ります: {len(changed)} 場面")
-        find = _finder(made, places)
+        find = _finder(project, made, places)
         checks = blur.review(project, find, folder, scenes, wide, hides, erase.points(scenes, wide, gone) + [(r["seconds"], " *") for r in moved], changed)
         suspects = [r for r in erase.suspects(scenes, wide, gone) if r["scene"] in changed]
-        checks["erase_sheets"] = _pairs(folder, made, find, changed, output, suspects)
+        checks["erase_sheets"] = _pairs(folder, made, find, changed, output, suspects, signals)
         checks |= {"erase_suspects": suspects, "blur_changes": moved}
     # 途中で止まったときに、比べる相手を失わない
     blur.remember(project, wide, hides)

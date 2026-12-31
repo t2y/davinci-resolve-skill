@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,10 @@ from pathlib import Path
 
 class SkillError(Exception):
     pass
+
+
+class OutOfMemory(SkillError):
+    """並べる数を減らせば、終わることが多い。"""
 
 
 def cache_root() -> Path:
@@ -72,7 +77,9 @@ def run(cmd, *, timeout=None, cwd=None, capture=False, nice=False, check=True, t
         raise SkillError(f"{timeout} 秒たっても終わらないので止めました: {' '.join(cmd[:6])} …") from e
     if check and done.returncode != 0:
         err = done.stderr if isinstance(done.stderr, str) else done.stderr.decode(errors="replace")
-        raise SkillError(f"コマンドが失敗しました ({done.returncode}): {' '.join(cmd[:6])} …\n{err[-1500:]}")
+        # ffmpeg の文は、あとに続くエラーで末尾から押し出されることがあるので、全体から探す
+        kind = OutOfMemory if re.search(r"out of memory|cannot allocate memory|OUT_OF_MEMORY", err, re.IGNORECASE) else SkillError
+        raise kind(f"コマンドが失敗しました ({done.returncode}): {' '.join(cmd[:6])} …\n{err[-1500:]}")
     return done
 
 

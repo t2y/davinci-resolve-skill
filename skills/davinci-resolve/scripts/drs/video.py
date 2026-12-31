@@ -2,6 +2,7 @@
 
 import math
 import os
+import threading
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -12,6 +13,9 @@ from .project import Project
 from .util import digest, read_json, run, write_json
 
 INTERMEDIATE_MBPS = 100
+SMALL, SMALL_WIDTH = ".small.mp4", 960
+SMALL_MBPS = 16  # 4 では、隠れていない小さい顔まで、ぼかしたように見えた
+SMALL_ENCODE = ["-c:v", "h264_nvenc", "-preset", "p4", "-b:v", f"{SMALL_MBPS}M"]
 MARGIN = 3  # これより遠くは、結果にほとんど影響しない
 
 
@@ -45,6 +49,11 @@ UNTOUCHED = Effects()
 def threads() -> int:
     """ほかの作業ができるように、CPU を少し残す。"""
     return int(os.environ.get("DRS_THREADS") or max(2, (os.cpu_count() or 4) * 2 // 3))
+
+
+def workers(beside: int) -> int:
+    """本数で割ると、1 本ずつがスレッドを待つ。13 を 6 ずつに分けると 66 コマ/秒、10 ずつでは 72 コマ/秒だった。"""
+    return max(2, threads() * 3 // 4) if beside > 1 else threads()
 
 
 def frame_indexes(count: int, speed: float, source_fps: str, output_fps: str) -> list:
@@ -81,6 +90,35 @@ def encoder(mbps: float, share: bool, width: int, height: int) -> list:
     if share:
         return ["-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
     return ["-pix_fmt", "yuv422p10le", "-c:v", "prores_ks", "-profile:v", "3"]
+
+
+_shrinking = threading.Lock()
+
+
+def small_copy() -> list:
+    return ["-map", "[small]", *SMALL_ENCODE, "-g", "30", "-bf", "0", "-map_metadata", "-1"]
+
+
+def small(video: Path) -> Path:
+    """4K の途中の 1 コマを取り出すには、手前のキーフレームから読み直すので、1 枚に 1 秒前後かかる。"""
+    video = Path(video)
+    made = video.with_suffix(SMALL)
+    with _shrinking:
+        return made if made.is_file() else _shrunk(video, made)
+
+
+def _shrunk(video: Path, made: Path) -> Path:
+    part = made.with_name(f"part-{made.name}")
+    onboard = gpu_reads({"path": str(video), "size": video.stat().st_size, "mtime_ns": video.stat().st_mtime_ns})
+    read = ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"] if onboard else []
+    shrink = f"scale_cuda={SMALL_WIDTH}:-2:format=yuv420p" if onboard else f"scale={SMALL_WIDTH}:-2:flags=bicubic,format=yuv420p"
+    write = SMALL_ENCODE if gpu() else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16"]
+    try:
+        run(["ffmpeg", "-v", "error", "-y", *read, "-i", video, "-map", "0:v:0", "-an", "-vf", shrink, *write, "-g", "30", "-bf", "0", part], timeout=3600, nice=True)
+        part.replace(made)
+    finally:
+        part.unlink(missing_ok=True)
+    return made
 
 
 def step_of(scene: dict) -> Fraction:
@@ -180,7 +218,7 @@ def patch_reader(path) -> list:
 
 
 def render_scene(project: Project, scene: dict, output: dict, effects: Effects = UNTOUCHED, offset: int = 0, mbps: float = INTERMEDIATE_MBPS,
-                 share: bool = False, lead: float = 0.0) -> Path:
+                 share: bool = False, lead: float = 0.0, beside: int = 1) -> Path:
     source, count = scene["file"], scene["out"]
     size = {"width": output["width"], "height": output["height"]}
     width, height = fitted(source, **size)
@@ -205,21 +243,45 @@ def render_scene(project: Project, scene: dict, output: dict, effects: Effects =
     read = frame_reader(source["path"], scene["first"], source["fps"], len(set(indexes)), step, width, height, level, onboard)
     limit = max(900, count)
 
+    # 確かめるときに要る。同時に作れば、書き出しの時間はほとんど変わらない
+    both = not share and gpu() and SMALL_WIDTH < size["width"]
+    fork = f"split[p][s];[s]scale={SMALL_WIDTH}:-2:flags=bicubic,format=yuv420p[small]"
+
     def make(out):
+        tiny = out.with_name(out.name.removeprefix("part-")).with_suffix(SMALL)
+        part = tiny.with_name(f"part-{tiny.name}")
+        extra_out = [*small_copy(), *(["-frames:v", str(count)] if not effects else []), str(part)] if both else []
+        try:
+            _write(out, extra_out)
+            if both:
+                part.replace(tiny)
+        finally:
+            part.unlink(missing_ok=True)
+
+    def _write(out, also):
         if effects:
-            draw = ["-filter_complex", f"[0:v]{pad}[v];[1:v]{over};[o]{marks}{text}[p]", "-map", "[p]"] if card else ["-vf", pad + text]
+            if card:
+                draw = ["-filter_complex", f"[0:v]{pad}[v];[1:v]{over};[o]{marks}{text}{',' + fork if also else '[p]'}", "-map", "[p]"]
+            else:
+                draw = ["-filter_complex", f"[0:v]{pad}{text},{fork}", "-map", "[p]"] if also else ["-vf", pad + text]
             write = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "p010le", "-s", f"{width}x{height}", "-r", scene["fps"],
-                     "-i", "-", *extra, *draw, *encoder(mbps, share, **size), "-map_metadata", "-1", str(out)]
+                     "-i", "-", *extra, *draw, *encoder(mbps, share, **size), "-map_metadata", "-1", str(out), *also]
             job = {"fix": warp["file"] if warp else None, "offset": offset, "areas": blur["file"] if blur else None, "cells": blur["cells"] if blur else 6,
-                   "indexes": indexes, "width": width, "height": height, "read": [*read, "-f", "rawvideo", "-"], "write": write, "threads": threads(),
+                   "indexes": indexes, "width": width, "height": height, "read": [*read, "-f", "rawvideo", "-"], "write": write, "threads": workers(beside),
                    "patch": {"parts": [{"read": patch_reader(q["file"]), "indexes": q["indexes"], "box": q["box"]} for q in patch["parts"]],
                              "weights": patch["weights"]} if patch else None}
             worker("motion.py", "render", job, timeout=limit)
             return
         graph = read[read.index("-vf") + 1]
         even = f"setpts=N/({scene['fps']})/TB" if step >= 1 else f"setpts=PTS-STARTPTS,fps={scene['fps']}"
-        plain = [*read[:read.index("-vf")], "-vf", f"{graph},{pad},{even},tpad=stop_mode=clone:stop_duration=1", "-r", scene["fps"]]
-        run([*plain, *encoder(mbps, share, **size), "-frames:v", count, "-map_metadata", "-1", "-y", out], timeout=limit, nice=True)
+        whole = f"{graph},{pad},{even},tpad=stop_mode=clone:stop_duration=1"
+        # 入力の指定だけを使う。出力ごとの指定は、小さい映像にも要る
+        start = read[:read.index("-map")]
+        draw = ["-filter_complex", f"[0:v:0]{whole},{fork}", "-map", "[p]"] if also else ["-map", "0:v:0", "-an", "-dn", "-vf", whole]
+        rate = ["-r", scene["fps"]]
+        if also:
+            also = [*also[:2], *rate, *also[2:]]
+        run([*start, "-y", *draw, *rate, *encoder(mbps, share, **size), "-frames:v", count, "-map_metadata", "-1", out, *also], timeout=limit, nice=True)
 
     return project.cached("scene", key, ".mov", make)
 
