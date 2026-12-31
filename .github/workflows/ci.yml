@@ -28,12 +28,26 @@ jobs:
       # 1 組が失敗しても、ほかの組の失敗も一度に分かるようにする
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
-      - run: apt-get update && apt-get install -y ffmpeg git python3 python3-venv ca-certificates
+      # 取得するパッケージは約 200 MB あり、配布元が混むと 5 分以上かかる。前に取得したものを使い、足りない分は GitHub の環境に近い配布元から取る
+      - id: week
+        run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: apt-ubuntu-26.04-${{ steps.week.outputs.week }}
+          restore-keys: apt-ubuntu-26.04-
+      - run: |
+          rm -f /etc/apt/apt.conf.d/docker-clean
+          printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://archive.ubuntu.com/ubuntu/\tpriority:2\n' > /etc/apt/mirrors.txt
+          sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu/?#mirror+file:/etc/apt/mirrors.txt#' /etc/apt/sources.list.d/ubuntu.sources
+          apt-get update
+          apt-get install -y --no-install-recommends ffmpeg git python3 python3-venv ca-certificates
+          apt-get autoclean
       - uses: actions/checkout@v4
       - run: |
           python3 -m venv /opt/venv
           /opt/venv/bin/pip install --require-hashes --only-binary :all: -r skills/davinci-resolve/scripts/requirements.txt
           /opt/venv/bin/pip install --require-hashes --only-binary :all: -r skills/davinci-resolve/scripts/requirements-youtube.txt
-      - run: /opt/venv/bin/python -m test --part ${{ matrix.part }}/4
+      - run: /opt/venv/bin/python -m test --part ${{ matrix.part }}/8

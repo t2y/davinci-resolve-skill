@@ -235,11 +235,14 @@ class CardTest(Scenes, TempCase):
         with self.assertRaisesRegex(SkillError, "場面の外"):
             editplan.check_captions("場面", check([{"text": "a", "from": 1, "to": 9}]), 2, 10)
 
-    def test_決めた時間だけ_決めた隅に出る(self):
+    def made(self):
         project, scene, path = self.scene()
         size = {"width": 1280, "height": 720}
         route, shown = track.choose([scene])
-        made = overlay.card(project, scene, route, shown[1], size, path)
+        return project, scene, size, overlay.card(project, scene, route, shown[1], size, path)
+
+    def test_決めた時間だけ_決めた隅に出る(self):
+        project, scene, size, made = self.made()
         got = probe(Path(made["file"]))
         self.assertLessEqual(got["width"], 1280 * 0.23)
         self.assertLessEqual(made["y"] + got["height"], 720)
@@ -251,6 +254,9 @@ class CardTest(Scenes, TempCase):
             begin = int((made["at"] + lead + 1) * 2)
             self.assertGreater(min(card[begin:begin + 4]), 180)
             self.assertLess(max(card[int((made["at"] + lead + 4.6) * 2):]), 60)
+
+    def test_文字は_地図があっても無くても_決めた時間だけ出る(self):
+        project, scene, size, made = self.made()
         words = overlay.captions(project, {**scene, "params": resolve_params(REGISTRY, scene["params"], {"caption": {"lines": [
             {"text": "Correct: 100%'", "from": 7, "to": 9}]}})}, size)
         for card in (made, None):
@@ -260,16 +266,25 @@ class CardTest(Scenes, TempCase):
             # 素材の 7 秒から 9 秒は、場面の 6 秒から 8 秒で、前に足した 1 秒の分だけ遅れる
             self.assertTrue(all(apart[15:18]), apart)
             self.assertFalse(any(apart[:14] + apart[19:]), apart)
+
+    def test_文字を改行しても_記号が出ない(self):
+        project, scene, _ = self.scene()
+        size = {"width": 1280, "height": 720}
         rows = [overlay.captions(project, {**scene, "params": resolve_params(REGISTRY, scene["params"], {"caption": {"lines": [
             {"text": t, "from": 2, "to": 10}]}})}, size) for t in ("Correct", "Correct\nsecond line")]
         ends = [self.light(video.render_scene(project, scene, size, video.Effects(words=w[:1])), w[0]["x"] + w[0]["wide"] // 2 + 80, w[0]["y"] + 4, 40, 40) for w in rows]
         self.assertEqual(len(rows[1]), 2)
         self.assertLess(max(ends[1][6:14]) - min(ends[1][6:14]), 3)
         self.assertLess(max(ends[1][6:14]), 32, "行の終わりに、改行の記号が出ない")
+
+    def test_一度取った地図の画像は_取り直さない(self):
+        project, scene, path = self.scene()
+        route, shown = track.choose([scene])
+        overlay.card(project, scene, route, shown[1], {"width": 1280, "height": 720}, path)
         count = len(self.fetched)
         self.assertGreater(count, 0)
         overlay.card(project, scene, route, shown[1], {"width": 640, "height": 360}, path)
-        self.assertEqual(len(self.fetched), count, "一度取った地図の画像は、取り直さない")
+        self.assertEqual(len(self.fetched), count)
 
     def test_つなぎが長ければ_重ね合わせが終わってから出す(self):
         project, scene, path = self.scene()

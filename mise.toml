@@ -19,3 +19,7 @@ run = "scripts/check-public"
 [tasks.e2e]
 description = "実際の Resolve を使うテスト。Resolve を終了してから実行する"
 run = "python3 -m unittest discover -s test/e2e -t . -p e2e_test.py -v"
+
+[tasks.local]
+description = "手元にある実際の動画を使うテスト。CI では動かない。DRS_LOCAL_DATA にデータのフォルダーを指定する"
+run = "python3 -m unittest discover -s test/local -t . -p local_test.py -v"
