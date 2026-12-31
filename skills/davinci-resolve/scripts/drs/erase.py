@@ -17,6 +17,9 @@ MARGIN = 0.12  # 物の周りの動きを測るための余白
 WINDOW, FADE = 1.0, 0.3  # 秒
 CLASH = 30  # 明るさ 0 から 255 の差。登山の動画では、自然な所の多くが 23 以下で、目立って崩れた 7 か所のうち 5 か所が 31 以上だった
 
+# 登山の動画の 132 区間で、崩れた割合は、最も広いコマでも SMALL より狭い 30 区間で 0、長さが LONG 以上で最も広いコマが LARGE 以上の 10 区間で 7 割、ほかは 2 割 5 分だった
+SMALL, LARGE, LONG = 0.03, 0.1, 3.0  # 画面に対する割合、割合、秒
+
 
 def wanted(scene: dict) -> bool:
     return bool(scene["params"]["erase"]["objects"])
@@ -215,6 +218,13 @@ def example(shown: list, places: list, length: int) -> tuple | None:
     return sid, at
 
 
+def difficulty(seconds: float, share: float) -> str:
+    """埋めるのには時間がかかる。崩れてから切ると、その時間と、確かめ直しの往復が無駄になる。"""
+    if share < SMALL:
+        return "易しい"
+    return "難しい" if share >= 1 or (share >= LARGE and seconds >= LONG) else "試す"
+
+
 def seen(project: Project, scenes: list) -> list:
     with ThreadPoolExecutor(2) as pool:
         found = list(pool.map(lambda s: marks(project, s) if wanted(s) else None, scenes))
@@ -228,5 +238,9 @@ def seen(project: Project, scenes: list) -> list:
                 runs[-1][1] = i
             else:
                 runs.append([i, i])
-        out.append({"scene": s["id"], "shown": [[round((s["first"] + a) / rate, 2), round((s["first"] + b) / rate, 2)] for a, b in runs]})
+        at = lambda i, s=s, rate=rate: round((s["first"] + i) / rate, 2)
+        lead = s["first"] - _span(s)[0]
+        spots = [{"from": at(a - lead), "to": at(b - lead), "share": share, "difficulty": difficulty((b - a + 1) / rate, share)}
+                 for a, b, share in read_json(f[0].with_suffix(".json"))["spots"]]
+        out.append({"scene": s["id"], "shown": [[at(a), at(b)] for a, b in runs], "spots": spots})
     return out

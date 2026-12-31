@@ -48,3 +48,38 @@ class GrabTest(TempCase):
         light = [self.light(f) for f in files]
         self.assertEqual((light[0], light[2]), (light[1], light[3]))
         self.assertLess(light[0], light[2])
+
+    def grabbed(self, video, times):
+        with mock.patch.object(stills, "run", wraps=stills.run) as used:
+            files = stills.grab([(video, t) for t in times], private_dir(self.tmp / "shots"), 160)
+        return [self.light(f) for f in files], sum("-ss" in c.args[0] for c in used.call_args_list)
+
+    def test_違う時刻が同じコマに当たっても_1枚ずつの取り出しに戻らない(self):
+        fps = 30000 / 1001
+        (a, b, c, d, e), reads = self.grabbed(self.video, [30 / fps - 0.02, 30 / fps - 0.01, 31 / fps - 0.01, 40 / fps - 0.01, 45 / fps - 0.01])
+        self.assertEqual(reads, 1)
+        self.assertEqual(a, b)
+        self.assertTrue(b < c < d < e)
+
+    def test_コマの間隔が一定でない動画でも_1枚ずつと同じコマになる(self):
+        uneven = self.tmp / "uneven.mkv"
+        ffmpeg("-i", self.video, "-vf", "select='not(mod(n,2))+lt(mod(n,30),9)'", "-fps_mode", "passthrough", "-c:v", "libx264", "-crf", "4", uneven)
+        times = [1.0, 1.01, 1.05, 1.3, 1.55, 1.56, 1.6]
+        together, reads = self.grabbed(uneven, times)
+        self.assertEqual(reads, 1)
+        self.assertEqual(together, [self.grabbed(uneven, [t])[0][0] for t in times])
+
+    def test_まとめて取り出せなければ_1枚ずつ取り出して知らせる(self):
+        with mock.patch.object(stills, "_times", return_value=[]), mock.patch.object(stills, "info") as told:
+            light, _ = self.grabbed(self.video, [1.0, 1.2, 1.4])
+        self.assertTrue(light[0] < light[1] < light[2])
+        self.assertIn("3 枚を、1 枚ずつ", told.call_args.args[0])
+
+    def test_題名がUTF8でない動画でも_まとめて取り出す(self):
+        for name in ("title.mp4", "title.mkv"):
+            named = self.tmp / name
+            subprocess.run([b"ffmpeg", b"-v", b"error", b"-i", bytes(self.video), b"-c", b"copy",
+                            b"-metadata", b"title=" + "山の動画".encode("shift_jis"), bytes(named)], check=True)
+            light, reads = self.grabbed(named, [1.0, 1.2, 1.4])
+            self.assertEqual(reads, 1)
+            self.assertTrue(light[0] < light[1] < light[2])

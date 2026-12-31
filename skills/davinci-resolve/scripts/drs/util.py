@@ -62,7 +62,8 @@ def run(cmd, *, timeout=None, cwd=None, capture=False, nice=False, check=True, t
         cmd = ["nice", "-n", "10", *cmd]
     try:
         done = subprocess.run(
-            cmd, cwd=cwd, timeout=timeout, text=text, stdin=subprocess.DEVNULL,
+            # ffmpeg は、素材や曲の題名も表示する。UTF-8 とは限らない
+            cmd, cwd=cwd, timeout=timeout, text=text, errors="replace" if text else None, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE if capture else subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
     except FileNotFoundError as e:

@@ -1,6 +1,7 @@
 """4K の動画は、1 コマのためにも手前のキーフレームから読むので、1 コマずつ取り出すと、同じ所を何度も読み直すことになる。"""
 
 import math
+import re
 import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +12,6 @@ from .util import hms, info, run
 
 FAR = 5.0  # 秒。これより離れていれば、間を読むより、読み直す方が速い
 MANY = 100  # 式が長くなりすぎないようにする
-SAME = 0.001  # 秒
 TELL = 30.0  # 秒
 
 
@@ -20,8 +20,7 @@ def _groups(items: list) -> list:
     for i, (video, at) in sorted(enumerate(items), key=lambda q: (str(q[1][0]), q[1][1])):
         last = out[-1] if out else None
         near = last and last["video"] == str(video) and at - last["at"][-1] <= FAR
-        if near and at - last["at"][-1] < SAME:
-            # 1 つのコマに 2 人写っていると、同じ時刻を 2 度求められる。選ぶ条件は 1 度しか当てはまらない
+        if near and at == last["at"][-1]:
             last["ids"][-1].append(i)
         elif near and len(last["at"]) < MANY:
             last["at"].append(at)
@@ -31,24 +30,36 @@ def _groups(items: list) -> list:
     return out
 
 
-def _read(group: dict, folder: Path, name: str, width: int, timeout: float) -> bool:
+def _times(log: str) -> list:
+    base = re.search(r"config in time_base: (\d+)/(\d+)", log)
+    return [int(n) * int(base[1]) / int(base[2]) for n in re.findall(r"showinfo\S* @ \S+\] n: *\d+ pts: *(-?\d+)", log)] if base else []
+
+
+def _read(group: dict, folder: Path, name: str, width: int, timeout: float) -> list:
+    """違う時刻が同じコマに当たることがある。枚数で合わせると、1 組あるだけで、全部を取り出し直すことになる。"""
     first = group["at"][0]
-    pick = "+".join(["eq(n,0)"] + [f"gte(t,{t - first:.6f})*lt(prev_t,{t - first:.6f})" for t in group["at"][1:]])
+    wanted = [at - first for at in group["at"]]
+    pick = "+".join(["eq(n,0)"] + [f"gte(t,{t:.6f})*lt(prev_t,{t:.6f})" for t in wanted[1:]])
     onboard = gpu_reads({"path": group["video"], "size": Path(group["video"]).stat().st_size, "mtime_ns": Path(group["video"]).stat().st_mtime_ns})
     head = ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"] if onboard else []
     small = f"scale_cuda={width}:-2:format=yuv420p,hwdownload,format=yuv420p" if onboard else f"scale={width}:-2"
-    done = run(["ffmpeg", "-v", "error", "-y", *head, "-ss", f"{first:.6f}", "-i", group["video"], "-map", "0:v:0",
+    done = run(["ffmpeg", "-hide_banner", "-nostats", "-v", "info", "-y", *head, "-ss", f"{first:.6f}", "-i", group["video"], "-map", "0:v:0",
                 # 1 枚でも選べないと、動画の最後まで読み続ける
-                "-t", f"{group['at'][-1] - first + 1:.3f}", "-frames:v", str(len(group["at"])),
-                "-vf", f"select='{pick}',{small}", "-fps_mode", "passthrough", "-q:v", "3", folder / f"{name}-%05d.jpg"], check=False, timeout=timeout)
-    made = sorted(folder.glob(f"{name}-*.jpg"))
-    if done.returncode == 0 and len(made) == len(group["ids"]):
-        for ids, f in zip(group["ids"], made):
-            _place(f, ids, folder)
-        return True
-    for f in made:
+                "-t", f"{wanted[-1] + 1:.3f}", "-frames:v", str(len(wanted)),
+                "-vf", f"select='{pick}',{small},showinfo", "-fps_mode", "passthrough", "-q:v", "3", folder / f"{name}-%05d.jpg"], check=False, timeout=timeout)
+    made, times = sorted(folder.glob(f"{name}-*.jpg")), _times(done.stderr)
+    left, shown = [], {}
+    for k, (t, ids) in enumerate(zip(wanted, group["ids"])):
+        n = 0 if k == 0 else next((n for n, at in enumerate(times) if at >= t - 5e-7), None)
+        if done.returncode or len(times) != len(made) or n is None or n >= len(made):
+            left.append((group["at"][k], ids))
+        else:
+            shown.setdefault(n, []).extend(ids)
+    for n, ids in shown.items():
+        _place(made[n], ids, folder)
+    for f in folder.glob(f"{name}-*.jpg"):
         f.unlink()
-    return False
+    return left
 
 
 def _place(file: Path, ids: list, folder: Path) -> None:
@@ -58,27 +69,30 @@ def _place(file: Path, ids: list, folder: Path) -> None:
 
 
 def grab(items: list, folder: Path, width: int = 640) -> list:
-    """同じコマを 2 度求められたときや、時刻の並びが乱れた動画でも、頼まれた枚数を必ずそろえる。"""
-    groups, began, told, count = _groups(items), time.monotonic(), time.monotonic(), 0
+    """時刻の並びが乱れた動画でも、頼まれた枚数を必ずそろえる。"""
+    groups, began, told, count, again = _groups(items), time.monotonic(), time.monotonic(), 0, 0
 
     def one(job):
         k, group = job
         limit = 120 + (group["at"][-1] - group["at"][0]) * 5
-        if len(group["ids"]) == 1 or not _read(group, folder, f"part{k}", width, limit):
-            for ids, at in zip(group["ids"], group["at"]):
-                alone = folder / f"part{k}-alone.jpg"
-                run(["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.6f}", "-i", group["video"], "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "3",
-                     alone], timeout=120)
-                _place(alone, ids, folder)
-        return sum(map(len, group["ids"]))
+        many = len(group["at"]) > 1
+        left = _read(group, folder, f"part{k}", width, limit) if many else list(zip(group["at"], group["ids"]))
+        for at, ids in left:
+            alone = folder / f"part{k}-alone.jpg"
+            run(["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.6f}", "-i", group["video"], "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "3",
+                 alone], timeout=120)
+            _place(alone, ids, folder)
+        return sum(map(len, group["ids"])), len(left) if many else 0
 
     with ThreadPoolExecutor(4) as pool:
-        for n in pool.map(one, enumerate(groups)):
-            count += n
+        for n, slow in pool.map(one, enumerate(groups)):
+            count, again = count + n, again + slow
             now = time.monotonic()
             if now - told >= TELL and count < len(items):
                 told = now
                 info(f"  画像: {count}/{len(items)} 枚。残りはおよそ {hms((now - began) / count * (len(items) - count))}")
+    if again:
+        info(f"  注意: まとめて取り出せなかった {again} 枚を、1 枚ずつ取り出しました")
     return [folder / f"{i:05d}.jpg" for i in range(len(items))]
 
 
