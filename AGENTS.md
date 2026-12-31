@@ -11,6 +11,7 @@
 | `docs/diagrams/` | archify で作った構成図。元データ（`*.archify.json`）、HTML、README 用の画像（`*.png`） |
 | `test/` | Resolve を起動しないテスト |
 | `test/e2e/` | 実際の Resolve を使うテスト |
+| `test/local/` | 手元にある実際の動画を使うテスト。動画とデータは含まない |
 | `scripts/check-public` | 公開してはいけない情報の検査 |
 
 コードの構成は `skills/davinci-resolve/references/adding-operations.md` の「コードの構成」にある。
@@ -35,6 +36,32 @@ mise run check-public
 揺れの補正とぼかしのテストは OpenCV も使う。無ければ `resolve-skill setup --yes` が入れた Python を使い、それも無ければ飛ばす。
 Resolve の中の処理（`inside_resolve.py`、`session.py`）か、書き出しの流れを変えたら、`mise run e2e` も通す。
 実行する前に、Resolve が動いていないことを確かめる。動いていれば、人が使っているものとみなして触らない。
+
+## 手元の動画を使うテスト
+
+合成した映像では、実際の動画での速さと見落としは分からない。
+それを確かめるテストは `test/local/` に置き、`mise run test` と CI から分ける。
+
+| コマンド | 使うもの | CI |
+|---|---|---|
+| `mise run test` | テストの中で作る映像 | 動く |
+| `mise run e2e` | 実際の Resolve | 動かない |
+| `mise run local` | 手元の動画と、それに付けた印 | 動かない |
+
+動画、画像、印、測った結果は、リポジトリの外の 1 つのフォルダーに置き、場所を `DRS_LOCAL_DATA` で渡す。
+リポジトリの中のフォルダーを渡すと、テストは止まる。
+データが無いときは、飛ばさずに失敗する。何も確かめていないのに、合格に見えるのを防ぐためである。
+
+```json
+{"clips": [{"name": "a-road", "file": "a-road.mp4", "role": "tune"}, {"name": "b-steps", "file": "b-steps.mp4", "role": "check"}]}
+```
+
+- 上の内容を、フォルダーの `cases.json` に書く。`file` は、フォルダーからの相対パスか、絶対パスである。
+- `role` は、式やしきい値を決めるのに使う動画を `tune`、確かめるためだけに使う動画を `check` とする。`check` の結果を見て、値を決め直さない。
+- 測った速さは `results.jsonl` に、コミットと一緒に残る。PC によって違うので合否には使わず、同じ PC の前の結果と比べる。
+- テストの名前、失敗の文、コミットに、動画の中身、場所、日付を書かない。
+
+速さか、人の検出、ぼかし、取り除きに関わる処理を変えたら、`mise run local` も通す。データを持たない人は、PR にそう書く。
 
 ## 構成図
 
