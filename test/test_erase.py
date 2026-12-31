@@ -123,35 +123,43 @@ class EraseTest(TempCase):
         self.assertAlmostEqual(row["source_times"][0], 20 / FPS, delta=0.15)
         self.assertAlmostEqual(row["source_times"][1], 60 / FPS, delta=0.15)
 
-    def test_範囲をまたぐ物でも_範囲のすぐ外から変わらない(self):
+    def only_inside(self, wide, tall):
         clean = scenery(70)
         path, truth = self.save("across.mkv", block(clean, lambda i: 15 <= i < 55, 0, 0, 220, 120)), np.array(clean).astype(np.int16)
-        for wide, tall in ((0.2, 0.2), (0.25, 0.25)):
-            with self.subTest(wide=wide):
-                project, scene = self.scene(path, objects=[{**HAT, "area": [0, 0, wide, tall]}], least=0)
-                _, done = self.render(project, scene)
-                change = np.abs(done - self.bare(project, scene)).max((0, 3))
-                right, below = round(W * wide), round(H * tall)
-                self.assertGreater(change[5:below - 5, 5:right - 5].mean(), 60)
-                self.assertLess(change[:, right:].max(), 24)
-                self.assertLess(change[below:].max(), 24)
-                # 範囲の外に残る物との明るさの差を、露出の差と取り違えると、境目に暗い帯ができる
-                off = (done[20:50] - truth[20:50])[:, :below, :right].mean((0, 3))
-                self.assertLess(np.abs(off[:, -24:].mean()), 8)
-                self.assertLess(np.abs(off[-24:].mean()), 8)
+        project, scene = self.scene(path, objects=[{**HAT, "area": [0, 0, wide, tall]}], least=0)
+        _, done = self.render(project, scene)
+        change = np.abs(done - self.bare(project, scene)).max((0, 3))
+        right, below = round(W * wide), round(H * tall)
+        self.assertGreater(change[5:below - 5, 5:right - 5].mean(), 60)
+        self.assertLess(change[:, right:].max(), 24)
+        self.assertLess(change[below:].max(), 24)
+        # 範囲の外に残る物との明るさの差を、露出の差と取り違えると、境目に暗い帯ができる
+        off = (done[20:50] - truth[20:50])[:, :below, :right].mean((0, 3))
+        self.assertLess(np.abs(off[:, -24:].mean()), 8)
+        self.assertLess(np.abs(off[-24:].mean()), 8)
 
-    def test_画面を横切る物だけを取り除き_隣の景色は変えない(self):
+    def test_範囲をまたぐ物でも_範囲のすぐ外から変わらない(self):
+        self.only_inside(0.2, 0.2)
+
+    def test_範囲をまたぐ物でも_広い範囲のすぐ外から変わらない(self):
+        self.only_inside(0.25, 0.25)
+
+    def strap(self, tall):
         """ひもで画面が 2 つに分かれても、狭い方を物の続きとみなさない。"""
         clean = scenery(60)
         path, truth = self.save("strap.mkv", block(clean, lambda i: 10 <= i < 50, 150, 0, 40, H)), np.array(clean).astype(np.int16)
-        for tall in (0.6, 1):
-            with self.subTest(tall=tall):
-                project, scene = self.scene(path, objects=[{"area": [0, 0, 0.5, tall], "samples": [{"at": 1, "point": [0.265, 0.1]}]}], least=0)
-                _, done = self.render(project, scene)
-                before, below = self.bare(project, scene), round(H * tall)
-                self.assertLess(np.abs(done[15:45] - truth[15:45])[:, :below, 150:190].mean(), 0.2 * np.abs(before[15:45] - truth[15:45])[:, :below, 150:190].mean())
-                self.assertLess(np.abs(done - before)[:, :, :130].mean(), 2)
-                self.assertLess(np.abs(done - before)[:, :, 210:].mean(), 2)
+        project, scene = self.scene(path, objects=[{"area": [0, 0, 0.5, tall], "samples": [{"at": 1, "point": [0.265, 0.1]}]}], least=0)
+        _, done = self.render(project, scene)
+        before, below = self.bare(project, scene), round(H * tall)
+        self.assertLess(np.abs(done[15:45] - truth[15:45])[:, :below, 150:190].mean(), 0.2 * np.abs(before[15:45] - truth[15:45])[:, :below, 150:190].mean())
+        self.assertLess(np.abs(done - before)[:, :, :130].mean(), 2)
+        self.assertLess(np.abs(done - before)[:, :, 210:].mean(), 2)
+
+    def test_画面を横切る物だけを取り除き_隣の景色は変えない(self):
+        self.strap(1)
+
+    def test_画面を横切る物の_途中までを取り除き_隣の景色は変えない(self):
+        self.strap(0.6)
 
     def test_半端な大きさの映像でも_画面の端に線が残らない(self):
         """幅も高さも 8 の倍数でない。"""
@@ -210,31 +218,35 @@ class EraseTest(TempCase):
         self.assertEqual([(r["left"], r.get("asked", False)) for r in found["rows"]], [(False, False), (True, True), (False, False)])
         self.assertEqual(self.painted(project, scene, least=0.9)[2], 0)
 
+    def doubts(self, frames):
+        project, scene = self.scene(self.save("doubt.mkv", frames), least=0)
+        return erase.suspects([scene], [scene], [erase.erased(project, scene, {"width": W, "height": H}, scene["file"]["path"])])
+
+    def test_自然に埋まれば_怪しい所として挙げない(self):
+        self.assertEqual(self.doubts(cover(scenery(80), lambda i: 10 <= i < 40)), [])
+
     def test_物の一部を景色と間違えて借りると_怪しい所として挙げる(self):
         """日の当たった帽子のように、手本と色が違う所は、物と気付かずに借りてしまう。"""
-        clean = cover(scenery(80), lambda i: 10 <= i < 40)
-        lit = cover(clean, lambda i: 40 <= i < 46, colour=(235, 240, 240))
-        rows = []
-        for name, frames in (("plain", clean), ("lit", lit)):
-            project, scene = self.scene(self.save(f"{name}.mkv", frames), least=0)
-            found = erase.erased(project, scene, {"width": W, "height": H}, scene["file"]["path"])
-            rows.append(erase.suspects([scene], [scene], [found]))
-        self.assertEqual(rows[0], [])
-        [row] = rows[1]
+        [row] = self.doubts(cover(cover(scenery(80), lambda i: 10 <= i < 40), lambda i: 40 <= i < 46, colour=(235, 240, 240)))
         self.assertTrue(10 / FPS <= row["seconds"] < 40 / FPS)
 
-    def test_離れた所を直しても_ほかの区間は埋め直さない(self):
+    def apart(self):
         path = self.save("apart.mkv", cover(scenery(260), lambda i: 10 <= i < 30 or 220 <= i < 240))
         project, scene = self.scene(path, objects=[{**HAT, "samples": [{"at": 0.5, "point": [0.03, 0.04]}]}])
-        near = scene["params"]["erase"]["objects"][0]
         whole, before, count = self.painted(project, scene)
         self.assertEqual((count, len(whole["parts"])), (2, 2))
         self.assertGreater(before[222:238, 5:50, 5:90].mean((1, 2, 3)).min(), 80)
+        return project, scene, scene["params"]["erase"]["objects"][0], before
+
+    def test_離れた所を直しても_ほかの区間は埋め直さない(self):
+        project, scene, near, before = self.apart()
         _, after, count = self.painted(project, scene, objects=[{**near, "to": 4}, {**near, "from": 7.6}])
         self.assertEqual(count, 1)
         self.assertLess(np.abs(after - before)[:100].max(), 12)
         self.assertLess(after[222:226, 5:50, 5:90].mean(), 40)
-        # 時間を分けて指示した物の範囲を変えても、ほかの時間には関係ない
+
+    def test_時間を分けて指示した物の範囲を変えても_ほかの区間は埋め直さない(self):
+        project, scene, near, before = self.apart()
         split = lambda height: [{**near, "to": 4}, {**near, "from": 7, "area": [0, 0, 0.5, height]}]
         self.assertEqual(self.painted(project, scene, objects=split(0.6))[2], 0)
         found, wider, count = self.painted(project, scene, objects=split(0.7))
@@ -258,28 +270,28 @@ class EraseTest(TempCase):
     def test_fpsの高い完成品でも_どのコマからも消える(self):
         self.gone_at(1, "60")
 
-    def test_ぼかす人を_埋める所へ写さない(self):
-        """人が帽子の裏へ入っていくとき、前のコマの、まだぼかしていない顔が、いちばん良い借りる元に見える。"""
+    def faces_behind(self, hidden):
+        """帽子で隠れていた所に現れた顔の画素の数。縁の外に見えている分は、あとでぼかすので数えない。"""
         frames, spots = scenery(70), []
         for i, f in enumerate(frames):
             x = 260 - i * 3
             f[40:90, x:x + 50] = (255, 0, 255)
             spots.append([i / FPS, x / W - 0.02, 0.08, 50 / W + 0.04, 0.2])
         path = self.save("face.mkv", cover(frames, lambda i: i >= 5))
-
-        def behind(found):
-            """帽子で隠れていた所に現れた数。縁の外に見えている分は、あとでぼかすので数えない。"""
-            v, (yy, xx) = self.picture(found["parts"][0]["file"]), np.mgrid[:H, :W]
-            pink = (v[..., 0] > 200) & (v[..., 2] > 200) & (v[..., 1] < 60)
-            inside = (xx / 145) ** 2 + (yy / 90) ** 2 < 1
-            return (pink & inside[:pink.shape[1], :pink.shape[2]]).sum((1, 2))
-
-        project, scene = self.scene(path)
+        project, scene = self.scene(path, blur={"add": [{"points": spots}]} if hidden else None)
         found = erase.erased(project, scene, {"width": W, "height": H}, path)
-        self.assertGreater(behind(found).max(), 300)
-        project, scene = self.scene(path, blur={"add": [{"points": spots}]})
-        found = erase.erased(project, scene, {"width": W, "height": H}, path)
-        self.assertEqual(behind(found).max(), 0)
+        v, (yy, xx) = self.picture(found["parts"][0]["file"]), np.mgrid[:H, :W]
+        pink = (v[..., 0] > 200) & (v[..., 2] > 200) & (v[..., 1] < 60)
+        inside = (xx / 145) ** 2 + (yy / 90) ** 2 < 1
+        return (pink & inside[:pink.shape[1], :pink.shape[2]]).sum((1, 2)).max()
+
+    def test_ぼかす人を_埋める所へ写さない(self):
+        """人が帽子の裏へ入っていくとき、前のコマの、まだぼかしていない顔が、いちばん良い借りる元に見える。"""
+        self.assertEqual(self.faces_behind(True), 0)
+
+    def test_ぼかしの指定が無ければ_埋める所に人が写る(self):
+        """写らない映像で確かめていたら、上のテストは、何も守らなくても通る。"""
+        self.assertGreater(self.faces_behind(False), 300)
 
     def test_見つからなければ_今までと同じ中間ファイルを使う(self):
         project, scene = self.scene(self.save("none.mkv", cover(scenery(50), lambda i: i == 45)), objects=[{**HAT, "to": 1}])
@@ -319,25 +331,34 @@ class EraseTest(TempCase):
         self.assertEqual(cli.main(["erase", str(path), "-o", str(self.tmp / "no.mp4"), "--set", "objects=" + json.dumps(missing)]), 1)
         self.assertFalse((self.tmp / "no.mp4").exists())
 
-    def test_奥に見える顔は_大きさが揺れても続けて消す(self):
+    def face(self, face, uneven):
         """手本は、へりの上の 1 点だけである。"""
         yy, xx = np.mgrid[:H, :W]
-        clean = scenery(60)
-        truth = np.array(clean).astype(np.int16)
+        frames = scenery(60)
+        truth = np.array(frames).astype(np.int16)
         rng = np.random.default_rng(1)
-        for face, uneven in ((0.05, 0), (0.1, 6), (0.36, 0), (0.5, 6)):
-            frames = [f.copy() for f in clean]
-            for i in range(10, 50):
-                brim, skin = 1 + 0.12 * np.sin(i / 3), face * (1 + 0.1 * np.sin(i / 2))
-                far = (xx / (240 * brim)) ** 2 + (yy / (150 * brim)) ** 2
-                frames[i][far < 1] = (14, 12, 12)
-                frames[i][far < skin] = (np.array((110, 140, 200)) + rng.normal(0, uneven, (int((far < skin).sum()), 1))).clip(0, 255)
-            with self.subTest(face=face, uneven=uneven):
-                project, scene = self.scene(self.save(f"face{face}.mkv", frames), objects=[{"area": [0, 0, 0.6, 0.7], "samples": [{"at": 1, "point": [0.3, 0.05]}]}])
-                found, done = self.render(project, scene)
-                self.assertEqual({r["left"] for r in found["rows"]}, {False})
-                self.assertLess(np.abs(done[12:48] - truth[12:48])[:, :110, :150].mean((1, 2, 3)).max(), 15)
-                self.assertLess(np.abs(done[12:48] - truth[12:48])[:, :25, :40].mean((1, 2, 3)).max(), 20)
+        for i in range(10, 50):
+            brim, skin = 1 + 0.12 * np.sin(i / 3), face * (1 + 0.1 * np.sin(i / 2))
+            far = (xx / (240 * brim)) ** 2 + (yy / (150 * brim)) ** 2
+            frames[i][far < 1] = (14, 12, 12)
+            frames[i][far < skin] = (np.array((110, 140, 200)) + rng.normal(0, uneven, (int((far < skin).sum()), 1))).clip(0, 255)
+        project, scene = self.scene(self.save("face.mkv", frames), objects=[{"area": [0, 0, 0.6, 0.7], "samples": [{"at": 1, "point": [0.3, 0.05]}]}])
+        found, done = self.render(project, scene)
+        self.assertEqual({r["left"] for r in found["rows"]}, {False})
+        self.assertLess(np.abs(done[12:48] - truth[12:48])[:, :110, :150].mean((1, 2, 3)).max(), 15)
+        self.assertLess(np.abs(done[12:48] - truth[12:48])[:, :25, :40].mean((1, 2, 3)).max(), 20)
+
+    def test_奥に見える小さい顔も_続けて消す(self):
+        self.face(0.05, 0)
+
+    def test_奥に見える小さくむらのある顔も_続けて消す(self):
+        self.face(0.1, 6)
+
+    def test_奥に見える大きい顔も_続けて消す(self):
+        self.face(0.36, 0)
+
+    def test_奥に見える大きくむらのある顔も_続けて消す(self):
+        self.face(0.5, 6)
 
     def test_隅を斜めに横切る物では_隅の景色を消さない(self):
         yy, xx = np.mgrid[:H, :W]
@@ -372,17 +393,21 @@ class EraseTest(TempCase):
         _, done = self.render(project, scene)
         self.assertLess(np.abs(done[12:48] - truth[12:48])[:, :, 100:112].mean((1, 2, 3)).max(), 15)
 
-    def test_物の位置によらず_縁が残らない(self):
+    def edges_at(self, x):
         """物の縁が、縮めた画像の画素の境目からずれる位置を選んである。"""
         clean = scenery(60)
         truth = np.array(clean).astype(np.int16)
-        for x in (24, 40):
-            with self.subTest(x=x):
-                project, scene = self.scene(self.save(f"at{x}.mkv", block(clean, lambda i: 10 <= i < 50, x, 0, 40, H)), least=0,
-                                            objects=[{"area": [0, 0, 0.5, 1], "samples": [{"at": 1, "point": [(x + 20) / W, 0.1]}]}])
-                _, done = self.render(project, scene)
-                off = (done[15:45] - truth[15:45])[:, :, x:x + 40].mean((0, 1, 3))
-                self.assertLess(np.abs(off).max(), 9)
+        project, scene = self.scene(self.save("at.mkv", block(clean, lambda i: 10 <= i < 50, x, 0, 40, H)), least=0,
+                                    objects=[{"area": [0, 0, 0.5, 1], "samples": [{"at": 1, "point": [(x + 20) / W, 0.1]}]}])
+        _, done = self.render(project, scene)
+        off = (done[15:45] - truth[15:45])[:, :, x:x + 40].mean((0, 1, 3))
+        self.assertLess(np.abs(off).max(), 9)
+
+    def test_物の位置によらず_縁が残らない(self):
+        self.edges_at(24)
+
+    def test_物の位置がずれても_縁が残らない(self):
+        self.edges_at(40)
 
     def test_残す範囲は_物が小さい所で切り替える(self):
         code = ("import sys, json; sys.path.insert(0, sys.argv[1]); from fill import leave\n"
