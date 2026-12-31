@@ -393,6 +393,10 @@ class EraseTest(TempCase):
 
 
 class ObjectTest(unittest.TestCase):
+    def test_広く長く隠す所だけを_難しいとみなす(self):
+        for seconds, share, want in ((60, 0.02, "易しい"), (1, 0.2, "試す"), (10, 0.05, "試す"), (4, 0.15, "難しい"), (0.1, 1.0, "難しい")):
+            self.assertEqual(erase.difficulty(seconds, share), want, (seconds, share))
+
     def test_見本に取り除く所が無ければ_最も長く写る所を足す(self):
         shown = [{"scene": 2, "shown": [[30, 31], [50, 58]]}, {"scene": 5, "shown": [[7, 9]]}]
         self.assertEqual(erase.example(shown, [(1, 0), (2, 10)], 15), (2, 50))

@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from drs import analyze, blur, build, check, cli, dsp, editplan, environment, estimate, music, preview, samples, scenes, session, sound, track, video
+from drs import analyze, blur, build, check, cli, dsp, editplan, environment, erase, estimate, music, preview, samples, scenes, session, sound, track, video
 from drs.media import probe, scene_frames
 from drs.ops import REGISTRY
 from drs.params import load_profile, resolve_params
@@ -535,6 +535,9 @@ class WorkflowTest(TempCase):
             self.approve("brief", "plan")
             [row] = preview.preview(self.project)["to_erase"]
             self.assertEqual(row["scene"], 1)
+            [spot] = row["spots"]
+            self.assertAlmostEqual(spot["to"] - spot["from"], 1.5, delta=0.3)
+            self.assertEqual(spot["difficulty"], erase.difficulty(1.5, spot["share"]))
             for got, want in zip(row["shown"][0], (1.5, 3), strict=True):
                 self.assertAlmostEqual(got, want, delta=0.15)
             seen = preview.look(self.project, self.tmp / "look.jpg", (1, 2.2), count=1)

@@ -4,7 +4,7 @@ description: 画面なしの DaVinci Resolve Studio と ffmpeg を使って、�
 license: MIT
 compatibility: Linux、DaVinci Resolve Studio 21.2.2、ffmpeg、Python 3.12 以上が必要。
 metadata:
-  version: "0.3.0"
+  version: "0.3.1"
   author: t2y
 ---
 
@@ -65,7 +65,7 @@ metadata:
    `resolve-skill plan -w <作業フォルダー>` で検査し、一覧を示して、同意を `plan` に記録する。
    ぼかしを使うなら、場面が決まったら、同意を記録する前に `resolve-skill people -w <作業フォルダー>` を実行し、[references/privacy.md](references/privacy.md) に従って、人でない物を `blur.drop` で外す。映像を作ったあとで直すより、ずっと早い。
 5. **下見**：`resolve-skill preview -w <作業フォルダー>`
-   `preview.mp4` を利用者に見てもらう。揺れの補正と地図も入っているが、場面のつなぎの重ね合わせと、ぼかしは入っていない。取り除く物を指示されていれば、`to_erase` の時刻と、`look` で範囲を重ねた画像を見せる。他人の声の候補があれば、残すかどうかを尋ねる。同意を `preview` に記録する。
+   `preview.mp4` を利用者に見てもらう。揺れの補正と地図も入っているが、場面のつなぎの重ね合わせと、ぼかしは入っていない。取り除く物を指示されていれば、`to_erase` の時刻と、`look` で範囲を重ねた画像を見せる。難しい所は無理に取り除かず、切るか残す。他人の声の候補があれば、残すかどうかを尋ねる。同意を `preview` に記録する。
 6. **見本**：`resolve-skill sample -w <作業フォルダー>`
    処理の前（`before`）と後（`after`）で、音、揺れ、ぼかし、取り除いた所、地図を比べてもらう。迷う所は `--variant audio.gate_db=10` や `--variant blur.target=body` で別の案を作る。
    取り除く物を指示した場面は、少なくとも 1 か所が自動で入る。ほかの所も確かめるなら `--at` で指定する。

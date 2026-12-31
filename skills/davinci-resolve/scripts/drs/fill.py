@@ -603,8 +603,10 @@ def marks_job(job):
     reach = [None if c else _extent(m, width, height) for m, c in zip(seen, covered)]
     # 範囲が変わったコマだけを、もう一度埋める
     prints = [hashlib.sha256(a.tobytes() + b.tobytes()).hexdigest()[:16] for a, b in zip(np.array(gone) * shown, np.array(seen))]
-    return {"frames": len(seen), "found": [i for i, m in enumerate(gone) if m.any() or lost[i]], "lost": [i for i, v in enumerate(lost) if v],
-            "prints": prints, "reach": reach}
+    found = [i for i, m in enumerate(gone) if m.any() or lost[i]]
+    shares = [1.0 if lost[i] else round(float(np.unpackbits(gone[i], axis=-1)[:, :width].mean()), 4) for i in found]
+    spots = [[run[0][0], run[-1][0], max(share for _, share in run)] for run in _runs(list(zip(found, shares)))]
+    return {"frames": len(seen), "found": found, "lost": [i for i, v in enumerate(lost) if v], "spots": spots, "prints": prints, "reach": reach}
 
 
 def _extent(packed, width, height):
