@@ -31,9 +31,8 @@ def _groups(items: list) -> list:
 
 
 def _times(log: str) -> list:
-    """秒の値は 6 桁に丸めて表示されるので、長い動画では隣のコマと区別できない。"""
     base = re.search(r"config in time_base: (\d+)/(\d+)", log)
-    return [int(n) * int(base[1]) / int(base[2]) for n in re.findall(r"\] n: *\d+ pts: *(-?\d+)", log)] if base else []
+    return [int(n) * int(base[1]) / int(base[2]) for n in re.findall(r"showinfo\S* @ \S+\] n: *\d+ pts: *(-?\d+)", log)] if base else []
 
 
 def _read(group: dict, folder: Path, name: str, width: int, timeout: float) -> list:

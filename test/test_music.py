@@ -1,3 +1,4 @@
+import subprocess
 import wave
 from contextlib import nullcontext
 from unittest import mock
@@ -47,6 +48,12 @@ class MusicTest(TempCase):
         self.assertAlmostEqual(at(10), -17, delta=0.5)
         self.assertLess(gain[-1], 0.001)
         self.assertLess(np.abs(np.diff(gain)).max(), 0.0001)
+
+    def test_題名がUTF8でない曲でも_音量を測れる(self):
+        song = self.tmp / "old.m4a"
+        subprocess.run([b"ffmpeg", b"-v", b"error", b"-f", b"lavfi", b"-i", b"sine=f=440:d=4", b"-metadata", b"title=" + "山の歌".encode("shift_jis"), bytes(song)], check=True)
+        self.assertLess(music.loudness(song), 0)
+        self.assertLess(music.levels(song)[0], 0)
 
     def test_フォルダーの曲を名前の順に使い_足した曲も加わる(self):
         folder = self.tmp / "bgm"

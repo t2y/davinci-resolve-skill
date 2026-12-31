@@ -74,3 +74,12 @@ class GrabTest(TempCase):
             light, _ = self.grabbed(self.video, [1.0, 1.2, 1.4])
         self.assertTrue(light[0] < light[1] < light[2])
         self.assertIn("3 枚を、1 枚ずつ", told.call_args.args[0])
+
+    def test_題名がUTF8でない動画でも_まとめて取り出す(self):
+        for name in ("title.mp4", "title.mkv"):
+            named = self.tmp / name
+            subprocess.run([b"ffmpeg", b"-v", b"error", b"-i", bytes(self.video), b"-c", b"copy",
+                            b"-metadata", b"title=" + "山の動画".encode("shift_jis"), bytes(named)], check=True)
+            light, reads = self.grabbed(named, [1.0, 1.2, 1.4])
+            self.assertEqual(reads, 1)
+            self.assertTrue(light[0] < light[1] < light[2])
