@@ -1,4 +1,5 @@
 import math
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
@@ -90,6 +91,10 @@ def _detect_key(scene: dict) -> list:
             scene["params"]["blur"]["score"], on_gpu()]
 
 
+LOOKS = 2  # 検出は GPU のメモリーを使う
+_looking = threading.BoundedSemaphore(LOOKS)
+
+
 def _detect(project: Project, scene: dict) -> Path:
     source, stride = scene["file"], _stride(scene)
     span = scene["end_frame"] - scene["first"]
@@ -100,9 +105,11 @@ def _detect(project: Project, scene: dict) -> Path:
     height = round(source["height"] * width / source["width"] / 2) * 2
     read = frame_reader(source["path"], scene["first"], source["fps"], len(indexes), stride, width, height, "", gpu_reads(source), ",format=bgr24")
     def make(out):
-        found = worker("people.py", "detect", {**detector(), "read": [*read, "-f", "rawvideo", "-"], "indexes": indexes, "width": width, "height": height,
-                                                "score": scene["params"]["blur"]["score"]},
-                       timeout=max(900, len(indexes) * (1 if on_gpu() else 10)), python=detector_python())
+        # 物を取り除く処理からも呼ばれるので、呼ぶ側だけで数を絞ると、GPU のメモリーが足りなくなる
+        with _looking:
+            found = worker("people.py", "detect", {**detector(), "read": [*read, "-f", "rawvideo", "-"], "indexes": indexes, "width": width, "height": height,
+                                                    "score": scene["params"]["blur"]["score"]},
+                           timeout=max(900, len(indexes) * (1 if on_gpu() else 10)), python=detector_python())
         if on_gpu() and not found["on_gpu"]:
             info("注意: GPU で人を探せず、CPU で処理しました。`resolve-skill doctor` で確かめてください")
         write_json(out, found)
@@ -167,7 +174,7 @@ def hide_all(project: Project, scenes: list, motions: list) -> list:
     todo = sum(look_seconds(s) for s in scenes if not searched(project, s))
     if todo > 60:
         info(f"ぼかす人を探します。見込みは {hms(todo)} です" + ("" if on_gpu() else " (GPU があれば `resolve-skill setup --gpu` で 10 倍ほど速くなります)"))
-    with ThreadPoolExecutor(2 if on_gpu() else 1) as pool:
+    with ThreadPoolExecutor(LOOKS if on_gpu() else 1) as pool:
         return list(pool.map(lambda two: hidden(project, *two), zip(scenes, motions)))
 
 

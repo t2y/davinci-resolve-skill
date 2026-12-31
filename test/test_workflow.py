@@ -644,7 +644,8 @@ class WorkflowTest(TempCase):
             self.assertEqual((scenes(), made["review"]), (ready, seen["review"]))
         after = scenes()
         self.assertTrue(all(after[k] == v for k, v in before.items()))
-        self.assertEqual(len(set(after) - set(between)), 1)
+        # 確認用の小さい映像は数えない
+        self.assertEqual(len([n for n in set(after) - set(between) if n.endswith(".mov")]), 1)
         self.assertEqual([(b["scene"], b["added"]) for b in made["blurred"]], [(1, 1)])
 
     @unittest.skipUnless(TOOL_PYTHON, "OpenCV のある Python がありません")

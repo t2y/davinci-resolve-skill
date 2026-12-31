@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+import threading
 import unittest
 from contextlib import redirect_stdout
 from fractions import Fraction
@@ -254,6 +255,24 @@ class EraseTest(TempCase):
         self.assertNotEqual(found["parts"][0]["box"], found["parts"][1]["box"])
         self.assertLess(np.abs(wider - before)[:100].max(), 12)
         self.assertGreater(wider[222:238, 5:50, 5:90].mean((1, 2, 3)).min(), 80)
+
+    def test_1つの場面の中の区間も_並べて埋め_結果は変わらない(self):
+        path = self.save("two.mkv", cover(scenery(260), lambda i: 10 <= i < 25 or 220 <= i < 235))
+        project, scene = self.scene(path, objects=[{**HAT, "samples": [{"at": 0.5, "point": [0.03, 0.04]}]}])
+        size, real, both = {"width": W, "height": H}, erase.worker, threading.Barrier(2, timeout=60)
+
+        def work(script, command, *a, **k):
+            # 2 つの区間がそろうまで待つので、1 つずつ進めると止まる
+            if command == "paint":
+                both.wait()
+            return real(script, command, *a, **k)
+
+        with mock.patch.object(erase, "worker", work), mock.patch.object(erase, "info"):
+            [found] = erase.erase_all(project, [scene], size, [path])
+        self.assertEqual([p["indexes"][0] < 100 for p in found["parts"]], [True, False])
+        alone, same = self.scene(path, objects=[{**HAT, "samples": [{"at": 0.5, "point": [0.03, 0.04]}]}])
+        apart = erase.erased(alone, same, size, path)
+        self.assertEqual((found["rows"], found["weights"]), (apart["rows"], apart["weights"]))
 
     def gone_at(self, speed, fps):
         project, scene = self.scene(self.save("fast.mkv", cover(scenery(75), lambda i: 15 <= i < 60)), speed=speed, fps=fps)

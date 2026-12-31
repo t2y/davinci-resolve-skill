@@ -4,7 +4,7 @@ description: 画面なしの DaVinci Resolve Studio と ffmpeg を使って、�
 license: MIT
 compatibility: Linux、DaVinci Resolve Studio 21.2.2、ffmpeg、Python 3.12 以上が必要。
 metadata:
-  version: "0.3.1"
+  version: "0.4.0"
   author: t2y
 ---
 

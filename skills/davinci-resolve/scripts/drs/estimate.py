@@ -3,26 +3,28 @@
 import math
 from fractions import Fraction
 
-from . import blur, erase
+from . import blur, erase, load
 from .analyze import gpu
 from .media import source_time
 from .sound import RATE, isolate_seconds, isolates
-from .video import INTERMEDIATE_MBPS, MARGIN, strength
+from .video import INTERMEDIATE_MBPS, MARGIN, SMALL_MBPS, strength
 
 SHORT_JOB = 300  # 秒。これより短く終わる見込みなら、段階を分けずに実行できる
 IMAGE, SLOW_IMAGE = 0.3, 1.5  # 秒。確かめる画像 1 枚
 MOVES = 1.1 / 30  # 1 コマの動きを測るのにかかる秒数。1 つの場面の中では、並べて測れない
 
 
-def job_seconds(source: float, out: float, measured: bool, warp: bool, rendered: bool) -> float:
+def job_seconds(source: float, out: float, measured: bool, warp: bool, rendered: bool, beside: float = 1) -> float:
     if gpu():
-        return (source / 8 if measured else 0) + (out * 1.2 if warp else source / 12 if rendered else 0) + out / 3
+        return (source / 8 if measured else 0) + (out * 1.2 if warp else source / 12 if rendered else 0) / beside + out / 3
     return (source / 8 if measured else 0) + (source * 2 if rendered else 0) + (out * 3 if warp else 0) + out * 4
 
 
 def estimate(scenes: list, checked: bool = False, searched: frozenset = frozenset(), images: int = 0) -> dict:
     """揺れは測るまで分からないので、短く見積もらないように、補正するものとみなす。"""
     seconds, video = 60.0 + images * (IMAGE if gpu() else SLOW_IMAGE) + isolate_seconds(sum(s["seconds"] for s in scenes if isolates(s))), 0.0
+    # 2 つ並べても、合計の速さは 2 倍にはならない
+    beside = 1.5 if load.renders() > 1 else 1
     for s in scenes:
         source = source_time(s, s["end_frame"] - s["first"])
         blurred, method = blur.wanted(s), s["params"]["stabilize"]["method"]
@@ -30,11 +32,11 @@ def estimate(scenes: list, checked: bool = False, searched: frozenset = frozense
         around = 2 * MARGIN * strength(s)["smooth_seconds"] * s["speed"] if method != "off" or blurred else 0
         warp = method == "auto" or blurred
         rendered = warp or s["kind"] == "fast" or bool(s.get("map")) or erase.wanted(s)
-        seconds += erase.seconds_for(s)
         look = 0 if s["id"] in searched else blur.look_seconds(s)
-        seconds += look / (1.5 if blur.on_gpu() else 1) + around / 8 + job_seconds(source, s["seconds"], method != "off" or blurred, warp, rendered)
+        seconds += look / (1.5 if blur.on_gpu() else 1) + around / 8 + job_seconds(source, s["seconds"], method != "off" or blurred, warp, rendered, beside)
         # 取り除いた所は、劣化の無い形式で別に持つ
-        video += s["seconds"] * INTERMEDIATE_MBPS * (3 if erase.wanted(s) else 1) if rendered else 0
+        video += s["seconds"] * (INTERMEDIATE_MBPS * (3 if erase.wanted(s) else 1) + SMALL_MBPS) if rendered else 0
+    seconds += erase.seconds_for_all(scenes)
     total = sum(s["seconds"] for s in scenes)
     if checked:
         seconds = 60 + total * (0.6 if gpu() else 4)

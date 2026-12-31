@@ -1,9 +1,10 @@
 import math
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from fractions import Fraction
 from pathlib import Path
 
-from . import blur
+from . import blur, load
 from .analyze import gpu_reads, worker
 from .media import fingerprint, last_frame
 from .media import frames as frame_at
@@ -15,6 +16,8 @@ FIND_WIDTH = 480
 BEFORE, AFTER = 90, 45  # コマ。fill.py が、離れたコマから景色を借りられる範囲に合わせる
 MARGIN = 0.12  # 物の周りの動きを測るための余白
 WINDOW, FADE = 1.0, 0.3  # 秒
+TOGETHER = 3  # 4K の区間を 3 つ並べると、合計の速さが 2 倍になった
+FASTER = 1.3  # 区間の長さがそろわず、いつも 3 つ並ぶとは限らない。実際の動画の 10 場面では、1.4 倍だった
 CLASH = 30  # 明るさ 0 から 255 の差。登山の動画では、自然な所の多くが 23 以下で、目立って崩れた 7 か所のうち 5 か所が 31 以上だった
 
 # 登山の動画の 132 区間で、崩れた割合は、最も広いコマでも SMALL より狭い 30 区間で 0、長さが LONG 以上で最も広いコマが LARGE 以上の 10 区間で 7 割、ほかは 2 割 5 分だった
@@ -33,6 +36,12 @@ def seconds_for(scene: dict) -> float:
     spans = [(max(0, o.get("from", 0) * fps - scene["first"]), min(count, o.get("to", math.inf) * fps - scene["first"])) for o in scene["params"]["erase"]["objects"]]
     used = min(count, sum(max(0, b - a) for a, b in spans))
     return count * 0.02 + used * (0.15 + 0.35 * min(1, scene["file"]["width"] * scene["file"]["height"] / 8.3e6))
+
+
+def seconds_for_all(scenes: list) -> float:
+    """区間の数は調べるまで分からない。1 場面だけなら、1 区間しか無いものとみなす。"""
+    each = [seconds_for(s) for s in scenes if wanted(s)]
+    return sum(each) / (FASTER if len(each) > 1 else 1)
 
 
 def _span(scene: dict) -> tuple:
@@ -99,7 +108,12 @@ def _people(project: Project, scene: dict, first: int, end: int, video) -> str |
     return blur.hidden(project, part, motion_file(project, part, video), {**part, "start": scene["start"], "stop": scene["stop"]})["file"]
 
 
-def erased(project: Project, scene: dict, output: dict, video) -> dict | None:
+def memory_for(count: int, box: dict) -> float:
+    """fill.py が同時に持つコマの数は、長い区間でも増えない。4K の全面の 200 コマで、6.0 GB だった。"""
+    return min(count, 195) * box["width"] * box["height"] * 3 * 1.12 + 0.5e9
+
+
+def erased(project: Project, scene: dict, output: dict, video, crew: load.Crew | None = None) -> dict | None:
     if not wanted(scene):
         return None
     path, found, rate = marks(project, scene)
@@ -113,26 +127,33 @@ def erased(project: Project, scene: dict, output: dict, video) -> dict | None:
     marked = read_json(path.with_suffix(".json"))
     indexes = sorted(set(frame_indexes(scene["out"], scene["speed"], source["fps"], scene["fps"])))
     inside = lambda t: frame_at(t, source["fps"]) - scene["first"]
-    parts, logs = [], []
-    for a, b in _parts(found, low, high):
+    def fill(span):
+        a, b = span
         # この間に完成品で使うコマが無ければ、埋めても見えない
         if not (used := [i - a for i in indexes if a <= i < b]):
-            continue
+            return None
         shown = [i for i in found if a <= i < b]
         # ほかの時間の指示に合わせて範囲を決めると、それを直しただけで、この間も埋め直すことになる
         areas = sorted({tuple(o["area"]) for o in p["objects"]
                         if ("from" not in o or inside(o["from"]) <= shown[-1]) and ("to" not in o or shown[0] <= inside(o["to"]))})
         box = _box(areas, [q for q in marked["reach"][a - low:b - low] if q], width, height)
         look = {"width": width, "height": height, "crop": box, "areas": areas, "similar": p["fill"] == "similar"}
-        at, count, people = scene["first"] + a, b - a, _people(project, scene, scene["first"] + a, scene["first"] + b, video)
+        at, count = scene["first"] + a, b - a
+        with crew.look() if crew else nullcontext():
+            people = _people(project, scene, scene["first"] + a, scene["first"] + b, video)
         read = frame_reader(source["path"], at, source["fps"], count, Fraction(1), width, height, level, gpu_reads(source),
                             f",crop={box['width']}:{box['height']}:{box['x']}:{box['y']}:exact=1")
         # 直していない時間を作り直さないように、場面の番号や設定ではなく、この間の中身で見分ける
         key = [fingerprint(source), at, count, used, look, digest(marked["prints"][a - low:b - low]), people and digest(read_json(Path(people))["areas"])]
-        patch = project.cached("erased", key, ".mkv", _painter({**look, "marks": str(path), "first": a - low, "count": count, "indexes": used, "people": people,
-                                                                "read": [*read, "-f", "rawvideo", "-"]}, source["fps"]))
-        parts.append({"file": str(patch), "indexes": [a + i for i in used], "box": [box[k] for k in ("x", "y", "width", "height")]})
-        logs.append([[a + i, *rest] for i, *rest in read_json(patch.with_suffix(".json"))["log"]])
+        job = {**look, "marks": str(path), "first": a - low, "count": count, "indexes": used, "people": people, "read": [*read, "-f", "rawvideo", "-"]}
+        paint = _painter(job, source["fps"], crew.take(memory_for(count, box)) if crew else nullcontext())
+        patch = project.cached("erased", key, ".mkv", paint)
+        return ({"file": str(patch), "indexes": [a + i for i in used], "box": [box[k] for k in ("x", "y", "width", "height")]},
+                [[a + i, *rest] for i, *rest in read_json(patch.with_suffix(".json"))["log"]])
+
+    spans = _parts(found, low, high)
+    made = [m for m in (crew.run(fill, spans) if crew else map(fill, spans)) if m]
+    parts, logs = [part for part, _ in made], [log for _, log in made]
     fps = float(rate)
     job = {"logs": logs, "lost": [i + low for i in marked["lost"]], "keep": [[inside(a), inside(b)] for a, b in p["keep"]], "least": p["least"],
            "window": max(1, round(WINDOW * fps)), "fade": max(1, round(FADE * fps))}
@@ -149,25 +170,29 @@ def _box(areas: list, reach: list, width: int, height: int) -> dict:
     return {"x": x, "y": y, "width": wide, "height": tall}
 
 
-def _painter(job: dict, fps: str):
+def _painter(job: dict, fps: str, turn):
     crop = job["crop"]
 
     def make(out):
         # 元の画素と混ざらないように、劣化の無い形式で渡す
         write = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "p010le", "-s", f"{crop['width']}x{crop['height']}", "-r", fps, "-i", "-",
                  "-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "4", "-threads", "4", "-pix_fmt", "yuv420p10le", str(out)]
-        made = worker("fill.py", "paint", {**job, "write": write, "threads": max(1, threads() // 2)}, timeout=max(1800, job["count"] * 5))
+        with turn:
+            made = worker("fill.py", "paint", {**job, "write": write, "threads": max(1, threads() // 2)}, timeout=max(1800, job["count"] * 10))
         write_json(out.with_name(out.name.removeprefix("part-")).with_suffix(".json"), made)
 
     return make
 
 
 def erase_all(project: Project, scenes: list, output: dict, videos: list) -> list:
-    """1 つの場面で数 GB のメモリーを使うので、並べて動かさない。"""
-    todo = sum(seconds_for(s) for s in scenes)
+    """1 つの区間で数 GB のメモリーを使うので、空きの半分までしか並べない。"""
+    todo = seconds_for_all(scenes)
     if todo > 60:
         info(f"写り込んだ物を取り除きます。見込みは、長くて {hms(todo)} です")
-    return [erased(project, s, output, v) for s, v in zip(scenes, videos)]
+    # 場面の側が区間の終わりを待つので、同じ組で動かすと、互いに待って止まる
+    with ThreadPoolExecutor(TOGETHER) as pool, ThreadPoolExecutor(TOGETHER) as spans:
+        crew = load.Crew(spans, load.free_memory() / 2, blur.LOOKS)
+        return load.each(pool, lambda two: erased(project, two[0], output, two[1], crew), list(zip(scenes, videos)), crew.halt)
 
 
 def times(scene: dict, whole: dict, row: dict) -> dict:

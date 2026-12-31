@@ -13,14 +13,16 @@ from .util import hms, info, run
 FAR = 5.0  # 秒。これより離れていれば、間を読むより、読み直す方が速い
 MANY = 100  # 式が長くなりすぎないようにする
 TELL = 30.0  # 秒
+QUICK = ".small.mp4"  # キーフレームが 1 秒ごとにあるので、まとめて読むより、1 枚ずつ並べて取り出す方が速い
 
 
 def _groups(items: list) -> list:
     out = []
     for i, (video, at) in sorted(enumerate(items), key=lambda q: (str(q[1][0]), q[1][1])):
         last = out[-1] if out else None
-        near = last and last["video"] == str(video) and at - last["at"][-1] <= FAR
-        if near and at == last["at"][-1]:
+        same = last and last["video"] == str(video)
+        near = same and at - last["at"][-1] <= FAR and not str(video).endswith(QUICK)
+        if same and at == last["at"][-1]:
             last["ids"][-1].append(i)
         elif near and len(last["at"]) < MANY:
             last["at"].append(at)
